@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "attribution": {
+    "commit": "cc-rig"
+  },
+  "permissions": {
+    "allow": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Edit",
+      "Write",
+      "NotebookEdit",
+      "Bash",
+      "WebSearch",
+      "WebFetch",
+      "Task"
+    ],
+    "deny": [
+      "Bash(rm -rf /)",
+      "Bash(rm -rf ~)",
+      "Bash(git commit:*)"
+    ],
+    "denyRead": [
+      "~/.ssh/**",
+      "~/.aws/**",
+      "~/.gnupg/**",
+      "**/.env",
+      "**/.env.*",
+      "**/.env.local",
+      "**/credentials*",
+      "**/*secret*"
+    ],
+    "denyWrite": [
+      "~/.ssh/**",
+      "~/.aws/**",
+      "~/.gnupg/**"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash /home/USER/RK3562/.claude/hooks/block-rm-rf.sh",
+            "if": "Bash(rm *)"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash /home/USER/RK3562/.claude/hooks/block-env.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash /home/USER/RK3562/.claude/hooks/block-main.sh",
+            "if": "Bash(git push*)"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash /home/USER/RK3562/.claude/hooks/session-context.sh"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash /home/USER/RK3562/.claude/hooks/stop-validator.sh"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash /home/USER/RK3562/.claude/hooks/memory-precompact.sh"
+          }
+        ]
+      }
+    ]
+  },
+  "enabledPlugins": {
+    "github@claude-plugins-official": true,
+    "commit-commands@claude-plugins-official": true,
+    "code-review@claude-plugins-official": true,
+    "build@rk3562": true,
+    "bsp@rk3562": true,
+    "board-verify@rk3562": true,
+    "rk3562-env@rk3562": false
+  },
+  "effortLevel": "medium",
+  "autoMemoryEnabled": true
+}
