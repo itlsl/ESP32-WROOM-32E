@@ -2,6 +2,9 @@
 build/
 sdkconfig.old
 
+# 组件管理器下载的第三方组件（由 dependencies.lock 锁定版本，无需入库）
+managed_components/
+
 # Python / pytest
 __pycache__/
 *.pyc

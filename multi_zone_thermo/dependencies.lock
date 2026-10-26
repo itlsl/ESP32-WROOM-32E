@@ -1,0 +1,19 @@
+dependencies:
+  idf:
+    source:
+      type: idf
+    version: 6.1.0
+  u8g2:
+    component_hash: d44fd50d9a31d5482c4f94810533dd6b1690fb438e69cca8f63e98f4e0523ae7
+    dependencies: []
+    source:
+      git: https://github.com/olikraus/u8g2.git
+      path: .
+      type: git
+    version: a549a13b13b5fd568111557c1dd7ca3d06fbe21a
+direct_dependencies:
+- idf
+- u8g2
+manifest_hash: f5a2e0bf5ef9a13b40e2403cefe115a12db92f7f517b7809bde828615a79fb22
+target: esp32
+version: 3.0.0

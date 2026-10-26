@@ -20,3 +20,8 @@
 [2026-10-26] Gotcha: 模板自带的 `pytest_hello_world.py` 跑不了，报 `No module named pytest_embedded_idf` — Fix: ESP-IDF 的 python env（`~/.espressif/python_env/idf6.1_py3.10_env`）默认不装 pytest-embedded 系列包，需要时用 `idf.py -C hello_world pytest` 并先装齐依赖；该测试需板子在线，属非必跑项
 [2026-10-26] Gotcha: 分区表里声明了 spiffs 分区，但程序里用 `esp_spiffs_*` / `esp_vfs_spiffs_*` 会链接失败 — Fix: `main/CMakeLists.txt` 的 `idf_component_register()` 需加 `REQUIRES esp_spiffs`（或 `esp_partition` + 手动挂载）；仅声明分区不自动引入组件
 [2026-10-26] Gotcha: 在 Claude 的 Bash 工具或 tmux 里直接敲 `idf` 报 `not found` — Fix: `idf` 是 `~/.bashrc` 定义的 shell 函数，只有交互式 shell 才加载；非交互 shell（`$-` 无 `i`）里改用 `. ~/esp/esp-idf/export.sh`，tmux 里用 `bash -i -c 'idf idf.py monitor'`
+[2026-10-26] Gotcha: 不知道 I2C 屏的型号和接线引脚时容易瞎猜 — Fix: 写扫描固件，用 `i2c_master_probe()` 遍历 0x08~0x77，并依次试多组候选引脚组合（SDA21/SCL22 是经典 ESP32 默认），命中后再读特征字节（SSD1306/SH1106 返回连续 0x44）
+[2026-10-26] Gotcha: `idf.py create`（实际 action 名是 `create-project`）要求当前目录已是 ESP-IDF 项目，仓库根不是时会报 "CMakeLists.txt not found in project directory" — Fix: 手工复现它内部四步：复制 `$IDF_PATH/tools/templates/sample_project` → 把 `main/main.c` 改名为 `<项目名>.c` → 把两个 CMakeLists.txt 里的 `main` 替换成项目名
+[2026-10-26] Gotcha: 组件管理器下载的 `managed_components/` 达 275MB，若项目没有 .gitignore 会被提交进仓库 — Fix: 在仓库根 .gitignore 加 `managed_components/`（`dependencies.lock` 要提交，它锁定组件版本）
+[2026-10-26] Gotcha: ESP-IDF v6.1 的 I2C 旧驱动接口 `driver/i2c.h`（`i2c_driver_install`）已被移除 — Fix: 用新接口 `driver/i2c_master.h`：`i2c_new_master_bus()` → `i2c_master_bus_add_device()` → `i2c_master_transmit/receive/probe`
+[2026-10-26] Gotcha: WSL 实例重启后 `/dev/ttyUSB0` 消失，但 `usbipd list` 里设备仍显示 Shared — Fix: 重新 `usbipd attach --wsl --busid <BUSID>`（需 UAC 提权），无需重新 bind

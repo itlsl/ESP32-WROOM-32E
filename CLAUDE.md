@@ -15,8 +15,9 @@ ESP32 嵌入式固件开发仓库。仓库内可并存多个相互独立的 ESP-
 | 项目 | 路径 | 芯片 | 说明 |
 |------|------|------|------|
 | hello_world | `hello_world/` | esp32 | ESP-IDF 模板示例，程序入口 `main/hello_world_main.c` |
+| multi_zone_thermo | `multi_zone_thermo/` | esp32 | 多路多温区温控，WiFi 远程控温。入口 `main/multi_zone_thermo.c` |
 
-本文档描述的约定对**所有**子项目通用，hello_world 只是当前唯一一个。下面的命令里 `<项目>` 一律指代本表中的路径。
+本文档描述的约定对**所有**子项目通用。下面的命令里 `<项目>` 一律指代本表中的路径。
 
 新增项目时：新建独立目录，在交互终端里执行 `idf idf.py create <name>` 初始化，在本表登记一行。
 

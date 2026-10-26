@@ -14,3 +14,6 @@
 [2026-10-26] Decision: `hello_world/build/` 移出版本控制并加入 .gitignore — Reason: 编译产物入库会让每次构建产生噪声 diff（`_flashed.bin`、`idf_py_*_output_*` 日志等）
 [2026-10-26] Decision: `CONFIG_ESPTOOLPY_FLASHSIZE` 从 2MB 改为 8MB — Reason: esptool 实测板载 flash 为 8MB（芯片 `a1:4017`）；配 2MB 会导致启动告警 `Detected size(8192k) larger than the size in the binary image header(2048k)` 并限制可用空间
 [2026-10-26] Decision: 分区表改为自定义 `hello_world/partitions.csv`，在 app(1MB) 之外加 spiffs 分区填满剩余 6.94MB — Reason: ESP-IDF 不会自动把空闲 flash 变成分区，不显式声明则 8MB 里 6.9MB 完全闲置；spiffs 可存 WiFi 配置、字库、OTA 暂存等文件
+[2026-10-26] Decision: 新项目命名为 `multi_zone_thermo`（多路多温区温控），WiFi 远程控温 — Reason: 名称体现「多温区」这一核心形态，英文技术名适合做 ESP-IDF 项目目录名（会出现在 `app_init: Project name`）
+[2026-10-26] Decision: OLED 显示采用 u8g2 而非 LVGL 或自写 framebuffer — Reason: u8g2 是专为单色小屏设计的库，内置 6x10/ncenB14 等字体可直接画字符串，资源占用远小于 LVGL；比自写 5x7 字体省事且字体质量可靠
+[2026-10-26] Decision: OLED 走 ESP-IDF 官方 `esp_lcd` 组件的 SSD1306 驱动 — Reason: 官方一等公民组件，接口规范；实测初始化与刷屏零报错
