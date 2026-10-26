@@ -1,0 +1,11 @@
+# ESP-IDF 构建产物
+build/
+sdkconfig.old
+
+# Python / pytest
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 本地私有配置
+.claude/settings.local.json

@@ -1,0 +1,14 @@
+{
+  "name": "esp32",
+  "description": "ESP32 项目本地插件市场（build/flash/monitor/uart/release-uart）",
+  "owner": {
+    "name": "itlsl"
+  },
+  "plugins": [
+    {
+      "name": "esp32",
+      "source": "./esp32",
+      "description": "ESP32 开发技能集（build/flash/monitor/uart/release-uart）"
+    }
+  ]
+}

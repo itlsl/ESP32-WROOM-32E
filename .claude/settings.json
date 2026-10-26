@@ -104,10 +104,19 @@
     "github@claude-plugins-official": true,
     "commit-commands@claude-plugins-official": true,
     "code-review@claude-plugins-official": true,
-    "build@rk3562": true,
-    "bsp@rk3562": true,
-    "board-verify@rk3562": true,
-    "rk3562-env@rk3562": false
+    "build@rk3562": false,
+    "bsp@rk3562": false,
+    "board-verify@rk3562": false,
+    "rk3562-env@rk3562": false,
+    "esp32@esp32": true
+  },
+  "extraKnownMarketplaces": {
+    "esp32": {
+      "source": {
+        "source": "directory",
+        "path": "/home/USER/ESP32-WROOM-32E/.claude/plugins"
+      }
+    }
   },
   "effortLevel": "medium",
   "autoMemoryEnabled": true

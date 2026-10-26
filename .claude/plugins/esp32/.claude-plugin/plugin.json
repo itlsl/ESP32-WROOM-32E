@@ -1,0 +1,8 @@
+{
+  "name": "esp32",
+  "version": "1.0.0",
+  "author": {
+    "name": "itlsl"
+  },
+  "description": "ESP32 开发技能集：/esp32:build 编译、/esp32:flash 烧录、/esp32:monitor 看日志与交互、/esp32:uart 串口接入（WSL usbipd 透传）、/esp32:release-uart 释放串口归还 Windows"
+}
