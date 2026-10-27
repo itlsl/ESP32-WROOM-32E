@@ -2,8 +2,10 @@
 dependencies:
   ## Required IDF version
   idf:
-    version: ">=4.1.0"
+    version: '>=4.1.0'
   ## u8g2 —— 单色 OLED 图形/字体库（与官方 i2c_u8g2 例子使用同一 commit）
   u8g2:
-    git: "https://github.com/olikraus/u8g2.git"
-    version: "a549a13b13b5fd568111557c1dd7ca3d06fbe21a"
+    git: https://github.com/olikraus/u8g2.git
+    version: a549a13b13b5fd568111557c1dd7ca3d06fbe21a
+  espressif/network_provisioning: '*'
+  espressif/mqtt: '*'

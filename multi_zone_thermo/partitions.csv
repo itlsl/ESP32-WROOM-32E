@@ -1,6 +1,8 @@
 # ESP-IDF Partition Table
 # Name,   Type, SubType, Offset,   Size,     Flags
+#
+# app 分区给到 3MB —— 开启 BLE(Bluedroid) 协议栈后固件约 1.5MB，1MB 装不下。
 nvs,      data, nvs,     0x9000,   0x6000,
 phy_init, data, phy,     0xf000,   0x1000,
-factory,  app,  factory, 0x10000,  0x100000,
-storage,  data, spiffs,  0x110000, 0x6F0000,
+factory,  app,  factory, 0x10000,  0x300000,
+storage,  data, spiffs,  0x310000, 0x4F0000,

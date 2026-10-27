@@ -17,3 +17,8 @@
 [2026-10-26] Decision: 新项目命名为 `multi_zone_thermo`（多路多温区温控），WiFi 远程控温 — Reason: 名称体现「多温区」这一核心形态，英文技术名适合做 ESP-IDF 项目目录名（会出现在 `app_init: Project name`）
 [2026-10-26] Decision: OLED 显示采用 u8g2 而非 LVGL 或自写 framebuffer — Reason: u8g2 是专为单色小屏设计的库，内置 6x10/ncenB14 等字体可直接画字符串，资源占用远小于 LVGL；比自写 5x7 字体省事且字体质量可靠
 [2026-10-26] Decision: OLED 走 ESP-IDF 官方 `esp_lcd` 组件的 SSD1306 驱动 — Reason: 官方一等公民组件，接口规范；实测初始化与刷屏零报错
+[2026-10-26] Decision: WiFi 配网采用「官方 BLE protocomm + 自建 SoftAP 网页」双路径并存 — Reason: 面向最终用户，BLE 走官方协议（Espressif App）最省事，网页路径让没有该 App 的用户用浏览器就能配；两条路径最终都调 `esp_wifi_set_config` 落到同一份凭据，互不冲突
+[2026-10-26] Decision: 远程通道同时做 HTTP 与 MQTT（巴法云） — Reason: HTTP 供手机/电脑在局域网直接使用，MQTT 供接云端与自动化平台；巴法云只需主题名作为 ClientID，接入成本低
+[2026-10-26] Decision: `multi_zone_thermo` 的 app 分区从 1MB 扩到 3MB — Reason: 开启 BLE(Bluedroid) 协议栈后固件涨到 1.5MB，1MB 分区装不下；后续可切 NimBLE 把固件压回 ~600KB
+[2026-10-26] Decision: 连续 5 次连接失败自动回退到配网模式 — Reason: 旧密码过期或路由器改名时，设备不该永久离线；自动退回配网模式让用户能重新配置
+[2026-10-26] Decision: 重连退避放到独立的 FreeRTOS 任务，不在事件回调里阻塞 — Reason: 在 `WIFI_EVENT_STA_DISCONNECTED` 回调里 `vTaskDelay` 会卡住整个 esp_event 循环，最长 16 秒

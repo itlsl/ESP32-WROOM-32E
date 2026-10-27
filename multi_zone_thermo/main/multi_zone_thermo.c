@@ -1,20 +1,37 @@
 /*
  * multi_zone_thermo —— 多路多温区温控（ESP32-WROOM-32E）
  *
- * 当前阶段：SSD1306 OLED 点亮 + 文字显示
- *   I2C:  SDA=GPIO21, SCL=GPIO22, 地址 0x3C
- *   库:   u8g2（单色 OLED 图形/字体库）
+ * 硬件：
+ *   - SSD1306 OLED，I2C @ SDA=GPIO21 / SCL=GPIO22，地址 0x3C
+ *
+ * 网络：
+ *   - 配网：BLE（官方 protocomm）+ SoftAP 网页，两条路径并存
+ *   - 远程：HTTP 服务（局域网）+ MQTT（巴法云）
+ *
+ * 温度传感器尚未接入，当前为占位数据。
  */
 
 #include <stdio.h>
+#include <string.h>
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
 #include "u8g2.h"
+#include "esp_http_client.h"
+#include "sdkconfig.h"
+
+#include "wifi_prov.h"
+#include "captive_dns.h"
+#include "web_server.h"
+#include "bemfa_mqtt.h"
 
 #define TAG "mzt"
 
+/* ---------------- OLED 参数 ---------------- */
 #define I2C_BUS_PORT   0
 #define PIN_NUM_SDA    21
 #define PIN_NUM_SCL    22
@@ -22,10 +39,17 @@
 #define I2C_CLK_HZ     (400 * 1000)
 #define I2C_TIMEOUT_MS 1000
 
+/* ---------------- 业务参数 ---------------- */
+#define MQTT_REPORT_INTERVAL_MS  10000
+#define OLED_REFRESH_INTERVAL_MS 1000
+
 static i2c_master_bus_handle_t s_i2c_bus;
 static i2c_master_dev_handle_t s_oled_dev;
+static u8g2_t s_u8g2;
+static char s_ip[16] = "0.0.0.0";
+static bool s_web_started;
 
-/* ---------- u8g2 的 I2C 字节传输回调 ---------- */
+/* ---------------- u8g2 的 I2C 回调 ---------------- */
 
 static uint8_t u8x8_byte_i2c_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *arg_ptr)
 {
@@ -42,27 +66,21 @@ static uint8_t u8x8_byte_i2c_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void
             .flags.disable_ack_check = false,
         };
         if (i2c_master_bus_add_device(s_i2c_bus, &dev_config, &s_oled_dev) != ESP_OK) {
-            ESP_LOGE(TAG, "I2C 设备添加失败");
+            ESP_LOGE(TAG, "OLED 设备添加失败");
             return 0;
         }
-        ESP_LOGI(TAG, "OLED 设备已加入 I2C 总线 (addr=0x%02X)", OLED_HW_ADDR);
         break;
     }
-
     case U8X8_MSG_BYTE_START_TRANSFER:
         buf_idx = 0;
         break;
-
     case U8X8_MSG_BYTE_SET_DC:
-        /* SSD1306 协议中 DC 位由控制字节承载，无需单独处理 */
         break;
-
     case U8X8_MSG_BYTE_SEND:
         for (size_t i = 0; i < arg_int; ++i) {
             buffer[buf_idx++] = *((uint8_t *)arg_ptr + i);
         }
         break;
-
     case U8X8_MSG_BYTE_END_TRANSFER:
         if (buf_idx > 0 && s_oled_dev != NULL) {
             esp_err_t err = i2c_master_transmit(s_oled_dev, buffer, buf_idx, I2C_TIMEOUT_MS);
@@ -72,14 +90,11 @@ static uint8_t u8x8_byte_i2c_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void
             }
         }
         break;
-
     default:
         return 0;
     }
     return 1;
 }
-
-/* ---------- u8g2 的 GPIO / 延时回调 ---------- */
 
 static uint8_t u8x8_gpio_delay_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *arg_ptr)
 {
@@ -106,41 +121,165 @@ static uint8_t u8x8_gpio_delay_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, vo
     return 1;
 }
 
-/* ---------- 屏幕内容 ---------- */
+/* ---------------- OLED 绘制 ---------------- */
 
-static void draw_screen(u8g2_t *u8g2, int zone1_c, int zone2_c)
+static void oled_draw(void)
 {
-    char line[24];
+    char line[32];
+    float temps[4] = { 0 };
+    int n = web_server_get_temperatures(temps, 4);
 
-    u8g2_ClearBuffer(u8g2);
+    u8g2_ClearBuffer(&s_u8g2);
 
-    /* 顶部小标题 */
-    u8g2_SetFont(u8g2, u8g2_font_5x7_tf);
-    u8g2_DrawStr(u8g2, 2, 8, "MULTI-ZONE THERMO");
+    u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
+    u8g2_DrawStr(&s_u8g2, 2, 8, "MULTI-ZONE THERMO");
+    u8g2_DrawHLine(&s_u8g2, 0, 11, 128);
 
-    /* 分隔线 */
-    u8g2_DrawHLine(u8g2, 0, 11, 128);
+    /* 温区读数 */
+    u8g2_SetFont(&s_u8g2, u8g2_font_6x10_tf);
+    for (int i = 0; i < n && i < 2; i++) {
+        snprintf(line, sizeof(line), "Z%d %4.1f C  T%4.1f",
+                 i + 1, temps[i], web_server_get_target(i));
+        u8g2_DrawStr(&s_u8g2, 2, 26 + i * 12, line);
+    }
 
-    /* 大字标题 */
-    u8g2_SetFont(u8g2, u8g2_font_ncenB14_tr);
-    u8g2_DrawStr(u8g2, 22, 32, "HELLO!");
+    /* 网络状态 */
+    u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
+    if (wifi_prov_is_connected()) {
+        snprintf(line, sizeof(line), "IP %s", s_ip);
+        u8g2_DrawStr(&s_u8g2, 2, 48, line);
+        snprintf(line, sizeof(line), "MQTT %s  HTTP %s",
+                 bemfa_mqtt_is_connected() ? "ON" : "--",
+                 s_web_started ? "ON" : "--");
+        u8g2_DrawStr(&s_u8g2, 2, 58, line);
+    } else {
+        u8g2_DrawStr(&s_u8g2, 2, 48, "WiFi: not connected");
+        u8g2_DrawStr(&s_u8g2, 2, 58, "AP: multi-zone-thermo");
+    }
 
-    /* 温区读数（占位数据，模拟多路温控的显示形态） */
-    u8g2_SetFont(u8g2, u8g2_font_6x10_tf);
-    snprintf(line, sizeof(line), "ZONE 1: %d.%d C", zone1_c / 10, zone1_c % 10);
-    u8g2_DrawStr(u8g2, 2, 47, line);
-    snprintf(line, sizeof(line), "ZONE 2: %d.%d C", zone2_c / 10, zone2_c % 10);
-    u8g2_DrawStr(u8g2, 2, 59, line);
+    u8g2_SendBuffer(&s_u8g2);
+}
 
-    u8g2_SendBuffer(u8g2);
+/* ---------------- 联网后启动各服务 ---------------- */
+
+static void on_wifi_state(bool connected, void *ctx)
+{
+    if (!connected) {
+        web_server_notify_disconnected();
+        return;
+    }
+
+    snprintf(s_ip, sizeof(s_ip), "%s", wifi_prov_get_ip());
+    ESP_LOGI(TAG, "网络就绪，启动 MQTT");
+
+    /* 让 Web 页面从「连接中」切到「连接成功」，3 秒后自动进主面板 */
+    web_server_notify_connected();
+
+    if (strlen(CONFIG_MZT_BEMFA_TOPIC) > 0) {
+        bemfa_config_t cfg = {
+            .topic = CONFIG_MZT_BEMFA_TOPIC,
+            .broker = CONFIG_MZT_BEMFA_BROKER,
+            .port = CONFIG_MZT_BEMFA_PORT,
+        };
+        bemfa_mqtt_start(&cfg);
+    }
+}
+
+/* ---------------- 入口 ---------------- */
+
+/* 诊断用的热点数组和响应缓冲区放静态区：wifi_ap_record_t 很大，
+   32 条约 4KB，放在任务栈上会直接爆栈。 */
+static wifi_ap_record_t s_diag_entries[32];
+static char s_diag_body[1024];
+
+/** 访问自己的 HTTP 服务取一次响应；out 非空时把响应体拷进去。返回 HTTP 状态码，失败返回 0。 */
+static int http_probe(const char *url, char *out, int out_len)
+{
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .timeout_ms = 8000,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (client == NULL) {
+        ESP_LOGW(TAG, "诊断: HTTP 自检 %s 初始化失败", url);
+        return 0;
+    }
+    if (esp_http_client_open(client, 0) != ESP_OK) {
+        ESP_LOGW(TAG, "诊断: HTTP 自检 %s 打开失败", url);
+        esp_http_client_cleanup(client);
+        return 0;
+    }
+    esp_http_client_fetch_headers(client);
+    int code = esp_http_client_get_status_code(client);
+    ESP_LOGI(TAG, "诊断: HTTP 自检 %s 返回 %d", url, code);
+
+    if (out && out_len > 0) {
+        out[0] = '\0';
+        int total = 0;
+        while (total < out_len - 1) {
+            int len = esp_http_client_read(client, out + total, out_len - 1 - total);
+            if (len <= 0) {
+                break;
+            }
+            total += len;
+        }
+        out[total] = '\0';
+    }
+    esp_http_client_cleanup(client);
+    return code;
+}
+
+/* 诊断：打印当前 WiFi 工作模式，并扫描周围热点 */
+static void wifi_diag(void *arg)
+{
+    /* 延后到 10 秒：扫描期间射频要跳信道，会打断 SoftAP 的 beacon */
+    vTaskDelay(pdMS_TO_TICKS(10000));
+
+    wifi_mode_t mode;
+    esp_wifi_get_mode(&mode);
+    ESP_LOGI(TAG, "诊断: 当前 WiFi 模式 = %s", mode == WIFI_MODE_APSTA ? "APSTA"
+                                       : mode == WIFI_MODE_AP ? "AP"
+                                       : mode == WIFI_MODE_STA ? "STA" : "NONE");
+
+    wifi_ap_record_t *entries = s_diag_entries;
+    int n = wifi_prov_scan(entries, 32);
+    ESP_LOGI(TAG, "诊断: 扫描到 %d 个 WiFi 热点", n);
+    for (int i = 0; i < n; i++) {
+        ESP_LOGI(TAG, "  [%d] ssid=%-24s rssi=%3d ch=%2d secure=%d",
+                 i, entries[i].ssid[0] ? (char *)entries[i].ssid : "(隐藏)",
+                 entries[i].rssi, entries[i].primary,
+                 entries[i].authmode != WIFI_AUTH_OPEN);
+    }
+
+    /* HTTP 自检：访问自己的配网页面，验证 httpd 与路由是否正常 */
+    http_probe("http://192.168.4.1/api/status", NULL, 0);
+
+    /* DNS 劫持自检： captive.apple.com 应当被解析成 192.168.4.1 */
+    ESP_LOGI(TAG, "诊断: DNS 劫持自检 %s",
+             captive_dns_selftest() ? "通过（A 查询指向 192.168.4.1）" : "失败");
+
+    /* Captive portal 自检：模拟 iOS 连上热点后的探测请求，应当拿到 302 跳转到配网页 */
+    int cap_code = http_probe("http://192.168.4.1/hotspot-detect.html", NULL, 0);
+    ESP_LOGI(TAG, "诊断: captive portal 探测返回 %d（期望 302）", cap_code);
+
+    /* 扫描接口自检：第一次触发扫描（返回 scanning:true），
+       等扫描跑完再取一次，应当拿到真正的列表。 */
+    char *body = s_diag_body;
+    http_probe("http://192.168.4.1/api/scan", body, sizeof(s_diag_body));
+    ESP_LOGI(TAG, "诊断: /api/scan 第一次返回 %s", body);
+
+    vTaskDelay(pdMS_TO_TICKS(20000));
+    http_probe("http://192.168.4.1/api/scan", body, sizeof(s_diag_body));
+    ESP_LOGI(TAG, "诊断: /api/scan 第二次返回 %s", body);
+
+    vTaskDelete(NULL);
 }
 
 void app_main(void)
 {
-    u8g2_t u8g2;
+    ESP_LOGI(TAG, "启动 multi_zone_thermo");
 
-    ESP_LOGI(TAG, "初始化 I2C (SDA=GPIO%d, SCL=GPIO%d)", PIN_NUM_SDA, PIN_NUM_SCL);
-
+    /* --- OLED --- */
     i2c_master_bus_config_t bus_config = {
         .i2c_port = I2C_BUS_PORT,
         .sda_io_num = PIN_NUM_SDA,
@@ -151,27 +290,44 @@ void app_main(void)
     };
     ESP_ERROR_CHECK(i2c_new_master_bus(&bus_config, &s_i2c_bus));
 
-    /* SSD1306 128x64 I2C */
-    u8g2_Setup_ssd1306_i2c_128x64_noname_f(&u8g2, U8G2_R0,
+    u8g2_Setup_ssd1306_i2c_128x64_noname_f(&s_u8g2, U8G2_R0,
                                           u8x8_byte_i2c_cb, u8x8_gpio_delay_cb);
+    u8g2_InitDisplay(&s_u8g2);
+    u8g2_SetPowerSave(&s_u8g2, 0);
+    ESP_LOGI(TAG, "OLED 初始化完成");
 
-    ESP_LOGI(TAG, "初始化显示控制器...");
-    u8g2_InitDisplay(&u8g2);
-    u8g2_SetPowerSave(&u8g2, 0);
-    u8g2_ClearBuffer(&u8g2);
-    u8g2_SendBuffer(&u8g2);
-    ESP_LOGI(TAG, "显示控制器初始化完成");
+    /* --- WiFi 与配网 --- */
+    ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL));
 
-    /* 刷新内容，顺便验证文字渲染 */
-    for (int i = 0; i < 3; i++) {
-        draw_screen(&u8g2, 253 + i, 261 + i);
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
+    /* HTTP 服务必须现在就起：配网模式下手机正是通过 192.168.4.1 打开配网页面的，
+     * 那时还没连上路由器。页面内容由 root_get_handler 按连接状态自动切换。 */
+    ESP_ERROR_CHECK(web_server_start());
+    s_web_started = true;
+    ESP_LOGI(TAG, "HTTP 服务已启动（配网模式下访问 http://192.168.4.1/）");
 
-    ESP_LOGI(TAG, "文字已显示到屏幕");
-    fflush(stdout);
+    xTaskCreate(wifi_diag, "wifi_diag", 6144, NULL, 3, NULL);
 
+    /* --- 主循环：刷新屏幕 + 周期上报 --- */
+    uint32_t last_mqtt = 0;
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        oled_draw();
+
+        uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+        if (now - last_mqtt >= MQTT_REPORT_INTERVAL_MS) {
+            last_mqtt = now;
+            if (bemfa_mqtt_is_connected()) {
+                float t[4] = { 0 };
+                int n = web_server_get_temperatures(t, 4);
+                char payload[96];
+                int off = snprintf(payload, sizeof(payload), "t1=%.1f", t[0]);
+                for (int i = 1; i < n && i < 2; i++) {
+                    off += snprintf(payload + off, sizeof(payload) - off, ",t%d=%.1f", i + 1, t[i]);
+                }
+                bemfa_mqtt_publish(payload);
+                ESP_LOGI(TAG, "MQTT 上报: %s", payload);
+            }
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(OLED_REFRESH_INTERVAL_MS));
     }
 }

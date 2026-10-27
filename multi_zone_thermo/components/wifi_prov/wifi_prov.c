@@ -1,0 +1,539 @@
+/*
+ * wifi_prov —— WiFi 连接与配网实现
+ */
+
+#include <string.h>
+#include <stdio.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/event_groups.h"
+
+#include "esp_wifi.h"
+#include "esp_netif.h"
+#include "esp_netif_ip_addr.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "nvs_flash.h"
+#include "nvs.h"
+
+#include "network_provisioning/manager.h"
+#include "network_provisioning/scheme_ble.h"
+
+#include "wifi_prov.h"
+#include "captive_dns.h"
+
+#define TAG "wifi_prov"
+
+/* ---- 配网热点参数 ---- */
+#define PROV_AP_SSID         "multi-zone-thermo"
+#define PROV_AP_PASSWORD     ""        /* 空 = 开放热点，方便手机直接连 */
+#define PROV_AP_MAX_CONN     4
+/* 信道 6：实测周围热点里 ch1 有 3 个、ch11 有 3 个，ch6 只有 1 个。
+ * ESP32 的 SoftAP beacon 在拥挤信道上丢失率高，会出现「发得出去但手机扫不到」。 */
+#define PROV_AP_CHANNEL      6
+
+/* ---- 凭据存储 ---- */
+#define CREDS_NVS_NAMESPACE  "mzt_wifi"
+#define CREDS_NVS_KEY        "cred"
+
+/* ---- 重连退避 ---- */
+#define RETRY_MIN_MS         1000
+#define RETRY_MAX_MS         30000
+#define RETRY_FAIL_LIMIT     3      /* 连续失败多少次后回退到配网模式（退避 1+2+4 秒） */
+
+/* ---- BLE 配网服务标识 ---- */
+#define PROV_SERVICE_NAME    "mzt_thermo"
+#define PROV_SERVICE_KEY     "mzt-thermo-key"
+
+static EventGroupHandle_t s_events;
+static wifi_prov_state_cb_t s_on_state;
+static void *s_on_state_ctx;
+
+static bool s_connected;
+static bool s_provisioning;          /* 是否处于配网模式 */
+static int  s_retry_delay_ms = RETRY_MIN_MS;
+static int  s_retry_count;
+static int  s_last_reason;
+static bool s_ble_prov_running;
+static char s_ip[16] = "0.0.0.0";
+
+/* 事件位 */
+#define EVENT_RETRY_BIT      BIT0
+#define EVENT_GROUP_RETRY    BIT1
+
+/* ------------------------------------------------------------------ */
+/* 凭据存取                                                            */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char ssid[33];
+    char password[64];
+} creds_t;
+
+static esp_err_t creds_save(const char *ssid, const char *password)
+{
+    creds_t c;
+    memset(&c, 0, sizeof(c));
+    strncpy(c.ssid, ssid ? ssid : "", sizeof(c.ssid) - 1);
+    strncpy(c.password, password ? password : "", sizeof(c.password) - 1);
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(CREDS_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_blob(h, CREDS_NVS_KEY, &c, sizeof(c));
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err;
+}
+
+static esp_err_t creds_load(creds_t *out)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(CREDS_NVS_NAMESPACE, NVS_READONLY, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    size_t len = sizeof(*out);
+    err = nvs_get_blob(h, CREDS_NVS_KEY, out, &len);
+    nvs_close(h);
+    return err;
+}
+
+/* ------------------------------------------------------------------ */
+/* SoftAP 启停                                                          */
+/* ------------------------------------------------------------------ */
+
+static void ap_start(void)
+{
+    wifi_config_t ap_cfg = {
+        .ap = {
+            .ssid = PROV_AP_SSID,
+            .ssid_len = strlen(PROV_AP_SSID),
+            .channel = PROV_AP_CHANNEL,
+            .max_connection = PROV_AP_MAX_CONN,
+            .authmode = WIFI_AUTH_OPEN,
+            .ssid_hidden = 0,
+        },
+    };
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+
+    /* 读回确认配置真的生效了 */
+    wifi_config_t readback = { 0 };
+    if (esp_wifi_get_config(WIFI_IF_AP, &readback) == ESP_OK) {
+        ESP_LOGI(TAG, "SoftAP 已开启: ssid=\"%s\" len=%d ch=%d auth=%d hidden=%d",
+                 (char *)readback.ap.ssid, readback.ap.ssid_len,
+                 readback.ap.channel, readback.ap.authmode, readback.ap.ssid_hidden);
+    } else {
+        ESP_LOGI(TAG, "SoftAP 配网热点已开启: %s  (IP 192.168.4.1)", PROV_AP_SSID);
+    }
+}
+
+static void ap_stop(void)
+{
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_LOGI(TAG, "SoftAP 配网热点已关闭");
+}
+
+/** 让 DHCP 把 DNS 服务器指向我们自己，手机的 captive portal 探测才能落到配网页 */
+static void dhcp_set_dns_to_ap(void)
+{
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (ap == NULL) {
+        ESP_LOGW(TAG, "找不到 AP netif，无法设置 DHCP DNS");
+        return;
+    }
+    esp_netif_dns_info_t dns = { 0 };
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    dns.ip.u_addr.ip4.addr = esp_ip4addr_aton(CAPTIVE_DNS_AP_IP);
+    esp_err_t err = esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &dns);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "设置 DHCP DNS 失败: %s", esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "DHCP 下发的 DNS 已指向 %s", CAPTIVE_DNS_AP_IP);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* STA 连接                                                             */
+/* ------------------------------------------------------------------ */
+
+static void sta_start_connect(void)
+{
+    wifi_config_t cfg = { 0 };
+    if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0] != '\0') {
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
+        esp_err_t err = esp_wifi_connect();
+        if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
+            ESP_LOGW(TAG, "esp_wifi_connect 失败: %s", esp_err_to_name(err));
+        }
+    }
+}
+
+static void sta_apply(const char *ssid, const char *password)
+{
+    wifi_config_t cfg = { 0 };
+    strncpy((char *)cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid) - 1);
+    strncpy((char *)cfg.sta.password, password ? password : "", sizeof(cfg.sta.password) - 1);
+    cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    cfg.sta.pmf_cfg.capable = true;
+    cfg.sta.pmf_cfg.required = false;
+
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
+    ESP_LOGI(TAG, "开始连接 WiFi: %s", ssid);
+    esp_wifi_connect();
+}
+
+/* ------------------------------------------------------------------ */
+/* BLE 配网（官方 protocomm）                                            */
+/* ------------------------------------------------------------------ */
+
+static void ble_prov_start(void)
+{
+    network_prov_mgr_config_t cfg = {
+        .scheme = network_prov_scheme_ble,
+        .scheme_event_handler = NETWORK_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM,
+    };
+    ESP_ERROR_CHECK(network_prov_mgr_init(cfg));
+    ESP_ERROR_CHECK(network_prov_mgr_start_provisioning(
+        NETWORK_PROV_SECURITY_1, NULL, PROV_SERVICE_NAME, PROV_SERVICE_KEY));
+    s_ble_prov_running = true;
+    ESP_LOGI(TAG, "BLE 配网服务已启动（Espressif App / ESP BLE Provisioning）");
+}
+
+static void ble_prov_stop(void)
+{
+    if (!s_ble_prov_running) {
+        return;
+    }
+    network_prov_mgr_deinit();
+    s_ble_prov_running = false;
+    ESP_LOGI(TAG, "BLE 配网服务已停止");
+}
+
+/* 配网成功后延迟关闭 SoftAP 的延时：让手机还能看到"连接成功"页面 */
+#define AP_CLOSE_DELAY_MS  8000
+
+static void ap_close_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(AP_CLOSE_DELAY_MS));
+    ap_stop();
+    vTaskDelete(NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* 配网模式切换                                                        */
+/* ------------------------------------------------------------------ */
+
+/** 进入配网模式：开 SoftAP 热点 + 启动 BLE 配网服务 */
+static void enter_provisioning_mode(void)
+{
+    if (s_provisioning) {
+        return;
+    }
+    s_provisioning = true;
+    s_retry_count = 0;
+    s_retry_delay_ms = RETRY_MIN_MS;
+
+    /* 顺序很关键：官方 BLE scheme 的 wifi_mode 硬编码为 WIFI_MODE_STA，
+     * 启动它会把 WiFi 模式改成 STA 从而关掉 AP。所以先起 BLE，再开 AP 改回 APSTA。 */
+    ble_prov_start();
+    ap_start();
+    captive_dns_start();
+    dhcp_set_dns_to_ap();
+
+    wifi_mode_t mode;
+    esp_wifi_get_mode(&mode);
+    ESP_LOGI(TAG, "配网模式已就绪，当前 WiFi 模式 = %s",
+             mode == WIFI_MODE_APSTA ? "APSTA" : mode == WIFI_MODE_AP ? "AP" : "其它");
+    ESP_LOGI(TAG, "手机可选择：① 连热点 %s 后浏览器打开 192.168.4.1；② 用 Espressif App 走 BLE",
+             PROV_AP_SSID);
+}
+
+/* ------------------------------------------------------------------ */
+/* 重连任务                                                            */
+/* ------------------------------------------------------------------ */
+
+/* 独立任务做退避重连：绝不在事件回调里阻塞，否则会卡住整个事件循环。 */
+static void retry_task(void *arg)
+{
+    while (1) {
+        xEventGroupWaitBits(s_events, EVENT_RETRY_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
+
+        vTaskDelay(pdMS_TO_TICKS(s_retry_delay_ms));
+        s_retry_delay_ms = (s_retry_delay_ms < RETRY_MAX_MS) ? s_retry_delay_ms * 2 : RETRY_MAX_MS;
+
+        if (s_provisioning) {
+            continue;   /* 已转入配网模式，停止重连 */
+        }
+        esp_err_t err = esp_wifi_connect();
+        if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
+            ESP_LOGW(TAG, "重连调用失败: %s", esp_err_to_name(err));
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 事件处理                                                             */
+/* ------------------------------------------------------------------ */
+
+static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        sta_start_connect();
+
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
+        s_connected = false;
+        if (s_provisioning) {
+            /* 配网模式下不自动重连，等用户填完 */
+            return;
+        }
+        s_retry_count++;
+        s_last_reason = e ? e->reason : 0;
+        if (s_on_state) {
+            s_on_state(false, s_on_state_ctx);
+        }
+        ESP_LOGW(TAG, "WiFi 断开 (reason=%d)，第 %d 次失败，%d ms 后重连",
+                 e ? e->reason : -1, s_retry_count, s_retry_delay_ms);
+
+        if (s_retry_count >= RETRY_FAIL_LIMIT) {
+            /* 反复连不上（多半是密码过期或路由器改名）→ 回退到配网模式 */
+            ESP_LOGW(TAG, "连续失败 %d 次，转入配网模式", s_retry_count);
+            enter_provisioning_mode();
+            return;
+        }
+        /* 交给重连任务处理，不在事件回调里阻塞 */
+        xEventGroupSetBits(s_events, EVENT_RETRY_BIT);
+
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
+        ESP_LOGI(TAG, "有设备连上配网热点");
+
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
+        ESP_LOGI(TAG, "有设备离开配网热点");
+
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
+        snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
+        ESP_LOGI(TAG, "已连接路由器，IP: %s", s_ip);
+        s_connected = true;
+        s_retry_delay_ms = RETRY_MIN_MS;
+        s_retry_count = 0;
+        xEventGroupSetBits(s_events, BIT(0));
+
+        /* 配网完成：收摊。SoftAP 延迟关闭，让手机有机会看到成功页。 */
+        if (s_provisioning) {
+            s_provisioning = false;
+            ble_prov_stop();
+            captive_dns_stop();
+            xTaskCreate(ap_close_task, "ap_close", 3072, NULL, 5, NULL);
+        }
+        if (s_on_state) {
+            s_on_state(true, s_on_state_ctx);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 对外接口                                                             */
+/* ------------------------------------------------------------------ */
+
+esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
+{
+    s_on_state = cb;
+    s_on_state_ctx = ctx;
+
+    /* NVS */
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    s_events = xEventGroupCreate();
+    xTaskCreate(retry_task, "wifi_retry", 3072, NULL, 5, NULL);
+
+    esp_netif_create_default_wifi_sta();
+    esp_netif_create_default_wifi_ap();
+
+    wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&init_cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_FLASH));
+
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        WIFI_EVENT, ESP_EVENT_ANY_ID, &on_wifi_event, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_STA_GOT_IP, &on_wifi_event, NULL, NULL));
+
+    /* 判断是否已有凭据：先读自己的 NVS，再回退到 esp_wifi 保存的配置 */
+    creds_t c;
+    wifi_config_t sta_cfg = { 0 };
+    bool have_creds = false;
+
+    if (creds_load(&c) == ESP_OK && c.ssid[0] != '\0') {
+        sta_apply(c.ssid, c.password);
+        have_creds = true;
+    } else if (esp_wifi_get_config(WIFI_IF_STA, &sta_cfg) == ESP_OK && sta_cfg.sta.ssid[0] != '\0') {
+        /* 可能是通过官方 BLE 配网存的（esp_wifi 自己落的 NVS），收编到我们的存储 */
+        creds_save((const char *)sta_cfg.sta.ssid, (const char *)sta_cfg.sta.password);
+        sta_start_connect();
+        have_creds = true;
+    }
+
+    ESP_ERROR_CHECK(esp_wifi_start());
+
+    if (!have_creds) {
+        enter_provisioning_mode();
+    } else {
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+        ESP_LOGI(TAG, "已有凭据，尝试连接路由器");
+    }
+
+    return ESP_OK;
+}
+
+bool wifi_prov_is_connected(void)
+{
+    return s_connected;
+}
+
+const char *wifi_prov_get_ip(void)
+{
+    return s_ip;
+}
+
+int wifi_prov_get_last_reason(void)
+{
+    return s_last_reason;
+}
+
+const char *wifi_prov_reason_text(int reason)
+{
+    switch (reason) {
+    case 0:   return "无";
+    case 1:   return "认证超时";
+    case 2:   return "认证失败（密码错误）";
+    case 3:   return "找不到该网络（可能改名或不在范围内）";
+    case 4:   return "AP 关联失败";
+    case 5:   return "未收到 AP 的信标";
+    case 6:   return "已断开连接";
+    case 8:   return "关联失败";
+    case 9:   return "认证调度超时";
+    case 200: return "四次握手超时";
+    case 201: return "握手超时（通常是密码错误）";
+    default:  return "未知原因";
+    }
+}
+
+/* 扫描轮数：单轮全信道扫描在拥挤环境容易漏掉热点，多扫几轮合并更完整 */
+#define SCAN_ROUNDS      3
+
+static bool bssid_seen(const wifi_ap_record_t *list, int n, const uint8_t *bssid)
+{
+    for (int i = 0; i < n; i++) {
+        if (memcmp(list[i].bssid, bssid, 6) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** 按 RSSI 降序（信号强的排前面） */
+static void sort_by_rssi(wifi_ap_record_t *list, int n)
+{
+    for (int i = 1; i < n; i++) {
+        wifi_ap_record_t key = list[i];
+        int j = i - 1;
+        while (j >= 0 && list[j].rssi < key.rssi) {
+            list[j + 1] = list[j];
+            j--;
+        }
+        list[j + 1] = key;
+    }
+}
+
+int wifi_prov_scan(wifi_ap_record_t *out, int max)
+{
+    if (out == NULL || max <= 0) {
+        return -1;
+    }
+
+    int total = 0;
+
+    for (int round = 0; round < SCAN_ROUNDS; round++) {
+        wifi_scan_config_t scan_cfg = {
+            .show_hidden = true,
+        };
+        esp_err_t err = esp_wifi_scan_start(&scan_cfg, true);   /* 阻塞式 */
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "第 %d 轮扫描启动失败: %s", round + 1, esp_err_to_name(err));
+            if (round == 0) {
+                return -1;
+            }
+            break;      /* 第一轮就失败才算整体失败 */
+        }
+
+        uint16_t found = 0;
+        if (esp_wifi_scan_get_ap_num(&found) != ESP_OK) {
+            continue;
+        }
+        if (found == 0) {
+            continue;
+        }
+
+        /* 本轮结果先读到临时区，再合并去重 */
+        wifi_ap_record_t *tmp = malloc(found * sizeof(wifi_ap_record_t));
+        if (tmp == NULL) {
+            break;
+        }
+        uint16_t got = found;
+        if (esp_wifi_scan_get_ap_records(&got, tmp) != ESP_OK) {
+            free(tmp);
+            continue;
+        }
+
+        for (uint16_t i = 0; i < got && total < max; i++) {
+            if (!bssid_seen(out, total, tmp[i].bssid)) {
+                out[total++] = tmp[i];
+            }
+        }
+        free(tmp);
+    }
+
+    if (total == 0) {
+        return 0;
+    }
+    sort_by_rssi(out, total);
+    ESP_LOGI(TAG, "扫描完成，共 %d 个热点（%d 轮合并）", total, SCAN_ROUNDS);
+    return total;
+}
+
+bool wifi_prov_is_provisioned(void)
+{
+    creds_t c;
+    if (creds_load(&c) == ESP_OK && c.ssid[0] != '\0') {
+        return true;
+    }
+    wifi_config_t cfg = { 0 };
+    return esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0] != '\0';
+}
+
+esp_err_t wifi_prov_submit_credentials(const char *ssid, const char *password)
+{
+    if (ssid == NULL || ssid[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    ESP_ERROR_CHECK(creds_save(ssid, password));
+    s_last_reason = 0;          /* 清掉上一次的失败原因 */
+    ESP_LOGI(TAG, "凭据已保存: %s", ssid);
+    sta_apply(ssid, password);
+    return ESP_OK;
+}

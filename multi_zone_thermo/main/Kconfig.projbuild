@@ -1,0 +1,24 @@
+menu "multi_zone_thermo"
+
+config MZT_BEMFA_TOPIC
+    string "巴法云主题名"
+    default "mzt_thermo01"
+    help
+        巴法云（cloud.bemfa.com）控制台里创建的主题名。
+        该主题同时用作 MQTT 的 ClientID —— 巴法云靠它识别设备，
+        因此必须与控制台里的主题完全一致，否则会被拒绝连接。
+
+        留空则不启用 MQTT 上报。
+
+config MZT_BEMFA_BROKER
+    string "巴法云服务器地址"
+    default "bemfa.com"
+    help
+        巴法云 MQTT 服务器。普通端口 9501，TLS 加密端口 9503。
+
+config MZT_BEMFA_PORT
+    int "巴法云端口"
+    default 9501
+    range 1 65535
+
+endmenu

@@ -1,0 +1,30 @@
+/*
+ * captive_dns —— captive portal 的 DNS 劫持
+ *
+ * 只在配网模式（SoftAP 开着）期间运行：把手机发来的所有 A 记录查询
+ * 都应答成配网热点自身的地址，好让手机的"是否需要登录"探测落到配网页。
+ */
+
+#pragma once
+
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** 配网热点自身的地址，DNS 劫持目标与之相同 */
+#define CAPTIVE_DNS_AP_IP  "192.168.4.1"
+
+/** 启动 DNS 劫持服务器（幂等） */
+void captive_dns_start(void);
+
+/** 停止 DNS 劫持服务器 */
+void captive_dns_stop(void);
+
+/** 自检：发一个 A 查询看能否被正确应答成 192.168.4.1 */
+bool captive_dns_selftest(void);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,657 @@
+/*
+ * web_server —— HTTP 服务实现
+ *
+ * 页面状态机：
+ *
+ *   PAGE_PROVISION ──提交凭据──> PAGE_CONNECTING ──连接成功──> PAGE_SUCCESS
+ *        ▲                              │                            │
+ *        │                              └──连接失败/断开─────────────┘
+ *        │                                                           │ 3 秒后
+ *        └──────────────── 掉线 <────────────────────────────── PAGE_DASHBOARD
+ *
+ * 同一个 httpd 承载全部页面，GET / 按当前状态返回对应内容。
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+
+#include "wifi_prov.h"
+#include "web_server.h"
+
+#define TAG "web_server"
+
+#define ZONE_COUNT        2
+#define HTTP_MAX_REQ_LEN  512
+#define SUCCESS_HOLD_MS   3000      /* 成功页停留 3 秒后进入主面板 */
+
+typedef enum {
+    PAGE_PROVISION = 0,   /* 配网页：列出附近热点，点选后填密码 */
+    PAGE_CONNECTING,      /* 正在连接 */
+    PAGE_SUCCESS,         /* 连接成功，停留 3 秒 */
+    PAGE_DASHBOARD,       /* 数据查看 + 温区配置 */
+} page_state_t;
+
+/* 温度数据源。传感器尚未接入，先由上层填假数据。 */
+static float s_temperatures[ZONE_COUNT] = { 25.3f, 26.1f };
+static float s_targets[ZONE_COUNT] = { 25.0f, 26.0f };
+
+static httpd_handle_t s_httpd;
+static page_state_t s_page = PAGE_PROVISION;
+static int64_t s_success_at;          /* 进入成功页的时刻 */
+static char s_connected_ssid[33];
+
+/* ------------------------------------------------------------------ */
+/* 工具                                                                */
+/* ------------------------------------------------------------------ */
+
+/** 把字符串安全地放进 JSON（转义引号与反斜杠） */
+static void json_escape(char *dst, size_t dst_size, const char *src)
+{
+    size_t o = 0;
+    for (size_t i = 0; src[i] != '\0' && o + 2 < dst_size; i++) {
+        if (src[i] == '"' || src[i] == '\\') {
+            dst[o++] = '\\';
+            dst[o++] = src[i];
+        } else if ((unsigned char)src[i] < 0x20) {
+            o += snprintf(dst + o, dst_size - o, "\\u%04x", src[i]);
+        } else {
+            dst[o++] = src[i];
+        }
+    }
+    dst[o] = '\0';
+}
+
+/** 当前应该渲染哪个页面 */
+static page_state_t current_page(void)
+{
+    if (s_page == PAGE_SUCCESS) {
+        if (esp_timer_get_time() - s_success_at >= SUCCESS_HOLD_MS) {
+            s_page = PAGE_DASHBOARD;
+        }
+    }
+    return s_page;
+}
+
+static const char *page_state_name(void)
+{
+    switch (current_page()) {
+    case PAGE_PROVISION:  return "provision";
+    case PAGE_CONNECTING: return "connecting";
+    case PAGE_SUCCESS:    return "success";
+    case PAGE_DASHBOARD:  return "dashboard";
+    default:              return "unknown";
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 页面样式（三个页面共用）                                              */
+/* ------------------------------------------------------------------ */
+
+#define CSS_COMMON \
+    "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}" \
+    "body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI'," \
+    "'PingFang SC','Microsoft YaHei',sans-serif;background:#f2f2f7;color:#1d1d1f}" \
+    ".wrap{max-width:480px;margin:0 auto;padding:28px 20px 40px}" \
+    "h1{font-size:24px;font-weight:600;margin:0 0 6px}" \
+    ".sub{font-size:14px;color:#86868b;margin:0 0 22px}" \
+    ".card{background:#fff;border-radius:14px;overflow:hidden;" \
+    "box-shadow:0 1px 3px rgba(0,0,0,.07)}" \
+    "button{font-family:inherit;font-size:16px;border:0;border-radius:10px;" \
+    "padding:13px 18px;background:#0071e3;color:#fff;width:100%;cursor:pointer}" \
+    "button:active{opacity:.75}" \
+    "input{width:100%;font-family:inherit;font-size:16px;padding:12px 14px;" \
+    "border:1px solid #d2d2d7;border-radius:10px;background:#fff}" \
+    "label{display:block;font-size:13px;color:#86868b;margin:16px 0 6px}"
+
+/* -------------------------- 配网页 -------------------------- */
+
+static const char *PAGE_PROVISION_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>配置网络 - multi_zone_thermo</title><style>" CSS_COMMON
+    ".top{display:flex;align-items:center;gap:10px;padding:12px 16px;"
+    "border-bottom:1px solid #f0f0f0;background:#fafafc}" \
+    ".top span{flex:1;font-size:13px;color:#86868b}" \
+    ".refresh{width:auto;padding:8px 16px;font-size:14px;background:#0071e3}" \
+    ".refresh[disabled]{background:#c7c7cc}" \
+    ".ap{display:flex;align-items:center;gap:12px;padding:13px 16px;"
+    "border-bottom:1px solid #f0f0f0;cursor:pointer}" \
+    ".ap:last-child{border-bottom:0}" \
+    ".ap.sel{background:#e8f2ff}" \
+    ".nm{flex:1;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" \
+    ".rs{font-size:13px;color:#86868b}" \
+    ".lk{font-size:13px;color:#86868b}" \
+    ".dot{width:8px;height:8px;border-radius:50%;background:#c7c7cc}" \
+    ".dot.g{background:#34c759}" \
+    ".foot{margin-top:18px;font-size:13px;color:#86868b;line-height:1.6}" \
+    ".warn{display:none;margin-bottom:14px;padding:12px 14px;border-radius:10px;"
+    "background:#fff2f0;color:#c0392b;font-size:14px;line-height:1.5}" \
+    "</style></head><body><div class=\"wrap\">"
+    "<h1>配置网络</h1>"
+    "<p class=\"sub\">请选择设备要连接的无线网络</p>"
+    "<div class=\"warn\" id=\"warn\"></div>"
+    "<div class=\"card\"><div class=\"top\"><span id=\"cnt\">正在扫描附近网络…</span>"
+    "<button class=\"refresh\" id=\"rf\">刷新</button></div>"
+    "<div id=\"list\"><div class=\"ap\"><span class=\"nm\">正在扫描附近网络…</span></div></div></div>"
+    "<div id=\"form\" style=\"display:none\">"
+    "<div class=\"card\" style=\"padding:18px;margin-top:16px\">"
+    "<div style=\"font-size:13px;color:#86868b\">已选择</div>"
+    "<div id=\"chosen\" style=\"font-size:19px;font-weight:600;margin:4px 0 2px\"></div>"
+    "<label>WiFi 密码</label>"
+    "<input id=\"pw\" type=\"password\" placeholder=\"若加密网络请输入密码\" autocomplete=\"off\">"
+    "<div style=\"height:18px\"></div>"
+    "<button id=\"go\">连接</button>"
+    "<button id=\"back\" style=\"background:#e8e8ed;color:#1d1d1f;margin-top:10px\">重新选择</button>"
+    "</div></div>"
+    "<p class=\"foot\">也可使用 Espressif App 通过蓝牙 (BLE) 配网。<br>"
+    "配网热点：multi-zone-thermo &nbsp; 地址：192.168.4.1</p>"
+    "</div><script>"
+    "var list=[];var sel=-1;var selSsid='';var scanning=false;"
+    "function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');}"
+    "function draw(){var h='';for(var i=0;i<list.length;i++){var a=list[i];"
+    "h+='<div class=\"ap'+(i===sel?' sel':'')+'\" data-i=\"'+i+'\">';"
+    "h+='<span class=\"dot'+(a.secure?'':' g')+'\"></span>';"
+    "h+='<span class=\"nm\">'+esc(a.ssid)+'</span>';"
+    "h+='<span class=\"lk\">'+(a.secure?'🔒':'')+'</span>';"
+    "h+='<span class=\"rs\">'+a.rssi+' dBm</span></div>';}"
+    "if(!list.length){h='<div class=\"ap\"><span class=\"nm\" style=\"color:#86868b\">'+(scanning?'正在扫描附近网络…':'未扫描到无线网络，点击右上角刷新重试')+'</span></div>';}"
+    "document.getElementById('list').innerHTML=h;"
+    "document.getElementById('cnt').textContent=list.length?('共 '+list.length+' 个网络'):''; "
+    "var els=document.querySelectorAll('.ap');"
+    "for(var k=0;k<els.length;k++){(function(k){els[k].onclick=function(){"
+    "if(k>=list.length)return;sel=k;selSsid=list[k].ssid;draw();"
+    "document.getElementById('chosen').textContent=list[k].ssid;"
+    "document.getElementById('form').style.display='block';"
+    "document.getElementById('pw').value='';};})(k);}"
+    "}"
+    "function scan(){var btn=document.getElementById('rf');btn.disabled=true;btn.textContent='扫描中…';"
+    "scanning=true;document.getElementById('cnt').textContent='正在扫描附近网络…';draw();"
+    "function poll(){fetch('/api/scan').then(function(r){return r.json();}).then(function(d){"
+    "if(d.scanning){setTimeout(poll,700);return;}"
+    "scanning=false;list=d.list;sel=-1;"
+    "if(selSsid){for(var i=0;i<list.length;i++){if(list[i].ssid===selSsid){sel=i;"
+    "document.getElementById('form').style.display='block';"
+    "document.getElementById('chosen').textContent=selSsid;break;}}}"
+    "draw();btn.disabled=false;btn.textContent='刷新';}).catch(function(){"
+    "scanning=false;"
+    "document.getElementById('cnt').textContent='扫描失败';"
+    "document.getElementById('list').innerHTML='<div class=\"ap\"><span class=\"nm\" style=\"color:#86868b\">扫描失败，点击右上角刷新重试</span></div>';"
+    "btn.disabled=false;btn.textContent='刷新';});}"
+    "poll();}"
+    "document.getElementById('rf').onclick=scan;"
+    "document.getElementById('go').onclick=function(){"
+    "if(sel<0)return;var b=this;b.textContent='正在提交…';b.style.opacity=.6;"
+    "fetch('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
+    "body:'ssid='+encodeURIComponent(list[sel].ssid)+'&password='+encodeURIComponent(document.getElementById('pw').value)})"
+    ".then(function(){location.href='/connecting';}).catch(function(){b.textContent='连接';b.style.opacity=1;});};"
+    "document.getElementById('back').onclick=function(){sel=-1;selSsid='';"
+    "document.getElementById('form').style.display='none';draw();};"
+    "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "if(d.error&&d.error!=='无'){var w=document.getElementById('warn');"
+    "w.style.display='block';w.textContent='上次连接失败：'+d.error;}});"
+    "scan();"
+    "</script></body></html>";
+
+/* -------------------------- 连接中 -------------------------- */
+
+static const char *PAGE_CONNECTING_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<meta http-equiv=\"refresh\" content=\"3\">"
+    "<title>正在连接</title><style>" CSS_COMMON
+    ".center{text-align:center;padding:70px 20px}"
+    ".spin{width:34px;height:34px;margin:0 auto 22px;border:3px solid #d2d2d7;"
+    "border-top-color:#0071e3;border-radius:50%;animation:sp 1s linear infinite}"
+    "@keyframes sp{to{transform:rotate(360deg)}}"
+    ".err{margin-top:20px;font-size:14px;color:#c0392b;line-height:1.6}"
+    "</style></head><body><div class=\"wrap\"><div class=\"center\">"
+    "<div class=\"spin\"></div>"
+    "<h1>正在连接网络</h1>"
+    "<p class=\"sub\">请稍候，正在与路由器握手…</p>"
+    "<p class=\"err\" id=\"e\"></p>"
+    "</div></div><script>"
+    "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "if(d.error&&d.error!=='无'){document.getElementById('e').textContent=d.error;}"
+    "});"
+    "</script></body></html>";
+
+/* -------------------------- 连接成功 -------------------------- */
+
+static const char *PAGE_SUCCESS_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>连接成功</title><style>" CSS_COMMON
+    ".center{text-align:center;padding:76px 20px}"
+    ".ok{width:64px;height:64px;margin:0 auto 22px;border-radius:50%;"
+    "background:#34c759;color:#fff;font-size:36px;line-height:64px}"
+    ".bar{width:150px;height:3px;background:#e5e5ea;border-radius:2px;margin:26px auto 0;overflow:hidden}"
+    ".bar i{display:block;height:100%;background:#0071e3;width:0;animation:fill 3s linear forwards}"
+    "@keyframes fill{to{width:100%}}"
+    "</style></head><body><div class=\"wrap\"><div class=\"center\">"
+    "<div class=\"ok\">✓</div>"
+    "<h1>网络连接成功</h1>"
+    "<p class=\"sub\" id=\"ip\"></p>"
+    "<p class=\"sub\">3 秒后自动进入控制面板…</p>"
+    "<div class=\"bar\"><i></i></div>"
+    "</div></div><script>"
+    "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "document.getElementById('ip').textContent='IP 地址：'+d.ip;});"
+    "setTimeout(function(){location.href='/';},3000);"
+    "</script></body></html>";
+
+/* -------------------------- 主面板 -------------------------- */
+
+static const char *PAGE_DASHBOARD_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>multi_zone_thermo</title><style>" CSS_COMMON
+    ".tabs{display:flex;gap:8px;margin-bottom:16px}"
+    ".tabs button{flex:1;background:#e8e8ed;color:#1d1d1f;font-size:15px;padding:10px}"
+    ".tabs button.on{background:#0071e3;color:#fff}"
+    ".hide{display:none}"
+    ".z{padding:16px;border-bottom:1px solid #f0f0f0;display:flex;"
+    "align-items:center;gap:14px}" \
+    ".z:last-child{border-bottom:0}" \
+    ".zn{width:74px;font-size:15px}" \
+    ".zt{flex:1;font-size:30px;font-weight:600;color:#0071e3}" \
+    ".zu{font-size:13px;color:#86868b;margin-top:2px}" \
+    ".zr{text-align:right}" \
+    ".zr input{width:96px;padding:9px 10px;font-size:16px;text-align:right}" \
+    ".zr button{width:auto;margin-top:8px;padding:9px 16px;font-size:14px}" \
+    ".meta{padding:14px 16px;font-size:13px;color:#86868b;line-height:1.9}" \
+    ".dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:#c7c7cc}" \
+    ".dot.g{background:#34c759}"
+    "</style></head><body><div class=\"wrap\">"
+    "<h1>多温区温控</h1>"
+    "<p class=\"sub\">multi_zone_thermo</p>"
+    "<div class=\"tabs\">"
+    "<button id=\"t1\" class=\"on\" onclick=\"tab('d')\">实时数据</button>"
+    "<button id=\"t2\" onclick=\"tab('c')\">温区配置</button>"
+    "</div>"
+    "<div class=\"card\" id=\"vd\">"
+    "<div class=\"z\"><div class=\"zn\">温区 1</div>"
+    "<div><div class=\"zt\" id=\"d0\">--</div><div class=\"zu\">目标 <span id=\"g0\">--</span> ℃</div></div>"
+    "<div class=\"zu\" style=\"text-align:right\" id=\"s0\">--</div></div>"
+    "<div class=\"z\"><div class=\"zn\">温区 2</div>"
+    "<div><div class=\"zt\" id=\"d1\">--</div><div class=\"zu\">目标 <span id=\"g1\">--</span> ℃</div></div>"
+    "<div class=\"zu\" style=\"text-align:right\" id=\"s1\">--</div></div>"
+    "</div>"
+    "<div class=\"card hide\" id=\"vc\">"
+    "<div class=\"z\"><div class=\"zn\">温区 1</div>"
+    "<div class=\"zr\"><input id=\"i0\" type=\"number\" step=\"0.1\" value=\"25.0\">"
+    "<button onclick=\"set(0)\">保存</button></div></div>"
+    "<div class=\"z\"><div class=\"zn\">温区 2</div>"
+    "<div class=\"zr\"><input id=\"i1\" type=\"number\" step=\"0.1\" value=\"26.0\">"
+    "<button onclick=\"set(1)\">保存</button></div></div>"
+    "</div>"
+    "<div class=\"card\" style=\"margin-top:14px\"><div class=\"meta\">"
+    "<div><span class=\"dot g\" id=\"dw\"></span>WiFi <span id=\"mw\">--</span></div>"
+    "<div><span class=\"dot\" id=\"dm\"></span>MQTT <span id=\"mm\">--</span></div>"
+    "<div>IP <span id=\"mi\">--</span></div>"
+    "</div></div>"
+    "</div><script>"
+    "function tab(k){"
+    "document.getElementById('vd').className=(k==='d'?'':'hide');"
+    "document.getElementById('vc').className=(k==='c'?'':'hide');"
+    "document.getElementById('t1').className=(k==='d'?'on':'');"
+    "document.getElementById('t2').className=(k==='c'?'on':'');}"
+    "function set(z){var v=document.getElementById('i'+z).value;"
+    "fetch('/api/zone?zone='+z+'&target='+v).then(load);}"
+    "function load(){fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "d.zones.forEach(function(z,i){"
+    "var e=document.getElementById('d'+i);if(e){e.textContent=z.temp.toFixed(1)+'℃';}"
+    "var g=document.getElementById('g'+i);if(g){g.textContent=z.target.toFixed(1);}"
+    "var s=document.getElementById('s'+i);if(s){s.textContent=z.hot?'加热中':'待机';}"
+    "});"
+    "document.getElementById('mw').textContent=d.ssid||'--';"
+    "document.getElementById('mm').textContent=d.mqtt?'已连接':'未连接';"
+    "document.getElementById('mi').textContent=d.ip;"
+    "document.getElementById('dw').className='dot '+(d.connected?'g':'');"
+    "document.getElementById('dm').className='dot '+(d.mqtt?'g':'');"
+    "if(d.state==='success'||d.state==='connecting'){location.href='/'+d.state;}"
+    "});}"
+    "load();setInterval(load,3000);"
+    "</script></body></html>";
+
+/** URL 解码：%XX → 字符，+ → 空格。
+ *  前端用 encodeURIComponent 提交，密码里的特殊字符必须解码，否则密码错误。 */
+static void url_decode(char *dst, size_t dst_size, const char *src)
+{
+    size_t o = 0;
+    while (*src != '\0' && o + 1 < dst_size) {
+        if (*src == '%' && isxdigit((unsigned char)src[1]) && isxdigit((unsigned char)src[2])) {
+            char hex[3] = { src[1], src[2], '\0' };
+            dst[o++] = (char)strtol(hex, NULL, 16);
+            src += 3;
+        } else if (*src == '+') {
+            dst[o++] = ' ';
+            src++;
+        } else {
+            dst[o++] = *src++;
+        }
+    }
+    dst[o] = '\0';
+}
+
+/** 从 urlencoded 串里取出某个参数的值（已解码） */
+static bool form_get(const char *buf, const char *key, char *out, size_t out_size)
+{
+    char pattern[32];
+    snprintf(pattern, sizeof(pattern), "%s=", key);
+
+    const char *p = strstr(buf, pattern);
+    if (p == NULL) {
+        return false;
+    }
+    p += strlen(pattern);
+
+    size_t n = strcspn(p, "&");
+    if (n >= out_size) {
+        n = out_size - 1;
+    }
+    char raw[160];
+    memcpy(raw, p, n);
+    raw[n] = '\0';
+
+    url_decode(out, out_size, raw);
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* 路由处理                                                            */
+/* ------------------------------------------------------------------ */
+
+static esp_err_t root_get_handler(httpd_req_t *req)
+{
+    const char *page;
+    switch (current_page()) {
+    case PAGE_CONNECTING: page = PAGE_CONNECTING_HTML; break;
+    case PAGE_SUCCESS:    page = PAGE_SUCCESS_HTML;    break;
+    case PAGE_DASHBOARD:  page = PAGE_DASHBOARD_HTML;  break;
+    default:              page = PAGE_PROVISION_HTML;  break;
+    }
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_sendstr(req, page);
+    return ESP_OK;
+}
+
+static esp_err_t wifi_post_handler(httpd_req_t *req)
+{
+    char buf[HTTP_MAX_REQ_LEN] = { 0 };
+    int len = req->content_len;
+    if (len <= 0 || len >= HTTP_MAX_REQ_LEN) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体过大");
+        return ESP_OK;
+    }
+    int ret = httpd_req_recv(req, buf, len);
+    if (ret <= 0) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "读取请求体失败");
+        return ESP_OK;
+    }
+    buf[ret] = '\0';
+
+    /* 解析 application/x-www-form-urlencoded: ssid=xxx&password=yyy */
+    char ssid[33] = { 0 };
+    char password[64] = { 0 };
+
+    if (!form_get(buf, "ssid", ssid, sizeof(ssid)) || ssid[0] == '\0') {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "缺少 ssid");
+        return ESP_OK;
+    }
+    form_get(buf, "password", password, sizeof(password));
+
+    ESP_LOGI(TAG, "收到配网请求，SSID=%s，密码长度=%d", ssid, (int)strlen(password));
+    esp_err_t err = wifi_prov_submit_credentials(ssid, password);
+    if (err != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "保存凭据失败");
+        return ESP_OK;
+    }
+
+    snprintf(s_connected_ssid, sizeof(s_connected_ssid), "%s", ssid);
+    s_page = PAGE_CONNECTING;
+
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_sendstr(req, "OK");
+    return ESP_OK;
+}
+
+static esp_err_t status_get_handler(httpd_req_t *req)
+{
+    char json[768];
+    char zones[320] = "";
+    const char *ip = wifi_prov_get_ip();
+
+    for (int i = 0; i < ZONE_COUNT; i++) {
+        char one[96];
+        char tname[16];
+        snprintf(tname, sizeof(tname), "温区 %d", i + 1);
+        char tesc[32];
+        json_escape(tesc, sizeof(tesc), tname);
+        snprintf(one, sizeof(one), "%s{\"name\":\"%s\",\"temp\":%.1f,\"target\":%.1f,\"hot\":false}",
+                 (i == 0) ? "" : ",", tesc, s_temperatures[i], s_targets[i]);
+        strncat(zones, one, sizeof(zones) - strlen(zones) - 1);
+    }
+
+    char ssid_esc[64];
+    json_escape(ssid_esc, sizeof(ssid_esc),
+                (s_page >= PAGE_SUCCESS) ? s_connected_ssid : "");
+
+    snprintf(json, sizeof(json),
+             "{\"state\":\"%s\",\"zones\":[%s],\"mqtt\":%s,\"ip\":\"%s\","
+             "\"connected\":%s,\"provisioned\":%s,\"ssid\":\"%s\","
+             "\"error\":\"%s\"}",
+             page_state_name(), zones,
+             "false", ip,
+             wifi_prov_is_connected() ? "true" : "false",
+             wifi_prov_is_provisioned() ? "true" : "false",
+             ssid_esc,
+             wifi_prov_reason_text(wifi_prov_get_last_reason()));
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/* 扫描在后台任务里做：多轮扫描要好几秒，同步做会把 httpd handler 卡住。
+   前端轮询 /api/scan，拿到 scanning=false 时取结果。 */
+#define SCAN_BUF_MAX 32
+
+static char s_scan_json[3072];   /* 放静态区：3KB 缓冲放在 httpd 任务栈上会爆栈 */
+
+static volatile bool s_scan_running;
+static volatile bool s_scan_has_result;   /* 已有结果待取，取走后清掉 */
+static wifi_ap_record_t s_scan_result[SCAN_BUF_MAX];
+static int s_scan_count;
+
+static void scan_task(void *arg)
+{
+    s_scan_count = wifi_prov_scan(s_scan_result, SCAN_BUF_MAX);
+    s_scan_running = false;
+    s_scan_has_result = true;
+    vTaskDelete(NULL);
+}
+
+static esp_err_t scan_get_handler(httpd_req_t *req)
+{
+    /* 没有正在进行的扫描、也没有待取的结果时，才发起新的一轮。
+       否则扫描刚结束就会被下一次 GET 立刻重启，结果永远传不到前端。 */
+    if (!s_scan_running && !s_scan_has_result) {
+        s_scan_running = true;
+        if (xTaskCreate(scan_task, "wifi_scan", 4096, NULL, 4, NULL) != pdPASS) {
+            s_scan_running = false;
+        }
+    }
+
+    size_t off = 0;
+    off += snprintf(s_scan_json + off, sizeof(s_scan_json) - off, "{\"scanning\":%s,\"list\":[",
+                    s_scan_running ? "true" : "false");
+
+    int n = s_scan_running ? 0 : s_scan_count;
+    if (!s_scan_running) {
+        s_scan_has_result = false;   /* 结果已交付 */
+    }
+
+    for (int i = 0; i < n; i++) {
+        char ssid[64];
+        json_escape(ssid, sizeof(ssid),
+                    s_scan_result[i].ssid[0] ? (char *)s_scan_result[i].ssid : "(隐藏网络)");
+        off += snprintf(s_scan_json + off, sizeof(s_scan_json) - off,
+                        "%s{\"ssid\":\"%s\",\"rssi\":%d,\"secure\":%d}",
+                        (i == 0) ? "" : ",",
+                        ssid, s_scan_result[i].rssi,
+                        s_scan_result[i].authmode != WIFI_AUTH_OPEN);
+    }
+    snprintf(s_scan_json + off, sizeof(s_scan_json) - off, "]}");
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, s_scan_json);
+    return ESP_OK;
+}
+
+static esp_err_t zone_get_handler(httpd_req_t *req)
+{
+    size_t len = httpd_req_get_url_query_len(req) + 1;
+    char *query = malloc(len);
+    if (query == NULL) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
+        return ESP_OK;
+    }
+    httpd_req_get_url_query_str(req, query, len);
+
+    int zone = -1;
+    float target = 0;
+    char *z = strstr(query, "zone=");
+    char *t = strstr(query, "target=");
+    if (z) {
+        zone = atoi(z + 5);
+    }
+    if (t) {
+        target = atof(t + 7);
+    }
+    free(query);
+
+    if (zone < 0 || zone >= ZONE_COUNT) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "zone 参数越界");
+        return ESP_OK;
+    }
+    s_targets[zone] = target;
+    ESP_LOGI(TAG, "温区 %d 目标温度设为 %.1f", zone + 1, target);
+
+    char json[64];
+    snprintf(json, sizeof(json), "{\"zone\":%d,\"target\":%.1f}", zone, target);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/* Captive portal 劫持：手机连上配网热点后，系统会自动探测
+   captive.apple.com/hotspot-detect.html 之类的地址来判断"是否需要登录"。
+   把这些没注册的路径一律 302 跳到配网页，用户点系统弹出的
+   "此 Wi-Fi 需要登录"就直接落到配网页面，不用手输 IP。 */
+static esp_err_t captive_portal_handler(httpd_req_t *req)
+{
+    if (strncmp(req->uri, "/api/", 5) == 0) {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not Found");
+        return ESP_OK;
+    }
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
+    httpd_resp_send(req, NULL, 0);
+    return ESP_OK;
+}
+
+/* ------------------------------------------------------------------ */
+
+esp_err_t web_server_start(void)
+{
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.max_uri_handlers = 10;
+    cfg.stack_size = 6144;
+
+    esp_err_t err = httpd_start(&s_httpd, &cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "httpd 启动失败: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    static const httpd_uri_t routes[] = {
+        { .uri = "/",            .method = HTTP_GET,  .handler = root_get_handler },
+        { .uri = "/wifi",        .method = HTTP_POST, .handler = wifi_post_handler },
+        { .uri = "/api/status",  .method = HTTP_GET,  .handler = status_get_handler },
+        { .uri = "/api/scan",    .method = HTTP_GET,  .handler = scan_get_handler },
+        { .uri = "/api/zone",    .method = HTTP_GET,  .handler = zone_get_handler },
+        { .uri = "/*",           .method = HTTP_GET,  .handler = captive_portal_handler },
+        { .uri = "/*",           .method = HTTP_HEAD, .handler = captive_portal_handler },
+    };
+
+    for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
+        err = httpd_register_uri_handler(s_httpd, &routes[i]);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "注册路由 %s 失败: %s", routes[i].uri, esp_err_to_name(err));
+            return err;
+        }
+    }
+
+    /* 初始状态：有凭据且已连上 → 直接进主面板；否则从配网页开始。
+     * 若在 httpd 起来之前就已连上，notify_connected() 会先把状态置成 SUCCESS，
+     * 这里不能覆盖掉（否则会跳过成功页）。 */
+    if (s_page == PAGE_PROVISION && wifi_prov_is_connected()) {
+        s_page = PAGE_DASHBOARD;
+    }
+
+    ESP_LOGI(TAG, "HTTP 服务已启动");
+    return ESP_OK;
+}
+
+void web_server_notify_connected(void)
+{
+    if (s_page == PAGE_CONNECTING || s_page == PAGE_PROVISION) {
+        s_page = PAGE_SUCCESS;
+        s_success_at = esp_timer_get_time();
+        ESP_LOGI(TAG, "进入连接成功页，%d ms 后自动跳转主面板", SUCCESS_HOLD_MS);
+    }
+}
+
+void web_server_notify_disconnected(void)
+{
+    if (s_page == PAGE_DASHBOARD) {
+        s_page = PAGE_PROVISION;
+        ESP_LOGI(TAG, "WiFi 断开，页面退回配网页");
+    }
+}
+
+int web_server_get_temperatures(float *out, int max)
+{
+    int n = (max < ZONE_COUNT) ? max : ZONE_COUNT;
+    for (int i = 0; i < n; i++) {
+        out[i] = s_temperatures[i];
+    }
+    return n;
+}
+
+int web_server_zone_count(void)
+{
+    return ZONE_COUNT;
+}
+
+void web_server_set_target(int zone, float target)
+{
+    if (zone >= 0 && zone < ZONE_COUNT) {
+        s_targets[zone] = target;
+    }
+}
+
+float web_server_get_target(int zone)
+{
+    if (zone >= 0 && zone < ZONE_COUNT) {
+        return s_targets[zone];
+    }
+    return 0.0f;
+}
