@@ -19,6 +19,11 @@ static esp_mqtt_client_handle_t s_client;
 static bool s_connected;
 static char s_topic[64];
 
+/* 一并订阅的数据主题（巴法云靠订阅把设备标记为在线） */
+#define MAX_DATA_TOPICS 8
+static const char *s_data_topics[MAX_DATA_TOPICS];
+static int s_data_topic_count;
+
 /* 云端下发消息暂存 */
 static char s_last_cmd[128];
 
@@ -30,11 +35,15 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     case MQTT_EVENT_CONNECTED:
         s_connected = true;
         ESP_LOGI(TAG, "已连接巴法云");
-        /* 订阅下发指令通道 */
-        char sub[80];
-        snprintf(sub, sizeof(sub), "%s/set", s_topic);
-        esp_mqtt_client_subscribe(s_client, sub, 1);
-        ESP_LOGI(TAG, "已订阅 %s", sub);
+        /* 巴法云要求连接后主动订阅主题，控制台才会把设备显示为在线 */
+        esp_mqtt_client_subscribe(s_client, s_topic, 1);
+        ESP_LOGI(TAG, "已订阅 %s", s_topic);
+        for (int i = 0; i < s_data_topic_count; i++) {
+            esp_mqtt_client_subscribe(s_client, s_data_topics[i], 1);
+        }
+        if (s_data_topic_count > 0) {
+            ESP_LOGI(TAG, "已订阅 %d 个数据主题", s_data_topic_count);
+        }
         break;
 
     case MQTT_EVENT_DISCONNECTED:
@@ -43,13 +52,16 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         break;
 
     case MQTT_EVENT_DATA:
-        if (event->topic_len && event->total_data_len > 0) {
-            size_t n = event->total_data_len;
-            if (n >= sizeof(s_last_cmd)) {
-                n = sizeof(s_last_cmd) - 1;
-            }
-            memcpy(s_last_cmd, event->data, n);
-            s_last_cmd[n] = '\0';
+        if (event->current_data_offset == 0) {
+            s_last_cmd[0] = '\0';
+        }
+        if (event->data_len > 0 &&
+            event->current_data_offset + event->data_len < sizeof(s_last_cmd)) {
+            memcpy(s_last_cmd + event->current_data_offset,
+                   event->data, event->data_len);
+            s_last_cmd[event->current_data_offset + event->data_len] = '\0';
+        }
+        if (event->current_data_offset + event->data_len == event->total_data_len) {
             ESP_LOGI(TAG, "收到云端指令: %s", s_last_cmd);
         }
         break;
@@ -70,6 +82,20 @@ esp_err_t bemfa_mqtt_start(const bemfa_config_t *cfg)
     }
     snprintf(s_topic, sizeof(s_topic), "%s", cfg->topic);
 
+    s_data_topic_count = 0;
+    if (cfg->data_topics && cfg->data_topic_count > 0) {
+        int n = cfg->data_topic_count;
+        if (n > MAX_DATA_TOPICS) {
+            n = MAX_DATA_TOPICS;
+            ESP_LOGW(TAG, "数据主题过多，只订阅前 %d 个", n);
+        }
+        for (int i = 0; i < n; i++) {
+            if (cfg->data_topics[i] && cfg->data_topics[i][0]) {
+                s_data_topics[s_data_topic_count++] = cfg->data_topics[i];
+            }
+        }
+    }
+
     char broker[64] = "bemfa.com";
     uint16_t port = 9501;
     if (cfg->broker && cfg->broker[0]) {
@@ -79,11 +105,14 @@ esp_err_t bemfa_mqtt_start(const bemfa_config_t *cfg)
         port = cfg->port;
     }
 
+    /* 巴法云以私钥作为 ClientID 识别设备，没有私钥只能用主题名顶替 */
+    const char *client_id = (cfg->client_id && cfg->client_id[0]) ? cfg->client_id : cfg->topic;
+
     ESP_LOGI(TAG, "连接巴法云 %s:%d，主题 %s", broker, port, s_topic);
 
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker.address.uri = NULL,   /* 下面用 hostname/port 填 */
-        .credentials.client_id = s_topic,
+        .credentials.client_id = client_id,
         .session.keepalive = 60,
         .network.timeout_ms = 10000,
         .buffer.size = MQTT_BUFFER_SIZE,
@@ -127,11 +156,25 @@ bool bemfa_mqtt_is_connected(void)
     return s_connected;
 }
 
-esp_err_t bemfa_mqtt_publish(const char *payload)
+esp_err_t bemfa_mqtt_publish_to(const char *topic, const char *payload)
 {
     if (!s_connected || s_client == NULL) {
         return ESP_ERR_INVALID_STATE;
     }
-    /* 巴法云设备上报：publish 到主题名本身 */
-    return esp_mqtt_client_publish(s_client, s_topic, payload, 0, 1, 0);
+    if (topic == NULL || topic[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /* 上报走 "<主题名>/up"：只更新云端数据展示，不推给订阅者，杜绝自收自发 */
+    char full[80];
+    snprintf(full, sizeof(full), "%s/up", topic);
+
+    /* 必须用 QoS 0：巴法云的 broker 对 QoS 1 的 PUBLISH 从不回 PUBACK，
+       客户端会反复重发并在 30 秒后过期丢弃。 */
+    int ret = esp_mqtt_client_publish(s_client, full, payload, 0, 0, 0);
+    if (ret < 0) {
+        ESP_LOGE(TAG, "发布到 %s 失败: %d", full, ret);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
 }

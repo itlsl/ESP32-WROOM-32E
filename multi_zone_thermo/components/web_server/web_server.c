@@ -23,10 +23,11 @@
 
 #include "wifi_prov.h"
 #include "web_server.h"
+#include "bemfa_mqtt.h"
 
 #define TAG "web_server"
 
-#define ZONE_COUNT        2
+#define ZONE_COUNT        6
 #define HTTP_MAX_REQ_LEN  512
 #define SUCCESS_HOLD_MS   3000      /* 成功页停留 3 秒后进入主面板 */
 
@@ -37,9 +38,9 @@ typedef enum {
     PAGE_DASHBOARD,       /* 数据查看 + 温区配置 */
 } page_state_t;
 
-/* 温度数据源。传感器尚未接入，先由上层填假数据。 */
-static float s_temperatures[ZONE_COUNT] = { 25.3f, 26.1f };
-static float s_targets[ZONE_COUNT] = { 25.0f, 26.0f };
+/* 温度数据源。由上层（temp_sensors）周期灌入，这里只缓存与展示。 */
+static float s_temperatures[ZONE_COUNT] = { 25.3f, 26.1f, 24.8f, 25.9f, 23.7f, 26.4f };
+static float s_targets[ZONE_COUNT] = { 25.0f, 26.0f, 25.0f, 25.0f, 25.0f, 25.0f };
 
 static httpd_handle_t s_httpd;
 static page_state_t s_page = PAGE_PROVISION;
@@ -292,20 +293,10 @@ static const char *PAGE_DASHBOARD_HTML =
     "<button id=\"t2\" onclick=\"tab('c')\">温区配置</button>"
     "</div>"
     "<div class=\"card\" id=\"vd\">"
-    "<div class=\"z\"><div class=\"zn\">温区 1</div>"
-    "<div><div class=\"zt\" id=\"d0\">--</div><div class=\"zu\">目标 <span id=\"g0\">--</span> ℃</div></div>"
-    "<div class=\"zu\" style=\"text-align:right\" id=\"s0\">--</div></div>"
-    "<div class=\"z\"><div class=\"zn\">温区 2</div>"
-    "<div><div class=\"zt\" id=\"d1\">--</div><div class=\"zu\">目标 <span id=\"g1\">--</span> ℃</div></div>"
-    "<div class=\"zu\" style=\"text-align:right\" id=\"s1\">--</div></div>"
+    "<div id=\"zones\"></div>"
     "</div>"
     "<div class=\"card hide\" id=\"vc\">"
-    "<div class=\"z\"><div class=\"zn\">温区 1</div>"
-    "<div class=\"zr\"><input id=\"i0\" type=\"number\" step=\"0.1\" value=\"25.0\">"
-    "<button onclick=\"set(0)\">保存</button></div></div>"
-    "<div class=\"z\"><div class=\"zn\">温区 2</div>"
-    "<div class=\"zr\"><input id=\"i1\" type=\"number\" step=\"0.1\" value=\"26.0\">"
-    "<button onclick=\"set(1)\">保存</button></div></div>"
+    "<div id=\"zoneset\"></div>"
     "</div>"
     "<div class=\"card\" style=\"margin-top:14px\"><div class=\"meta\">"
     "<div><span class=\"dot g\" id=\"dw\"></span>WiFi <span id=\"mw\">--</span></div>"
@@ -320,11 +311,22 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('t2').className=(k==='c'?'on':'');}"
     "function set(z){var v=document.getElementById('i'+z).value;"
     "fetch('/api/zone?zone='+z+'&target='+v).then(load);}"
+    "function rowd(i){return '<div class=\"z\"><div class=\"zn\">温区 '+(i+1)+'</div>'+"
+    "'<div><div class=\"zt\" id=\"d'+i+'\">--</div><div class=\"zu\">目标 <span id=\"g'+i+'\">--</span> ℃</div></div>'+"
+    "'<div class=\"zu\" style=\"text-align:right\" id=\"s'+i+'\">--</div></div>';}"
+    "function rows(i){return '<div class=\"z\"><div class=\"zn\">温区 '+(i+1)+'</div>'+"
+    "'<div class=\"zr\"><input id=\"i'+i+'\" type=\"number\" step=\"0.1\" value=\"25.0\">'+"
+    "'<button onclick=\"set('+i+')\">保存</button></div></div>';}"
     "function load(){fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
     "d.zones.forEach(function(z,i){"
+    "if(!document.getElementById('d'+i)){"
+    "document.getElementById('zones').insertAdjacentHTML('beforeend',rowd(i));"
+    "document.getElementById('zoneset').insertAdjacentHTML('beforeend',rows(i));"
+    "}"
     "var e=document.getElementById('d'+i);if(e){e.textContent=z.temp.toFixed(1)+'℃';}"
     "var g=document.getElementById('g'+i);if(g){g.textContent=z.target.toFixed(1);}"
     "var s=document.getElementById('s'+i);if(s){s.textContent=z.hot?'加热中':'待机';}"
+    "var inp=document.getElementById('i'+i);if(inp&&!inp.dataset.init){inp.dataset.init=1;inp.value=z.target.toFixed(1);}"
     "});"
     "document.getElementById('mw').textContent=d.ssid||'--';"
     "document.getElementById('mm').textContent=d.mqtt?'已连接':'未连接';"
@@ -440,8 +442,8 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
 
 static esp_err_t status_get_handler(httpd_req_t *req)
 {
-    char json[768];
-    char zones[320] = "";
+    char json[1024];
+    char zones[512] = "";
     const char *ip = wifi_prov_get_ip();
 
     for (int i = 0; i < ZONE_COUNT; i++) {
@@ -464,7 +466,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
              "\"connected\":%s,\"provisioned\":%s,\"ssid\":\"%s\","
              "\"error\":\"%s\"}",
              page_state_name(), zones,
-             "false", ip,
+             bemfa_mqtt_is_connected() ? "true" : "false", ip,
              wifi_prov_is_connected() ? "true" : "false",
              wifi_prov_is_provisioned() ? "true" : "false",
              ssid_esc,
@@ -651,6 +653,14 @@ int web_server_get_temperatures(float *out, int max)
         out[i] = s_temperatures[i];
     }
     return n;
+}
+
+void web_server_set_temperatures(const float *temps, int n)
+{
+    int m = (n < ZONE_COUNT) ? n : ZONE_COUNT;
+    for (int i = 0; i < m; i++) {
+        s_temperatures[i] = temps[i];
+    }
 }
 
 int web_server_zone_count(void)

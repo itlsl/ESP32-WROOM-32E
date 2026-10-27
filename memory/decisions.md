@@ -22,3 +22,10 @@
 [2026-10-26] Decision: `multi_zone_thermo` 的 app 分区从 1MB 扩到 3MB — Reason: 开启 BLE(Bluedroid) 协议栈后固件涨到 1.5MB，1MB 分区装不下；后续可切 NimBLE 把固件压回 ~600KB
 [2026-10-26] Decision: 连续 5 次连接失败自动回退到配网模式 — Reason: 旧密码过期或路由器改名时，设备不该永久离线；自动退回配网模式让用户能重新配置
 [2026-10-26] Decision: 重连退避放到独立的 FreeRTOS 任务，不在事件回调里阻塞 — Reason: 在 `WIFI_EVENT_STA_DISCONNECTED` 回调里 `vTaskDelay` 会卡住整个 esp_event 循环，最长 16 秒
+[2026-10-27] Decision: 巴法云 MQTT 的 ClientID 改用「私钥」而非主题名（此前决策「只需主题名作为 ClientID」有误） — Reason: 巴法云靠 ClientID 识别设备，官方要求 ClientID = 控制台私钥；用主题名会被拒。同时 broker 只认私钥作 ClientID，其他 ClientID 一律 `not authorised`
+[2026-10-27] Decision: 巴法云私钥不入库，放在 `multi_zone_thermo/main/bemfa_key.h` 并加进 .gitignore — Reason: sdkconfig 是 git 跟踪的团队共享配置，把私钥写进去等于提交凭据（违反仓库规则「绝不提交凭据」）；Kconfig 里只放主题名/服务器/端口这类非敏感项
+[2026-10-27] Decision: 巴法云上报发布到 `<主题名>/up` 且用 QoS 0；设备订阅 `<主题名>` 收下发 — Reason: 实测 `/up` 只更新云端数据展示、不推给订阅者（无自收自发），而 `/set` 与普通主题都会推给订阅 `<主题名>` 的设备；broker 对 QoS 1 的 PUBLISH 从不回 PUBACK，客户端会反复重发直到消息过期丢弃
+[2026-10-27] Decision: 6 路 NTC 各自对应一个巴法云主题，映射 GPIO 34/35/32/33/36/39 → CH1~CH6（主题名在 Kconfig 里配置） — Reason: 巴法云一个私钥可对应多个主题，按账号校验主题白名单（实测：账号内主题 SUBACK 0 通过，账号外主题 SUBACK 0x80 拒绝）；一个主题一个传感器通道，与巴法云控制台的「传感器」类型一一对应
+[2026-10-27] Decision: NTC 用 B395010K（R25=10kΩ、B=3950K），分压上拉先按 10kΩ 假定 — Reason: 硬件电路还没画，先假定上拉 10kΩ（与 R25 相同，25℃ 时 ADC 约 1.65V），换算函数 `ntc_mv_to_temp()` 独立封装，原理图确定后只改 `PULLUP_OHMS` 与 B 值
+[2026-10-27] Decision: 电路未就绪期间用模拟温度（`TEMP_SENSOR_SIMULATE=1`），ADC 采样代码路径保留 — Reason: 引脚浮空时真实读数毫无意义；模拟值带分钟级漂移与抖动便于观察上报链路，电路画好后把宏改成 0 即切回真实采样，不用改其他代码
+[2026-10-27] Decision: 6 个 004 传感器主题按 `#温度` 格式上报，并订阅这些主题 — Reason: 004 传感器的官方数据格式是 `#温度#湿度#...`，只传温度时也要带开头的 #，否则 APP 显示 0℃；另外巴法云靠订阅判定设备在线，传感器主题也要订阅才会显示在线

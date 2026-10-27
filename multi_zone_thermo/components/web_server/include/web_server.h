@@ -45,6 +45,13 @@ void web_server_notify_disconnected(void);
  */
 int web_server_get_temperatures(float *out, int max);
 
+/**
+ * 灌入各温区当前温度（℃）。
+ * @param temps 温度数组
+ * @param n     数组中的有效个数
+ */
+void web_server_set_temperatures(const float *temps, int n);
+
 /** 温区数量 */
 int web_server_zone_count(void);
 

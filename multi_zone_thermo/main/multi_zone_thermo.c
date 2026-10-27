@@ -28,6 +28,8 @@
 #include "captive_dns.h"
 #include "web_server.h"
 #include "bemfa_mqtt.h"
+#include "bemfa_key.h"   /* 巴法云私钥，本地私有文件，不入 git */
+#include "temp_sensors.h"
 
 #define TAG "mzt"
 
@@ -48,6 +50,16 @@ static i2c_master_dev_handle_t s_oled_dev;
 static u8g2_t s_u8g2;
 static char s_ip[16] = "0.0.0.0";
 static bool s_web_started;
+
+/* 每个温度通道对应的巴法云上报主题，顺序与 ADC 通道一致 */
+static const char *const s_channel_topics[TEMP_SENSOR_COUNT] = {
+    CONFIG_MZT_BEMFA_TOPIC_CH1,
+    CONFIG_MZT_BEMFA_TOPIC_CH2,
+    CONFIG_MZT_BEMFA_TOPIC_CH3,
+    CONFIG_MZT_BEMFA_TOPIC_CH4,
+    CONFIG_MZT_BEMFA_TOPIC_CH5,
+    CONFIG_MZT_BEMFA_TOPIC_CH6,
+};
 
 /* ---------------- u8g2 的 I2C 回调 ---------------- */
 
@@ -126,8 +138,8 @@ static uint8_t u8x8_gpio_delay_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, vo
 static void oled_draw(void)
 {
     char line[32];
-    float temps[4] = { 0 };
-    int n = web_server_get_temperatures(temps, 4);
+    float temps[TEMP_SENSOR_COUNT] = { 0 };
+    int n = web_server_get_temperatures(temps, TEMP_SENSOR_COUNT);
 
     u8g2_ClearBuffer(&s_u8g2);
 
@@ -135,12 +147,12 @@ static void oled_draw(void)
     u8g2_DrawStr(&s_u8g2, 2, 8, "MULTI-ZONE THERMO");
     u8g2_DrawHLine(&s_u8g2, 0, 11, 128);
 
-    /* 温区读数 */
-    u8g2_SetFont(&s_u8g2, u8g2_font_6x10_tf);
-    for (int i = 0; i < n && i < 2; i++) {
-        snprintf(line, sizeof(line), "Z%d %4.1f C  T%4.1f",
-                 i + 1, temps[i], web_server_get_target(i));
-        u8g2_DrawStr(&s_u8g2, 2, 26 + i * 12, line);
+    /* 温区读数：两列三行 */
+    for (int i = 0; i < n; i++) {
+        int col = i % 2;
+        int row = i / 2;
+        snprintf(line, sizeof(line), "Z%d %5.1fC", i + 1, temps[i]);
+        u8g2_DrawStr(&s_u8g2, 2 + col * 64, 21 + row * 10, line);
     }
 
     /* 网络状态 */
@@ -178,8 +190,11 @@ static void on_wifi_state(bool connected, void *ctx)
     if (strlen(CONFIG_MZT_BEMFA_TOPIC) > 0) {
         bemfa_config_t cfg = {
             .topic = CONFIG_MZT_BEMFA_TOPIC,
+            .client_id = BEMFA_CLIENT_ID,
             .broker = CONFIG_MZT_BEMFA_BROKER,
             .port = CONFIG_MZT_BEMFA_PORT,
+            .data_topics = s_channel_topics,
+            .data_topic_count = TEMP_SENSOR_COUNT,
         };
         bemfa_mqtt_start(&cfg);
     }
@@ -296,6 +311,9 @@ void app_main(void)
     u8g2_SetPowerSave(&s_u8g2, 0);
     ESP_LOGI(TAG, "OLED 初始化完成");
 
+    /* --- 温度传感器 --- */
+    ESP_ERROR_CHECK(temp_sensors_init());
+
     /* --- WiFi 与配网 --- */
     ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL));
 
@@ -315,16 +333,26 @@ void app_main(void)
         uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
         if (now - last_mqtt >= MQTT_REPORT_INTERVAL_MS) {
             last_mqtt = now;
+
+            /* 采样并灌给 web 页面 */
+            float temps[TEMP_SENSOR_COUNT] = { 0 };
+            int n = temp_sensors_read(temps, TEMP_SENSOR_COUNT);
+            web_server_set_temperatures(temps, n);
+
+            /* 逐路上报到各自的巴法云主题 */
             if (bemfa_mqtt_is_connected()) {
-                float t[4] = { 0 };
-                int n = web_server_get_temperatures(t, 4);
-                char payload[96];
-                int off = snprintf(payload, sizeof(payload), "t1=%.1f", t[0]);
-                for (int i = 1; i < n && i < 2; i++) {
-                    off += snprintf(payload + off, sizeof(payload) - off, ",t%d=%.1f", i + 1, t[i]);
+                for (int i = 0; i < n; i++) {
+                    char payload[32];
+                    /* 004 传感器类型的数据格式：#温度（只有温度时也要带 #） */
+                    snprintf(payload, sizeof(payload), "#%.1f", temps[i]);
+                    esp_err_t err = bemfa_mqtt_publish_to(s_channel_topics[i], payload);
+                    if (err != ESP_OK) {
+                        ESP_LOGE(TAG, "通道 %d 上报失败: %s", i + 1, esp_err_to_name(err));
+                    } else {
+                        ESP_LOGI(TAG, "通道 %d (%s) 上报 %s",
+                                 i + 1, s_channel_topics[i], payload);
+                    }
                 }
-                bemfa_mqtt_publish(payload);
-                ESP_LOGI(TAG, "MQTT 上报: %s", payload);
             }
         }
 

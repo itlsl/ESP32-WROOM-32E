@@ -1,18 +1,17 @@
 menu "multi_zone_thermo"
 
 config MZT_BEMFA_TOPIC
-    string "巴法云主题名"
-    default "mzt_thermo01"
+    string "巴法云设备主题（控制/在线）"
+    default "vNyWrlSkl010"
     help
-        巴法云（cloud.bemfa.com）控制台里创建的主题名。
-        该主题同时用作 MQTT 的 ClientID —— 巴法云靠它识别设备，
-        因此必须与控制台里的主题完全一致，否则会被拒绝连接。
+        巴法云（cloud.bemfa.com）控制台里的设备主题。
+        设备连上后订阅它，用来接收云端下发指令。
 
-        留空则不启用 MQTT 上报。
+        留空则不启用 MQTT。
 
 config MZT_BEMFA_BROKER
     string "巴法云服务器地址"
-    default "bemfa.com"
+    default "mqtt.bemfa.com"
     help
         巴法云 MQTT 服务器。普通端口 9501，TLS 加密端口 9503。
 
@@ -20,5 +19,33 @@ config MZT_BEMFA_PORT
     int "巴法云端口"
     default 9501
     range 1 65535
+
+comment "温度通道上报主题（每个 NTC 通道一个巴法云主题）"
+
+config MZT_BEMFA_TOPIC_CH1
+    string "温度通道 1 主题"
+    default "WFXu6O7me004"
+    help
+        GPIO34 上 NTC 的上报主题。通道顺序：34 / 35 / 32 / 33 / 36 / 39。
+
+config MZT_BEMFA_TOPIC_CH2
+    string "温度通道 2 主题"
+    default "867pwbulz004"
+
+config MZT_BEMFA_TOPIC_CH3
+    string "温度通道 3 主题"
+    default "RTi3xIv7Q004"
+
+config MZT_BEMFA_TOPIC_CH4
+    string "温度通道 4 主题"
+    default "vAESbhJPB004"
+
+config MZT_BEMFA_TOPIC_CH5
+    string "温度通道 5 主题"
+    default "UIh7CCWMs004"
+
+config MZT_BEMFA_TOPIC_CH6
+    string "温度通道 6 主题"
+    default "8rl7IHTal004"
 
 endmenu
