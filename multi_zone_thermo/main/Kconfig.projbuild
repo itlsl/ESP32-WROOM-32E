@@ -48,4 +48,27 @@ config MZT_BEMFA_TOPIC_CH6
     string "温度通道 6 主题"
     default "8rl7IHTal004"
 
+comment "加热继电器与温控"
+
+config MZT_RELAY_GPIOS
+    string "继电器 GPIO（逗号分隔，6 路）"
+    default "13,14,27,17,18,19"
+    help
+        控制加热继电器的 GPIO，顺序与温度通道一致：
+        通道 1 / 2 / 3 / 4 / 5 / 6。
+
+config MZT_RELAY_ACTIVE_LOW
+    bool "继电器低电平触发"
+    default y
+    help
+        常见的继电器模块是低电平吸合（低电平触发）。若你的模块是高电平触发，取消勾选。
+
+config MZT_HYSTERESIS_C
+    float "温控回差 (℃)"
+    default 0.5
+    range 0.1 5.0
+    help
+        温度低于「目标温度 - 回差」时吸合继电器加热，高于「目标温度 + 回差」时断开。
+        回差用于避免温度在阈值附近时继电器反复动作。
+
 endmenu

@@ -13,6 +13,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -30,6 +31,7 @@
 #include "bemfa_mqtt.h"
 #include "bemfa_key.h"   /* 巴法云私钥，本地私有文件，不入 git */
 #include "temp_sensors.h"
+#include "zone_ctrl.h"
 
 #define TAG "mzt"
 
@@ -42,7 +44,8 @@
 #define I2C_TIMEOUT_MS 1000
 
 /* ---------------- 业务参数 ---------------- */
-#define MQTT_REPORT_INTERVAL_MS  10000
+#define SENSOR_SAMPLE_INTERVAL_MS 2000  /* 采样 + 温控判定 */
+#define MQTT_REPORT_INTERVAL_MS  10000  /* 巴法云上报 */
 #define OLED_REFRESH_INTERVAL_MS 1000
 
 static i2c_master_bus_handle_t s_i2c_bus;
@@ -131,6 +134,44 @@ static uint8_t u8x8_gpio_delay_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, vo
         return 0;
     }
     return 1;
+}
+
+/* ---------------- 巴法云下行处理 ---------------- */
+
+/**
+ * 解析巴法云 010 温控器主题下发的报文。
+ * 协议（实测抓包，与空调 005 同构）：on#模式#温度 / off
+ *   模式：0 自动 2 制冷 3 制热 4 通风 5 节能
+ *   温度：绝对值，APP 的 ± 按钮改的就是它
+ */
+static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
+{
+    if (strcmp(payload, "off") == 0) {
+        zone_ctrl_set_power(false);
+        ESP_LOGI(TAG, "巴法云下发: 全部停止加热");
+        return;
+    }
+
+    if (strncmp(payload, "on#", 3) != 0) {
+        ESP_LOGW(TAG, "巴法云下发: 无法识别的报文 [%s]", payload);
+        return;
+    }
+
+    const char *p = payload + 3;
+    int mode = atoi(p);
+    const char *hash = strchr(p, '#');
+    float target = (hash != NULL) ? atof(hash + 1) : 0.0f;
+
+    zone_ctrl_set_power(true);
+    zone_ctrl_set_mode(mode);
+
+    /* APP 的温度初值是 0（还没设过），0 不当作有效设定，避免把网页设的温度清掉 */
+    if (target >= 1.0f) {
+        zone_ctrl_set_all_targets(target);
+        ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标 %.1f℃", mode, target);
+    } else {
+        ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标温度未设定（保留原值）", mode);
+    }
 }
 
 /* ---------------- OLED 绘制 ---------------- */
@@ -314,6 +355,12 @@ void app_main(void)
     /* --- 温度传感器 --- */
     ESP_ERROR_CHECK(temp_sensors_init());
 
+    /* --- 温控与继电器 --- */
+    ESP_ERROR_CHECK(zone_ctrl_init());
+
+    /* 巴法云下发的指令（010 温控器主题）走这里 */
+    bemfa_mqtt_set_command_handler(on_bemfa_command, NULL);
+
     /* --- WiFi 与配网 --- */
     ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL));
 
@@ -325,25 +372,31 @@ void app_main(void)
 
     xTaskCreate(wifi_diag, "wifi_diag", 6144, NULL, 3, NULL);
 
-    /* --- 主循环：刷新屏幕 + 周期上报 --- */
+    /* --- 主循环：刷新屏幕 + 周期采样 + 周期上报 --- */
+    uint32_t last_sample = 0;
     uint32_t last_mqtt = 0;
+    float temps[TEMP_SENSOR_COUNT] = { 0 };
+    int n_temps = 0;
+
     while (1) {
         oled_draw();
 
         uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+
+        /* 采样 + 温控判定（滞回） */
+        if (now - last_sample >= SENSOR_SAMPLE_INTERVAL_MS) {
+            last_sample = now;
+            n_temps = temp_sensors_read(temps, TEMP_SENSOR_COUNT);
+            zone_ctrl_update(temps, n_temps);
+        }
+
         if (now - last_mqtt >= MQTT_REPORT_INTERVAL_MS) {
             last_mqtt = now;
 
-            /* 采样并灌给 web 页面 */
-            float temps[TEMP_SENSOR_COUNT] = { 0 };
-            int n = temp_sensors_read(temps, TEMP_SENSOR_COUNT);
-            web_server_set_temperatures(temps, n);
-
-            /* 逐路上报到各自的巴法云主题 */
             if (bemfa_mqtt_is_connected()) {
-                for (int i = 0; i < n; i++) {
+                /* 6 路传感器主题：#温度（004 传感器类型的数据格式） */
+                for (int i = 0; i < n_temps; i++) {
                     char payload[32];
-                    /* 004 传感器类型的数据格式：#温度（只有温度时也要带 #） */
                     snprintf(payload, sizeof(payload), "#%.1f", temps[i]);
                     esp_err_t err = bemfa_mqtt_publish_to(s_channel_topics[i], payload);
                     if (err != ESP_OK) {
@@ -353,6 +406,8 @@ void app_main(void)
                                  i + 1, s_channel_topics[i], payload);
                     }
                 }
+                /* 温控器主题（010）是纯下行通道：APP 设定预设温度，设备只订阅不回报。
+                   往回上报会覆盖 APP 里用户刚设的值。 */
             }
         }
 

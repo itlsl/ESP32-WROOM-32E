@@ -38,6 +38,18 @@ typedef struct {
 } bemfa_config_t;
 
 /**
+ * 云端下行报文回调。
+ * @param topic   报文来自哪个主题
+ * @param payload 报文内容（以 '\0' 结尾）
+ */
+typedef void (*bemfa_cmd_handler_t)(const char *topic, const char *payload, void *ctx);
+
+/**
+ * 注册云端下行报文回调。收到完整报文时会调用一次。
+ */
+void bemfa_mqtt_set_command_handler(bemfa_cmd_handler_t handler, void *ctx);
+
+/**
  * 启动 MQTT 客户端并连接巴法云。
  * @param cfg 连接参数
  */

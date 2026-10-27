@@ -20,7 +20,7 @@ CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_1=y
 
 # 巴法云 MQTT —— 主题名与服务器地址不是凭据，可入库。
 # 私钥（ClientID）不入库，放在 main/bemfa_key.h（已 gitignore）。
-CONFIG_MZT_BEMFA_TOPIC="vNyWrlSkl010"
+CONFIG_MZT_BEMFA_TOPIC="5h70D7en6010"
 CONFIG_MZT_BEMFA_BROKER="mqtt.bemfa.com"
 CONFIG_MZT_BEMFA_PORT=9501
 

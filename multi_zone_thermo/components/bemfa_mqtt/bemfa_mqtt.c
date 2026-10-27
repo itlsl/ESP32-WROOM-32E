@@ -26,6 +26,17 @@ static int s_data_topic_count;
 
 /* 云端下发消息暂存 */
 static char s_last_cmd[128];
+static uint32_t s_cmd_seq;
+
+/* 下行报文回调 */
+static bemfa_cmd_handler_t s_cmd_handler;
+static void *s_cmd_ctx;
+
+void bemfa_mqtt_set_command_handler(bemfa_cmd_handler_t handler, void *ctx)
+{
+    s_cmd_handler = handler;
+    s_cmd_ctx = ctx;
+}
 
 static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, void *event_data)
 {
@@ -62,7 +73,22 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             s_last_cmd[event->current_data_offset + event->data_len] = '\0';
         }
         if (event->current_data_offset + event->data_len == event->total_data_len) {
-            ESP_LOGI(TAG, "收到云端指令: %s", s_last_cmd);
+            /* 原样打印：巴法云 APP 的控制协议要靠这个抓出来 */
+            char topic[64] = { 0 };
+            if (event->topic_len > 0 && event->topic_len < sizeof(topic)) {
+                memcpy(topic, event->topic, event->topic_len);
+            }
+            char hex[sizeof(s_last_cmd) * 2 + 1];
+            const uint8_t *raw = (const uint8_t *)s_last_cmd;
+            size_t len = strnlen(s_last_cmd, sizeof(s_last_cmd) - 1);
+            for (size_t i = 0; i < len; i++) {
+                snprintf(hex + i * 2, 3, "%02X", raw[i]);
+            }
+            ESP_LOGI(TAG, "收到 #%u [%s] len=%u 原文=[%s] 十六进制=%s",
+                     ++s_cmd_seq, topic, (unsigned)len, s_last_cmd, hex);
+            if (s_cmd_handler) {
+                s_cmd_handler(topic, s_last_cmd, s_cmd_ctx);
+            }
         }
         break;
 

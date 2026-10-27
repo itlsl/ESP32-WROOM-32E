@@ -24,6 +24,7 @@
 #include "wifi_prov.h"
 #include "web_server.h"
 #include "bemfa_mqtt.h"
+#include "zone_ctrl.h"
 
 #define TAG "web_server"
 
@@ -38,9 +39,7 @@ typedef enum {
     PAGE_DASHBOARD,       /* 数据查看 + 温区配置 */
 } page_state_t;
 
-/* 温度数据源。由上层（temp_sensors）周期灌入，这里只缓存与展示。 */
-static float s_temperatures[ZONE_COUNT] = { 25.3f, 26.1f, 24.8f, 25.9f, 23.7f, 26.4f };
-static float s_targets[ZONE_COUNT] = { 25.0f, 26.0f, 25.0f, 25.0f, 25.0f, 25.0f };
+/* 温度与目标温度的唯一真源是 zone_ctrl，这里不缓存，只做展示。 */
 
 static httpd_handle_t s_httpd;
 static page_state_t s_page = PAGE_PROVISION;
@@ -449,11 +448,13 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     for (int i = 0; i < ZONE_COUNT; i++) {
         char one[96];
         char tname[16];
+        const zone_ctrl_state_t *zstate = zone_ctrl_get(i);
         snprintf(tname, sizeof(tname), "温区 %d", i + 1);
         char tesc[32];
         json_escape(tesc, sizeof(tesc), tname);
-        snprintf(one, sizeof(one), "%s{\"name\":\"%s\",\"temp\":%.1f,\"target\":%.1f,\"hot\":false}",
-                 (i == 0) ? "" : ",", tesc, s_temperatures[i], s_targets[i]);
+        snprintf(one, sizeof(one), "%s{\"name\":\"%s\",\"temp\":%.1f,\"target\":%.1f,\"hot\":%s}",
+                 (i == 0) ? "" : ",", tesc, zstate->current, zstate->target,
+                 zstate->heating ? "true" : "false");
         strncat(zones, one, sizeof(zones) - strlen(zones) - 1);
     }
 
@@ -559,7 +560,7 @@ static esp_err_t zone_get_handler(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "zone 参数越界");
         return ESP_OK;
     }
-    s_targets[zone] = target;
+    zone_ctrl_set_zone_target(zone, target);
     ESP_LOGI(TAG, "温区 %d 目标温度设为 %.1f", zone + 1, target);
 
     char json[64];
@@ -650,17 +651,10 @@ int web_server_get_temperatures(float *out, int max)
 {
     int n = (max < ZONE_COUNT) ? max : ZONE_COUNT;
     for (int i = 0; i < n; i++) {
-        out[i] = s_temperatures[i];
+        const zone_ctrl_state_t *z = zone_ctrl_get(i);
+        out[i] = z ? z->current : 0.0f;
     }
     return n;
-}
-
-void web_server_set_temperatures(const float *temps, int n)
-{
-    int m = (n < ZONE_COUNT) ? n : ZONE_COUNT;
-    for (int i = 0; i < m; i++) {
-        s_temperatures[i] = temps[i];
-    }
 }
 
 int web_server_zone_count(void)
@@ -670,15 +664,10 @@ int web_server_zone_count(void)
 
 void web_server_set_target(int zone, float target)
 {
-    if (zone >= 0 && zone < ZONE_COUNT) {
-        s_targets[zone] = target;
-    }
+    zone_ctrl_set_zone_target(zone, target);
 }
 
 float web_server_get_target(int zone)
 {
-    if (zone >= 0 && zone < ZONE_COUNT) {
-        return s_targets[zone];
-    }
-    return 0.0f;
+    return zone_ctrl_get_zone_target(zone);
 }
