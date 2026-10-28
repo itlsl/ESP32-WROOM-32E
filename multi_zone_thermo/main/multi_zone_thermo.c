@@ -51,8 +51,11 @@
 static i2c_master_bus_handle_t s_i2c_bus;
 static i2c_master_dev_handle_t s_oled_dev;
 static u8g2_t s_u8g2;
-static char s_ip[16] = "0.0.0.0";
 static bool s_web_started;
+
+/* OLED 当前显示的温区，以及轮播时定格下来的实测温度 */
+static int s_disp_zone;
+static float s_disp_temp;
 
 /* 每个温度通道对应的巴法云上报主题，顺序与 ADC 通道一致 */
 static const char *const s_channel_topics[TEMP_SENSOR_COUNT] = {
@@ -168,7 +171,7 @@ static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
     /* APP 的温度初值是 0（还没设过），0 不当作有效设定，避免把网页设的温度清掉 */
     if (target >= 1.0f) {
         zone_ctrl_set_all_targets(target);
-        ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标 %.1f℃", mode, target);
+        ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标 %.0f℃", mode, target);
     } else {
         ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标温度未设定（保留原值）", mode);
     }
@@ -176,38 +179,223 @@ static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
 
 /* ---------------- OLED 绘制 ---------------- */
 
-static void oled_draw(void)
+/* 每 5 秒轮播到下一个温区 */
+#define OLED_ZONE_ROTATE_MS 5000
+
+/* 版面：128x64 分 5 行 3 列
+ *   行1  (y  0..12)  列1 = WiFi 名        列2+3 = IP 地址
+ *   行2-4(y 13..50)  列1 = 预设温度      列2+3 = 实际温度（大字）
+ *   行5  (y 51..63)  列1 = MQTT，列1/2 = HTTP，列2+3 = 六路加热指示
+ */
+#define OLED_ROW1_BOTTOM   12   /* 行1 下沿 */
+#define OLED_ROW5_TOP      51   /* 行5 上沿 */
+#define OLED_COL1_END      43   /* 左边三分之一 = x 0..42 */
+#define OLED_COL2_END      21   /* 行5 里 MQTT 与 HTTP 的分界 */
+#define OLED_LABEL_Y       24   /* 中间区的小字基线（区域3 SET） */
+#define OLED_LABEL4_Y      25   /* 中间区的小字基线（区域4 Z1） */
+#define OLED_VALUE_Y       47   /* 中间区大字的基线 */
+#define OLED_ROW1_TEXT_Y   9    /* 行1 文字基线（5x7） */
+#define OLED_ROW1_IP_Y     11   /* 行1 文字基线（6x10） */
+#define OLED_ROW5_TEXT_Y   59   /* 行5 文字基线 */
+
+/* 区域 3 预设温度：数字号字体，从大到小挑放得下的 */
+static const uint8_t *const s_temp_fonts[] = {
+    u8g2_font_10x20_tf,
+    u8g2_font_9x18_tf,
+    u8g2_font_7x14_tf,
+};
+
+/* 区域 4 实际温度：按高度命名的字体族，比 10x20（字高 13px）大一档 */
+static const uint8_t *const s_big_fonts[] = {
+    u8g2_font_lubR24_tf,
+    u8g2_font_logisoso22_tf,
+    u8g2_font_ncenB18_tf,
+    u8g2_font_10x20_tf,
+};
+
+/** 度符号圆圈的半径：跟着数字字高走 */
+static int unit_radius(int ascent)
 {
-    char line[32];
-    float temps[TEMP_SENSOR_COUNT] = { 0 };
-    int n = web_server_get_temperatures(temps, TEMP_SENSOR_COUNT);
+    return (ascent >= 20) ? 4 : 3;
+}
 
-    u8g2_ClearBuffer(&s_u8g2);
+/**
+ * 画温度单位「°C」。u8g2 内置字体没有 ° 字形，用一个小圆圈代替。
+ * 调用前字体应是温度数字用的字体（靠 ascent 定圆的大小与高度），函数内部切到 unit_font 画 C。
+ */
+static void draw_unit_c(u8g2_t *g, int x, int y, const uint8_t *unit_font)
+{
+    int ascent = u8g2_GetFontAscent(g);
+    int r = unit_radius(ascent);
+    int deg_y = y - ascent + r + 1;          /* 圆心对齐数字顶部 */
+    u8g2_DrawCircle(g, x + r, deg_y, r, U8G2_DRAW_ALL);
+    u8g2_SetFont(g, unit_font);
+    u8g2_DrawStr(g, x + 2 * r + 3, y, "C");
+}
 
-    u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
-    u8g2_DrawStr(&s_u8g2, 2, 8, "MULTI-ZONE THERMO");
-    u8g2_DrawHLine(&s_u8g2, 0, 11, 128);
+/**
+ * 在给定宽度的格子里画温度数值 + 单位「°C」；
+ * fonts 里挑第一个「数字 + 单位」放得下的字号。
+ * @param right_align true = 靠右对齐（右下角），false = 居中
+ */
+static void draw_temp_value(u8g2_t *g, int x0, int cell_w, int y, const char *num,
+                            const uint8_t *const *fonts, int font_count,
+                            const uint8_t *unit_font, bool right_align)
+{
+    for (int i = 0; i < font_count; i++) {
+        u8g2_SetFont(g, fonts[i]);
+        int nw = u8g2_GetStrWidth(g, num);
 
-    /* 温区读数：两列三行 */
-    for (int i = 0; i < n; i++) {
-        int col = i % 2;
-        int row = i / 2;
-        snprintf(line, sizeof(line), "Z%d %5.1fC", i + 1, temps[i]);
-        u8g2_DrawStr(&s_u8g2, 2 + col * 64, 21 + row * 10, line);
+        /* 量单位宽度：圆圈直径 + 间隙 + C 的宽度 */
+        u8g2_SetFont(g, unit_font);
+        int cw = u8g2_GetStrWidth(g, "C");
+        u8g2_SetFont(g, fonts[i]);
+        int r = unit_radius(u8g2_GetFontAscent(g));
+        int unit_w = 2 * r + 3 + cw;
+
+        if (nw + unit_w > cell_w) {
+            continue;
+        }
+        int x = right_align ? (x0 + cell_w - nw - unit_w)
+                            : (x0 + (cell_w - nw - unit_w) / 2);
+        u8g2_DrawStr(g, x, y, num);
+        draw_unit_c(g, x + nw + 2, y, unit_font);
+        return;
     }
 
-    /* 网络状态 */
-    u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
+    /* 都放不下：最小的字号靠左显示，允许压到格线外 */
+    u8g2_SetFont(g, fonts[font_count - 1]);
+    u8g2_DrawStr(g, x0, y, num);
+    draw_unit_c(g, x0 + u8g2_GetStrWidth(g, num) + 2, y, unit_font);
+}
+
+/**
+ * 在 max_px 宽度内显示 text：放不下就按「前 max_letters 个字母 + ...」截断，
+ * 仍放不下则继续缩短前缀。调用前要先设好字体。
+ */
+static void draw_text_fit(u8g2_t *g, int x, int y, int max_px, const char *text, int max_letters)
+{
+    char buf[40];
+
+    if (u8g2_GetStrWidth(g, text) <= max_px) {
+        u8g2_DrawStr(g, x, y, text);
+        return;
+    }
+
+    int len = (int)strlen(text);
+    if (len > max_letters) {
+        len = max_letters;
+    }
+    while (len > 0) {
+        memcpy(buf, text, len);
+        buf[len] = '\0';
+        strncat(buf, "...", sizeof(buf) - strlen(buf) - 1);
+        if (u8g2_GetStrWidth(g, buf) <= max_px) {
+            u8g2_DrawStr(g, x, y, buf);
+            return;
+        }
+        len--;
+    }
+    u8g2_DrawStr(g, x, y, "...");
+}
+
+static void oled_draw(void)
+{
+    char line[40];
+
+    /* 当前显示的温区与定格下来的实测温度（由主循环每 5 秒切换一次） */
+    int idx = s_disp_zone;
+    const zone_ctrl_state_t *z = zone_ctrl_get(idx);
+
+    u8g2_ClearBuffer(&s_u8g2);
+    u8g2_SetFontMode(&s_u8g2, 0);
+
+    /* ---- 表格线 ---- */
+    u8g2_DrawFrame(&s_u8g2, 0, 0, 128, 64);
+    u8g2_DrawHLine(&s_u8g2, 0, OLED_ROW1_BOTTOM, 128);
+    u8g2_DrawHLine(&s_u8g2, 0, OLED_ROW5_TOP, 128);
+    u8g2_DrawVLine(&s_u8g2, OLED_COL1_END, 0, 64);
+    u8g2_DrawVLine(&s_u8g2, OLED_COL2_END, OLED_ROW5_TOP, 13);
+
+    /* ---- 区域 1：WiFi 名 ---- */
+    char ssid[33] = "";
     if (wifi_prov_is_connected()) {
-        snprintf(line, sizeof(line), "IP %s", s_ip);
-        u8g2_DrawStr(&s_u8g2, 2, 48, line);
-        snprintf(line, sizeof(line), "MQTT %s  HTTP %s",
-                 bemfa_mqtt_is_connected() ? "ON" : "--",
-                 s_web_started ? "ON" : "--");
-        u8g2_DrawStr(&s_u8g2, 2, 58, line);
+        wifi_config_t cfg;
+        if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK) {
+            snprintf(ssid, sizeof(ssid), "%s", (char *)cfg.sta.ssid);
+        }
+    }
+    u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
+    draw_text_fit(&s_u8g2, 1, OLED_ROW1_TEXT_Y, OLED_COL1_END - 2,
+                  ssid[0] ? ssid : "AP", 6);
+
+    /* ---- 区域 2：IP 地址 ---- */
+    char ip[16];
+    if (wifi_prov_is_connected()) {
+        snprintf(ip, sizeof(ip), "%s", wifi_prov_get_ip());
     } else {
-        u8g2_DrawStr(&s_u8g2, 2, 48, "WiFi: not connected");
-        u8g2_DrawStr(&s_u8g2, 2, 58, "AP: multi-zone-thermo");
+        /* 未连路由器时，本机可访问地址是 SoftAP 的地址 */
+        snprintf(ip, sizeof(ip), "%s", "192.168.4.1");
+    }
+    u8g2_SetFont(&s_u8g2, u8g2_font_6x10_tf);
+    int w = u8g2_GetStrWidth(&s_u8g2, ip);
+    int ip_y = OLED_ROW1_IP_Y;
+    if (w > 127 - OLED_COL1_END - 2) {
+        /* IP 太长放不下，退回小字 */
+        u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
+        w = u8g2_GetStrWidth(&s_u8g2, ip);
+        ip_y = OLED_ROW1_TEXT_Y;
+    }
+    u8g2_DrawStr(&s_u8g2, OLED_COL1_END + 1 + (127 - OLED_COL1_END - w) / 2, ip_y, ip);
+
+    /* ---- 区域 3：预设温度 ---- */
+    u8g2_SetFont(&s_u8g2, u8g2_font_6x10_tf);
+    u8g2_DrawStr(&s_u8g2, 3, OLED_LABEL_Y, "SET");
+
+    snprintf(line, sizeof(line), "%.0f", z ? z->target : 0.0f);
+    draw_temp_value(&s_u8g2, 1, OLED_COL1_END - 2, OLED_VALUE_Y, line,
+                    s_temp_fonts, (int)(sizeof(s_temp_fonts) / sizeof(s_temp_fonts[0])),
+                    u8g2_font_6x10_tf, false);
+
+    /* ---- 区域 4：实际温度（大字，靠右下角）+ 温区号 + 加热指示 ---- */
+    snprintf(line, sizeof(line), "Z%d", idx + 1);
+    u8g2_SetFont(&s_u8g2, u8g2_font_ncenB10_tf);
+    u8g2_DrawStr(&s_u8g2, OLED_COL1_END + 3, OLED_LABEL4_Y, line);
+    if (z && z->heating) {
+        u8g2_DrawDisc(&s_u8g2, OLED_COL1_END + 27, OLED_LABEL4_Y - 7, 3, U8G2_DRAW_ALL);
+    }
+
+    /* 定格值：这 5 秒内不随实时采样变化，方便用户看清 */
+    snprintf(line, sizeof(line), "%.0f", s_disp_temp);
+    draw_temp_value(&s_u8g2, OLED_COL1_END + 1, 127 - OLED_COL1_END - 2, OLED_VALUE_Y, line,
+                    s_big_fonts, (int)(sizeof(s_big_fonts) / sizeof(s_big_fonts[0])),
+                    u8g2_font_ncenB14_tf, true);
+
+    /* ---- 区域 5 / 6：MQTT / HTTP（没就绪就留空） ---- */
+    u8g2_SetFont(&s_u8g2, u8g2_font_4x6_tf);
+    if (bemfa_mqtt_is_connected()) {
+        w = u8g2_GetStrWidth(&s_u8g2, "MQTT");
+        u8g2_DrawStr(&s_u8g2, 1 + (OLED_COL2_END - w) / 2, OLED_ROW5_TEXT_Y, "MQTT");
+    }
+    if (s_web_started) {
+        w = u8g2_GetStrWidth(&s_u8g2, "HTTP");
+        u8g2_DrawStr(&s_u8g2, OLED_COL2_END + 1 + (OLED_COL1_END - OLED_COL2_END - w) / 2,
+                     OLED_ROW5_TEXT_Y, "HTTP");
+    }
+
+    /* ---- 区域 7：六路加热状态，黑底反白 = 正在加热 ---- */
+    u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
+    for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
+        const zone_ctrl_state_t *zi = zone_ctrl_get(i);
+        int bx = OLED_COL1_END + 2 + i * 14;
+        u8g2_DrawBox(&s_u8g2, bx, 53, 11, 9);
+        line[0] = (char)('1' + i);
+        line[1] = '\0';
+        if (zi && zi->heating) {
+            u8g2_SetFontMode(&s_u8g2, 1);
+        }
+        u8g2_DrawStr(&s_u8g2, bx + 3, OLED_ROW5_TEXT_Y, line);
+        u8g2_SetFontMode(&s_u8g2, 0);
     }
 
     u8g2_SendBuffer(&s_u8g2);
@@ -222,7 +410,6 @@ static void on_wifi_state(bool connected, void *ctx)
         return;
     }
 
-    snprintf(s_ip, sizeof(s_ip), "%s", wifi_prov_get_ip());
     ESP_LOGI(TAG, "网络就绪，启动 MQTT");
 
     /* 让 Web 页面从「连接中」切到「连接成功」，3 秒后自动进主面板 */
@@ -372,15 +559,21 @@ void app_main(void)
 
     xTaskCreate(wifi_diag, "wifi_diag", 6144, NULL, 3, NULL);
 
-    /* --- 主循环：刷新屏幕 + 周期采样 + 周期上报 --- */
+    /* --- 主循环：刷新屏幕 + 周期采样 + 温区轮播 + 周期上报 --- */
     uint32_t last_sample = 0;
     uint32_t last_mqtt = 0;
+    uint32_t last_zone = xTaskGetTickCount() * portTICK_PERIOD_MS;
     float temps[TEMP_SENSOR_COUNT] = { 0 };
     int n_temps = 0;
 
-    while (1) {
-        oled_draw();
+    /* 先采一次，屏幕一开机就有温度可显示 */
+    n_temps = temp_sensors_read(temps, TEMP_SENSOR_COUNT);
+    zone_ctrl_update(temps, n_temps);
+    s_disp_zone = 0;
+    s_disp_temp = zone_ctrl_get(0)->current;
+    last_sample = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
+    while (1) {
         uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
         /* 采样 + 温控判定（滞回） */
@@ -389,6 +582,18 @@ void app_main(void)
             n_temps = temp_sensors_read(temps, TEMP_SENSOR_COUNT);
             zone_ctrl_update(temps, n_temps);
         }
+
+        /* 温区轮播：每 5 秒切到下一路，并把该路的实测温度定格下来，
+         * 接下来的 5 秒里屏幕显示这个定值不再变动，方便用户看清数字。 */
+        if (now - last_zone >= OLED_ZONE_ROTATE_MS) {
+            last_zone = now;
+            s_disp_zone = (s_disp_zone + 1) % ZONE_CTRL_COUNT;
+            const zone_ctrl_state_t *zz = zone_ctrl_get(s_disp_zone);
+            s_disp_temp = zz ? zz->current : 0.0f;
+            ESP_LOGI(TAG, "屏幕轮播到温区 %d，定格温度 %.1f℃", s_disp_zone + 1, s_disp_temp);
+        }
+
+        oled_draw();
 
         if (now - last_mqtt >= MQTT_REPORT_INTERVAL_MS) {
             last_mqtt = now;

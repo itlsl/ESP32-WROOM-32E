@@ -314,7 +314,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "'<div><div class=\"zt\" id=\"d'+i+'\">--</div><div class=\"zu\">目标 <span id=\"g'+i+'\">--</span> ℃</div></div>'+"
     "'<div class=\"zu\" style=\"text-align:right\" id=\"s'+i+'\">--</div></div>';}"
     "function rows(i){return '<div class=\"z\"><div class=\"zn\">温区 '+(i+1)+'</div>'+"
-    "'<div class=\"zr\"><input id=\"i'+i+'\" type=\"number\" step=\"0.1\" value=\"25.0\">'+"
+    "'<div class=\"zr\"><input id=\"i'+i+'\" type=\"number\" step=\"1\" value=\"25\">'+"
     "'<button onclick=\"set('+i+')\">保存</button></div></div>';}"
     "function load(){fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
     "d.zones.forEach(function(z,i){"
@@ -322,10 +322,10 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('zones').insertAdjacentHTML('beforeend',rowd(i));"
     "document.getElementById('zoneset').insertAdjacentHTML('beforeend',rows(i));"
     "}"
-    "var e=document.getElementById('d'+i);if(e){e.textContent=z.temp.toFixed(1)+'℃';}"
-    "var g=document.getElementById('g'+i);if(g){g.textContent=z.target.toFixed(1);}"
+    "var e=document.getElementById('d'+i);if(e){e.textContent=z.temp.toFixed(0)+'℃';}"
+    "var g=document.getElementById('g'+i);if(g){g.textContent=z.target.toFixed(0);}"
     "var s=document.getElementById('s'+i);if(s){s.textContent=z.hot?'加热中':'待机';}"
-    "var inp=document.getElementById('i'+i);if(inp&&!inp.dataset.init){inp.dataset.init=1;inp.value=z.target.toFixed(1);}"
+    "var inp=document.getElementById('i'+i);if(inp&&!inp.dataset.init){inp.dataset.init=1;inp.value=z.target.toFixed(0);}"
     "});"
     "document.getElementById('mw').textContent=d.ssid||'--';"
     "document.getElementById('mm').textContent=d.mqtt?'已连接':'未连接';"
@@ -452,7 +452,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         snprintf(tname, sizeof(tname), "温区 %d", i + 1);
         char tesc[32];
         json_escape(tesc, sizeof(tesc), tname);
-        snprintf(one, sizeof(one), "%s{\"name\":\"%s\",\"temp\":%.1f,\"target\":%.1f,\"hot\":%s}",
+        snprintf(one, sizeof(one), "%s{\"name\":\"%s\",\"temp\":%.0f,\"target\":%.0f,\"hot\":%s}",
                  (i == 0) ? "" : ",", tesc, zstate->current, zstate->target,
                  zstate->heating ? "true" : "false");
         strncat(zones, one, sizeof(zones) - strlen(zones) - 1);
@@ -561,10 +561,10 @@ static esp_err_t zone_get_handler(httpd_req_t *req)
         return ESP_OK;
     }
     zone_ctrl_set_zone_target(zone, target);
-    ESP_LOGI(TAG, "温区 %d 目标温度设为 %.1f", zone + 1, target);
+    ESP_LOGI(TAG, "温区 %d 目标温度设为 %.0f", zone + 1, target);
 
     char json[64];
-    snprintf(json, sizeof(json), "{\"zone\":%d,\"target\":%.1f}", zone, target);
+    snprintf(json, sizeof(json), "{\"zone\":%d,\"target\":%.0f}", zone, target);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, json);
     return ESP_OK;

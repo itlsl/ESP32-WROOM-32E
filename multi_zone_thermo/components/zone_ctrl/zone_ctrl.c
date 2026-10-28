@@ -2,6 +2,7 @@
  * zone_ctrl —— 多路温控状态机实现
  */
 
+#include <math.h>
 #include <string.h>
 
 #include "esp_log.h"
@@ -71,14 +72,16 @@ void zone_ctrl_update(const float *temps, int n)
 void zone_ctrl_set_zone_target(int zone, float target)
 {
     if (zone >= 0 && zone < ZONE_CTRL_COUNT) {
-        s_zone[zone].target = target;
+        /* 预设温度只取整数，APP 与网页两条设置路径一致 */
+        s_zone[zone].target = lroundf(target);
     }
 }
 
 void zone_ctrl_set_all_targets(float target)
 {
+    float t = lroundf(target);
     for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
-        s_zone[i].target = target;
+        s_zone[i].target = t;
     }
 }
 
