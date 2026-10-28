@@ -560,8 +560,14 @@ const char *wifi_prov_reason_text(int reason)
     }
 }
 
-/* 扫描轮数：单轮全信道扫描在拥挤环境容易漏掉热点，多扫几轮合并更完整 */
-#define SCAN_ROUNDS      3
+/* 扫描：只扫一轮。
+ *
+ * ESP32 经典款只有一颗射频，AP 与 STA 共用 —— 扫描时射频要逐信道跳，
+ * SoftAP 就发不出信标了。连着配网热点的手机/电脑判定 AP 失联就会掉线，
+ * 实测连扫 3 轮（信标空白 6~8 秒）必掉。
+ * 所以这里只扫一轮（信标空白约 2 秒），结果由调用方累积，
+ * 反复刷新可以把列表补全。 */
+#define SCAN_SHOW_HIDDEN  0   /* 隐藏网络连不上（名字都不知道），不扫，省时间 */
 
 static bool bssid_seen(const wifi_ap_record_t *list, int n, const uint8_t *bssid)
 {
@@ -574,7 +580,7 @@ static bool bssid_seen(const wifi_ap_record_t *list, int n, const uint8_t *bssid
 }
 
 /** 按 RSSI 降序（信号强的排前面） */
-static void sort_by_rssi(wifi_ap_record_t *list, int n)
+void wifi_prov_sort_by_rssi(wifi_ap_record_t *list, int n)
 {
     for (int i = 1; i < n; i++) {
         wifi_ap_record_t key = list[i];
@@ -595,51 +601,51 @@ int wifi_prov_scan(wifi_ap_record_t *out, int max)
 
     int total = 0;
 
-    for (int round = 0; round < SCAN_ROUNDS; round++) {
-        wifi_scan_config_t scan_cfg = {
-            .show_hidden = true,
-        };
-        esp_err_t err = esp_wifi_scan_start(&scan_cfg, true);   /* 阻塞式 */
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "第 %d 轮扫描启动失败: %s", round + 1, esp_err_to_name(err));
-            if (round == 0) {
-                return -1;
-            }
-            break;      /* 第一轮就失败才算整体失败 */
-        }
+    wifi_scan_config_t scan_cfg = {
+        .show_hidden = SCAN_SHOW_HIDDEN,
+        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+        .scan_time = {
+            .active = { .min = 0, .max = 50 },
+            .passive = 120,
+        },
+        /* 每扫完一个信道就回主信道（= SoftAP 的信道）停 150ms，
+           让 SoftAP 把信标补上 —— 否则连着热点的客户端会判定 AP 失联而掉线。
+           默认值 30ms 不够，补不满一个信标间隔（100ms）。 */
+        .home_chan_dwell_time = 150,
+        .coex_background_scan = true,   /* AP+STA 共存时按共存规则扫描 */
+    };
 
-        uint16_t found = 0;
-        if (esp_wifi_scan_get_ap_num(&found) != ESP_OK) {
-            continue;
-        }
-        if (found == 0) {
-            continue;
-        }
+    uint32_t t0 = now_ms();
+    esp_err_t err = esp_wifi_scan_start(&scan_cfg, true);   /* 阻塞式 */
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "扫描启动失败: %s", esp_err_to_name(err));
+        return -1;
+    }
+    uint32_t cost = now_ms() - t0;
 
-        /* 本轮结果先读到临时区，再合并去重 */
+    uint16_t found = 0;
+    if (esp_wifi_scan_get_ap_num(&found) == ESP_OK && found > 0) {
+        /* 结果先读到临时区，再按 BSSID 去重 */
         wifi_ap_record_t *tmp = malloc(found * sizeof(wifi_ap_record_t));
-        if (tmp == NULL) {
-            break;
-        }
-        uint16_t got = found;
-        if (esp_wifi_scan_get_ap_records(&got, tmp) != ESP_OK) {
-            free(tmp);
-            continue;
-        }
-
-        for (uint16_t i = 0; i < got && total < max; i++) {
-            if (!bssid_seen(out, total, tmp[i].bssid)) {
-                out[total++] = tmp[i];
+        if (tmp != NULL) {
+            uint16_t got = found;
+            if (esp_wifi_scan_get_ap_records(&got, tmp) == ESP_OK) {
+                for (uint16_t i = 0; i < got && total < max; i++) {
+                    if (!bssid_seen(out, total, tmp[i].bssid)) {
+                        out[total++] = tmp[i];
+                    }
+                }
             }
+            free(tmp);
         }
-        free(tmp);
     }
 
+    ESP_LOGI(TAG, "扫描完成：%d 个热点，耗时 %u ms（这期间 SoftAP 无法发信标）",
+             total, (unsigned)cost);
     if (total == 0) {
         return 0;
     }
-    sort_by_rssi(out, total);
-    ESP_LOGI(TAG, "扫描完成，共 %d 个热点（%d 轮合并）", total, SCAN_ROUNDS);
+    wifi_prov_sort_by_rssi(out, total);
     return total;
 }
 

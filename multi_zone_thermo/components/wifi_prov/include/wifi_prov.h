@@ -63,6 +63,9 @@ const char *wifi_prov_get_ip(void);
  */
 int wifi_prov_scan(wifi_ap_record_t *out, int max);
 
+/** 按 RSSI 降序排序（信号强的排前面） */
+void wifi_prov_sort_by_rssi(wifi_ap_record_t *list, int n);
+
 /**
  * 取最后一次断开的原因码（esp_wifi 的 reason）。
  * 常用值：2=AUTH_FAIL 密码错，3=AP_NOT_FOUND 找不到路由器，201=HANDSHAKE_TIMEOUT 握手超时。

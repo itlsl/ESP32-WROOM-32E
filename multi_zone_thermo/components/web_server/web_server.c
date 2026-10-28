@@ -539,20 +539,53 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-/* 扫描在后台任务里做：多轮扫描要好几秒，同步做会把 httpd handler 卡住。
-   前端轮询 /api/scan，拿到 scanning=false 时取结果。 */
+/* 扫描在后台任务里做：一轮扫描要两秒，同步做会把 httpd handler 卡住。
+   前端轮询 /api/scan，拿到 scanning=false 时取结果。
+
+   结果是「累积」的：每次刷新只扫一轮（扫描期间射频跳信道，SoftAP 发不出
+   信标，连着热点的手机/电脑会掉线），扫到的新网络并进已有列表，
+   反复刷新把列表补全。 */
 #define SCAN_BUF_MAX 32
 
 static char s_scan_json[3072];   /* 放静态区：3KB 缓冲放在 httpd 任务栈上会爆栈 */
 
 static volatile bool s_scan_running;
 static volatile bool s_scan_has_result;   /* 已有结果待取，取走后清掉 */
-static wifi_ap_record_t s_scan_result[SCAN_BUF_MAX];
+static wifi_ap_record_t s_scan_result[SCAN_BUF_MAX];   /* 累积结果 */
+static wifi_ap_record_t s_scan_round[SCAN_BUF_MAX];    /* 本轮原始结果 */
 static int s_scan_count;
+
+/** 把本轮结果并进累积表：同名的网络只保留信号最强的一条 */
+static void scan_merge_round(int n)
+{
+    for (int i = 0; i < n; i++) {
+        if (s_scan_round[i].ssid[0] == '\0') {
+            continue;   /* 隐藏网络：名字都不知道，列出来也连不上 */
+        }
+        bool merged = false;
+        for (int j = 0; j < s_scan_count; j++) {
+            if (strcmp((const char *)s_scan_result[j].ssid,
+                       (const char *)s_scan_round[i].ssid) == 0) {
+                if (s_scan_round[i].rssi > s_scan_result[j].rssi) {
+                    s_scan_result[j] = s_scan_round[i];
+                }
+                merged = true;
+                break;
+            }
+        }
+        if (!merged && s_scan_count < SCAN_BUF_MAX) {
+            s_scan_result[s_scan_count++] = s_scan_round[i];
+        }
+    }
+}
 
 static void scan_task(void *arg)
 {
-    s_scan_count = wifi_prov_scan(s_scan_result, SCAN_BUF_MAX);
+    int n = wifi_prov_scan(s_scan_round, SCAN_BUF_MAX);
+    if (n > 0) {
+        scan_merge_round(n);
+        wifi_prov_sort_by_rssi(s_scan_result, s_scan_count);
+    }
     s_scan_running = false;
     s_scan_has_result = true;
     vTaskDelete(NULL);
