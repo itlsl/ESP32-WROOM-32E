@@ -7,7 +7,6 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/event_groups.h"
 
 #include "esp_wifi.h"
 #include "esp_netif.h"
@@ -40,13 +39,15 @@
 /* ---- 重连退避 ---- */
 #define RETRY_MIN_MS         1000
 #define RETRY_MAX_MS         30000
-#define RETRY_FAIL_LIMIT     3      /* 连续失败多少次后回退到配网模式（退避 1+2+4 秒） */
+#define RETRY_POLL_MS        1000   /* 重连任务的轮询周期 */
+/* 连续断网多久后开 SoftAP，供「密码被改 / 路由器改名」时重新填凭据。
+   注意：开 SoftAP 不中断重连，路由器恢复后设备照样自动切回 STA。 */
+#define PROV_FALLBACK_MS     180000
 
 /* ---- BLE 配网服务标识 ---- */
 #define PROV_SERVICE_NAME    "mzt_thermo"
 #define PROV_SERVICE_KEY     "mzt-thermo-key"
 
-static EventGroupHandle_t s_events;
 static wifi_prov_state_cb_t s_on_state;
 static void *s_on_state_ctx;
 
@@ -55,12 +56,15 @@ static bool s_provisioning;          /* 是否处于配网模式 */
 static int  s_retry_delay_ms = RETRY_MIN_MS;
 static int  s_retry_count;
 static int  s_last_reason;
+static uint32_t s_disconnected_at;   /* 本次断开的时刻（ms），0 表示目前连着 */
 static bool s_ble_prov_running;
 static char s_ip[16] = "0.0.0.0";
 
-/* 事件位 */
-#define EVENT_RETRY_BIT      BIT0
-#define EVENT_GROUP_RETRY    BIT1
+/** 取当前时刻（毫秒） */
+static uint32_t now_ms(void)
+{
+    return xTaskGetTickCount() * portTICK_PERIOD_MS;
+}
 
 /* ------------------------------------------------------------------ */
 /* 凭据存取                                                            */
@@ -259,20 +263,43 @@ static void enter_provisioning_mode(void)
 /* 重连任务                                                            */
 /* ------------------------------------------------------------------ */
 
-/* 独立任务做退避重连：绝不在事件回调里阻塞，否则会卡住整个事件循环。 */
+/* 独立任务做退避重连：绝不在事件回调里阻塞，否则会卡住整个事件循环。
+ *
+ * 关键点：无论是否处于配网模式都要重连。路由器恢复后设备必须能自动切回 STA，
+ * 否则会一直卡在配网模式里再也上不了网。 */
 static void retry_task(void *arg)
 {
-    while (1) {
-        xEventGroupWaitBits(s_events, EVENT_RETRY_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
+    uint32_t next_try = 0;
 
-        vTaskDelay(pdMS_TO_TICKS(s_retry_delay_ms));
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(RETRY_POLL_MS));
+        uint32_t now = now_ms();
+
+        if (s_connected) {
+            s_retry_delay_ms = RETRY_MIN_MS;
+            s_retry_count = 0;
+            next_try = 0;
+            continue;
+        }
+
+        if (!wifi_prov_is_provisioned()) {
+            continue;   /* 还没配过网，等用户填完凭据 */
+        }
+
+        /* 断网太久（多半是密码变了或路由器改名）→ 开 SoftAP 让用户能重新填，
+           但重连不停止。 */
+        if (s_disconnected_at != 0 && now - s_disconnected_at >= PROV_FALLBACK_MS) {
+            enter_provisioning_mode();
+        }
+
+        if (now < next_try) {
+            continue;
+        }
+        next_try = now + s_retry_delay_ms;
         s_retry_delay_ms = (s_retry_delay_ms < RETRY_MAX_MS) ? s_retry_delay_ms * 2 : RETRY_MAX_MS;
 
-        if (s_provisioning) {
-            continue;   /* 已转入配网模式，停止重连 */
-        }
         esp_err_t err = esp_wifi_connect();
-        if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
+        if (err != ESP_OK && err != ESP_ERR_WIFI_CONN && err != ESP_ERR_WIFI_STATE) {
             ESP_LOGW(TAG, "重连调用失败: %s", esp_err_to_name(err));
         }
     }
@@ -290,26 +317,18 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
         s_connected = false;
-        if (s_provisioning) {
-            /* 配网模式下不自动重连，等用户填完 */
-            return;
-        }
+        s_disconnected_at = now_ms();
         s_retry_count++;
         s_last_reason = e ? e->reason : 0;
         if (s_on_state) {
             s_on_state(false, s_on_state_ctx);
         }
-        ESP_LOGW(TAG, "WiFi 断开 (reason=%d)，第 %d 次失败，%d ms 后重连",
-                 e ? e->reason : -1, s_retry_count, s_retry_delay_ms);
+        ESP_LOGW(TAG, "WiFi 断开 (reason=%d: %s)，第 %d 次失败，退避重连中",
+                 e ? e->reason : -1, wifi_prov_reason_text(e ? e->reason : 0),
+                 s_retry_count);
 
-        if (s_retry_count >= RETRY_FAIL_LIMIT) {
-            /* 反复连不上（多半是密码过期或路由器改名）→ 回退到配网模式 */
-            ESP_LOGW(TAG, "连续失败 %d 次，转入配网模式", s_retry_count);
-            enter_provisioning_mode();
-            return;
-        }
-        /* 交给重连任务处理，不在事件回调里阻塞 */
-        xEventGroupSetBits(s_events, EVENT_RETRY_BIT);
+        /* 不在这里转配网模式、也不阻止重连：断网是常态，路由器随时可能回来。
+           重连由 retry_task 负责，退避到 30 秒一次，一直试下去。 */
 
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
         ESP_LOGI(TAG, "有设备连上配网热点");
@@ -317,14 +336,24 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
         ESP_LOGI(TAG, "有设备离开配网热点");
 
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        /* 链路可能还在，但 DHCP 租约没了。主动断开一次，让重连流程重新走一遍。 */
+        s_connected = false;
+        s_disconnected_at = now_ms();
+        ESP_LOGW(TAG, "IP 丢失，准备重新连接路由器");
+        if (s_on_state) {
+            s_on_state(false, s_on_state_ctx);
+        }
+        esp_wifi_disconnect();
+
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
         ESP_LOGI(TAG, "已连接路由器，IP: %s", s_ip);
         s_connected = true;
+        s_disconnected_at = 0;
         s_retry_delay_ms = RETRY_MIN_MS;
         s_retry_count = 0;
-        xEventGroupSetBits(s_events, BIT(0));
 
         /* 配网完成：收摊。SoftAP 延迟关闭，让手机有机会看到成功页。 */
         if (s_provisioning) {
@@ -358,7 +387,6 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    s_events = xEventGroupCreate();
     xTaskCreate(retry_task, "wifi_retry", 3072, NULL, 5, NULL);
 
     esp_netif_create_default_wifi_sta();
@@ -372,6 +400,8 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
         WIFI_EVENT, ESP_EVENT_ANY_ID, &on_wifi_event, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_STA_GOT_IP, &on_wifi_event, NULL, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_STA_LOST_IP, &on_wifi_event, NULL, NULL));
 
     /* 判断是否已有凭据：先读自己的 NVS，再回退到 esp_wifi 保存的配置 */
     creds_t c;
@@ -403,6 +433,11 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
 bool wifi_prov_is_connected(void)
 {
     return s_connected;
+}
+
+bool wifi_prov_is_provisioning(void)
+{
+    return s_provisioning;
 }
 
 const char *wifi_prov_get_ip(void)

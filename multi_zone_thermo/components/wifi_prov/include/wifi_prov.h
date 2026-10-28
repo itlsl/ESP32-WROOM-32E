@@ -37,6 +37,9 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx);
 /** 当前是否已连上路由器并获得 IP */
 bool wifi_prov_is_connected(void);
 
+/** 当前是否处于配网模式（SoftAP 热点已开，等待用户填凭据） */
+bool wifi_prov_is_provisioning(void);
+
 /** 是否已保存过 WiFi 凭据 */
 bool wifi_prov_is_provisioned(void);
 

@@ -319,6 +319,7 @@ static void oled_draw(void)
 
     /* ---- 区域 1：WiFi 名 ---- */
     char ssid[33] = "";
+    bool prov = wifi_prov_is_provisioning();
     if (wifi_prov_is_connected()) {
         wifi_config_t cfg;
         if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK) {
@@ -327,15 +328,18 @@ static void oled_draw(void)
     }
     u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
     draw_text_fit(&s_u8g2, 1, OLED_ROW1_TEXT_Y, OLED_COL1_END - 2,
-                  ssid[0] ? ssid : "AP", 6);
+                  ssid[0] ? ssid : (prov ? "AP" : "---"), 6);
 
     /* ---- 区域 2：IP 地址 ---- */
     char ip[16];
     if (wifi_prov_is_connected()) {
         snprintf(ip, sizeof(ip), "%s", wifi_prov_get_ip());
-    } else {
-        /* 未连路由器时，本机可访问地址是 SoftAP 的地址 */
+    } else if (prov) {
+        /* 配网模式下本机可访问地址是 SoftAP 的地址 */
         snprintf(ip, sizeof(ip), "%s", "192.168.4.1");
+    } else {
+        /* 断网重连中，SoftAP 还没开，没有可访问地址 */
+        snprintf(ip, sizeof(ip), "%s", "0.0.0.0");
     }
     u8g2_SetFont(&s_u8g2, u8g2_font_6x10_tf);
     int w = u8g2_GetStrWidth(&s_u8g2, ip);

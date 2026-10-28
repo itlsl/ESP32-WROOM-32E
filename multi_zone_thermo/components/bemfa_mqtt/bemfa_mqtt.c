@@ -16,6 +16,7 @@
 #define MQTT_RECONNECT_MS  10000
 
 static esp_mqtt_client_handle_t s_client;
+static bool s_started;
 static bool s_connected;
 static char s_topic[64];
 
@@ -106,6 +107,15 @@ esp_err_t bemfa_mqtt_start(const bemfa_config_t *cfg)
     if (cfg == NULL || cfg->topic == NULL || cfg->topic[0] == '\0') {
         return ESP_ERR_INVALID_ARG;
     }
+
+    /* 幂等：WiFi 断线重连后 on_wifi_state 会再次调进来。
+     * 再建一个客户端的话，旧客户端的任务还在跑，两个相同 client_id 的连接
+     * 会互相把对方踢下线。客户端自带重连（MQTT_RECONNECT_MS），这里直接复用。 */
+    if (s_started) {
+        ESP_LOGI(TAG, "MQTT 客户端已在运行，等待其自动重连");
+        return ESP_OK;
+    }
+
     snprintf(s_topic, sizeof(s_topic), "%s", cfg->topic);
 
     s_data_topic_count = 0;
@@ -174,6 +184,7 @@ esp_err_t bemfa_mqtt_start(const bemfa_config_t *cfg)
         ESP_LOGE(TAG, "mqtt 启动失败: %s", esp_err_to_name(err));
         return err;
     }
+    s_started = true;
     return ESP_OK;
 }
 
