@@ -301,7 +301,21 @@ static const char *PAGE_DASHBOARD_HTML =
     "align-items:center;gap:14px}" \
     ".z:last-child{border-bottom:0}" \
     ".zn{width:74px;font-size:15px}" \
+    ".tg{display:inline-flex;align-items:baseline;gap:6px;padding:5px 14px;"
+    "border-radius:999px;white-space:nowrap;"
+    "background:linear-gradient(135deg,#ffb340 0%,#ff6a00 45%,#ff2d55 100%);"
+    "box-shadow:0 4px 14px rgba(255,80,20,.38);color:#fff;font-weight:600;font-size:13px}"
+    ".tg b{font-size:22px;font-weight:800;letter-spacing:.5px;line-height:1}"
+    ".tg em{font-style:normal;font-size:13px;opacity:.92}" \
+    ".zh{display:inline-block;padding:5px 16px;border-radius:999px;"
+    "background:linear-gradient(135deg,#ff9f0a,#ff2d55);color:#fff;"
+    "font-size:28px;font-weight:800;letter-spacing:1px;line-height:1.25;"
+    "box-shadow:0 3px 10px rgba(255,45,85,.32)}" \
+    ".zb{display:inline-block;padding:5px 16px;border-radius:999px;"
+    "background:#e8f2ff;color:#0071e3;"
+    "font-size:28px;font-weight:700;letter-spacing:1px;line-height:1.25}" \
     ".zt{flex:1;font-size:30px;font-weight:600;color:#0071e3}" \
+    ".zt.hot{color:#ff2d55}" \
     ".zu{font-size:13px;color:#86868b;margin-top:2px}" \
     ".zr{text-align:right}" \
     ".zr input{width:96px;padding:9px 10px;font-size:16px;text-align:right}" \
@@ -310,17 +324,20 @@ static const char *PAGE_DASHBOARD_HTML =
     ".dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:#c7c7cc}" \
     ".dot.g{background:#34c759}" \
     ".head{display:flex;align-items:center;justify-content:space-between;gap:12px}" \
+    ".headl{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}" \
     ".head h1{margin-bottom:0}" \
     ".gear{flex:none;width:40px;height:40px;padding:0;border-radius:50%;" \
     "background:#e8e8ed;color:#1d1d1f;font-size:19px;line-height:40px;" \
     "font-variant-emoji:text;text-align:center}"
     "</style></head><body><div class=\"wrap\">"
-    "<div class=\"head\"><h1>多温区温控</h1>"
+    "<div class=\"head\"><div class=\"headl\"><h1>多温区温控</h1>"
+    "<span class=\"tg\" id=\"tg\">目标温度 <b>--</b> <em>℃</em></span>"
+    "</div>"
     "<button id=\"sw\" class=\"gear\" title=\"切换 WiFi\" aria-label=\"切换 WiFi\">⚙︎</button></div>"
     "<p class=\"sub\">multi_zone_thermo</p>"
     "<div class=\"tabs\">"
     "<button id=\"t1\" class=\"on\" onclick=\"tab('d')\">实时数据</button>"
-    "<button id=\"t2\" onclick=\"tab('c')\">温区配置</button>"
+    "<button id=\"t2\" onclick=\"tab('c')\">温室配置</button>"
     "</div>"
     "<div class=\"card\" id=\"vd\">"
     "<div id=\"zones\"></div>"
@@ -341,23 +358,28 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('t2').className=(k==='c'?'on':'');}"
     "function set(z){var v=document.getElementById('i'+z).value;"
     "fetch('/api/zone?zone='+z+'&target='+v).then(load);}"
-    "function rowd(i){return '<div class=\"z\"><div class=\"zn\">温区 '+(i+1)+'</div>'+"
-    "'<div><div class=\"zt\" id=\"d'+i+'\">--</div><div class=\"zu\">目标 <span id=\"g'+i+'\">--</span> ℃</div></div>'+"
-    "'<div class=\"zu\" style=\"text-align:right\" id=\"s'+i+'\">--</div></div>';}"
-    "function rows(i){return '<div class=\"z\"><div class=\"zn\">温区 '+(i+1)+'</div>'+"
+    "function rowd(i,n){return '<div class=\"z\"><div class=\"zn\">'+n+'</div>'+"
+    "'<div style=\"flex:1\"><div class=\"zt\" id=\"d'+i+'\">--</div></div>'+"
+    "'<div style=\"margin-left:auto\" id=\"s'+i+'\"></div></div>';}"
+    "function rows(i,n){return '<div class=\"z\"><div class=\"zn\">'+n+'</div>'+"
     "'<div class=\"zr\"><input id=\"i'+i+'\" type=\"number\" step=\"1\" value=\"25\">'+"
     "'<button onclick=\"set('+i+')\">保存</button></div></div>';}"
     "function load(){fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
     "d.zones.forEach(function(z,i){"
     "if(!document.getElementById('d'+i)){"
-    "document.getElementById('zones').insertAdjacentHTML('beforeend',rowd(i));"
-    "document.getElementById('zoneset').insertAdjacentHTML('beforeend',rows(i));"
+    "document.getElementById('zones').insertAdjacentHTML('beforeend',rowd(i,z.name));"
+    "document.getElementById('zoneset').insertAdjacentHTML('beforeend',rows(i,z.name));"
     "}"
-    "var e=document.getElementById('d'+i);if(e){e.textContent=z.temp.toFixed(0)+'℃';}"
-    "var g=document.getElementById('g'+i);if(g){g.textContent=z.target.toFixed(0);}"
-    "var s=document.getElementById('s'+i);if(s){s.textContent=z.hot?'加热中':'待机';}"
+    "var e=document.getElementById('d'+i);if(e){e.textContent=z.temp.toFixed(0)+'℃';"
+    "e.className='zt'+(z.hot?' hot':'');}"
+    "var s=document.getElementById('s'+i);"
+    "if(s){s.innerHTML=z.hot?'<span class=\"zh\">加热中</span>':'<span class=\"zb\">已达标</span>';}"
     "var inp=document.getElementById('i'+i);if(inp&&!inp.dataset.init){inp.dataset.init=1;inp.value=z.target.toFixed(0);}"
     "});"
+    "var tg=document.getElementById('tg');"
+    "if(tg){var ts=d.zones.map(function(z){return z.target;});"
+    "var lo=Math.min.apply(null,ts),hi=Math.max.apply(null,ts);"
+    "tg.innerHTML='目标温度 <b>'+(lo===hi?lo:lo+'~'+hi)+'</b> <em>℃</em>';}"
     "document.getElementById('mw').textContent=d.ssid||'--';"
     "document.getElementById('mm').textContent=d.mqtt?'已连接':'未连接';"
     "document.getElementById('mi').textContent=d.ip;"
@@ -365,7 +387,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('dm').className='dot '+(d.mqtt?'g':'');"
     "if(d.state==='success'||d.state==='connecting'){location.href='/'+d.state;}"
     "});}"
-    "load();setInterval(load,3000);"
+    "load();setInterval(load,4000);"
     "document.getElementById('sw').onclick=function(){location.href='/wifi-setup';};"
     "</script></body></html>";
 
@@ -503,7 +525,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         char one[96];
         char tname[16];
         const zone_ctrl_state_t *zstate = zone_ctrl_get(i);
-        snprintf(tname, sizeof(tname), "温区 %d", i + 1);
+        snprintf(tname, sizeof(tname), "温室%d", i + 1);
         char tesc[32];
         json_escape(tesc, sizeof(tesc), tname);
         snprintf(one, sizeof(one), "%s{\"name\":\"%s\",\"temp\":%.0f,\"target\":%.0f,\"hot\":%s}",
@@ -668,7 +690,7 @@ static esp_err_t zone_get_handler(httpd_req_t *req)
         return ESP_OK;
     }
     zone_ctrl_set_zone_target(zone, target);
-    ESP_LOGI(TAG, "温区 %d 目标温度设为 %.0f", zone + 1, target);
+    ESP_LOGI(TAG, "温室 %d 目标温度设为 %.0f", zone + 1, target);
 
     char json[64];
     snprintf(json, sizeof(json), "{\"zone\":%d,\"target\":%.0f}", zone, target);

@@ -737,10 +737,7 @@ CONFIG_MZT_BEMFA_TOPIC_CH6="8rl7IHTal004"
 #
 # default:
 CONFIG_MZT_RELAY_GPIOS="13,14,27,17,18,19"
-# default:
-CONFIG_MZT_RELAY_ACTIVE_LOW=y
-# default:
-CONFIG_MZT_HYSTERESIS_C=0.5
+# CONFIG_MZT_RELAY_ACTIVE_LOW is not set
 # end of multi_zone_thermo
 
 #

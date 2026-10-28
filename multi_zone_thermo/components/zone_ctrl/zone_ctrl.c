@@ -33,16 +33,17 @@ esp_err_t zone_ctrl_init(void)
         s_zone[i].target = DEFAULT_TARGET_C;
     }
     s_mode = ZONE_MODE_AUTO;
-    s_power = false;
+    /* 上电即开机：温控逻辑直接生效，低于目标温度的通道会吸合继电器。
+       巴法云下发 off 时才由 on_bemfa_command() 关掉。 */
+    s_power = true;
 
     ESP_ERROR_CHECK(relay_init());
-    ESP_LOGI(TAG, "温控就绪：%d 路，回差 %.1f℃", ZONE_CTRL_COUNT, CONFIG_MZT_HYSTERESIS_C);
+    ESP_LOGI(TAG, "温控就绪：%d 路，低于目标温度即加热", ZONE_CTRL_COUNT);
     return ESP_OK;
 }
 
 void zone_ctrl_update(const float *temps, int n)
 {
-    const float hys = CONFIG_MZT_HYSTERESIS_C;
     bool allow = s_power && mode_allows_heat(s_mode);
 
     int m = (n < ZONE_CTRL_COUNT) ? n : ZONE_CTRL_COUNT;
@@ -53,12 +54,13 @@ void zone_ctrl_update(const float *temps, int n)
 
         if (!allow) {
             s_zone[i].heating = false;
-        } else if (s_zone[i].current < s_zone[i].target - hys) {
+        } else if (s_zone[i].current < s_zone[i].target) {
+            /* 低于目标温度就加热 */
             s_zone[i].heating = true;
-        } else if (s_zone[i].current > s_zone[i].target + hys) {
+        } else {
+            /* 等于或高于目标温度一律不加热 */
             s_zone[i].heating = false;
         }
-        /* 落在回差区间内时保持原状，避免临界抖动 */
 
         if (s_zone[i].heating != relay_get(i)) {
             ESP_LOGI(TAG, "通道 %d 继电器 %s（实测 %.1f℃，目标 %.1f℃）",

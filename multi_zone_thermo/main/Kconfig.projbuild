@@ -59,16 +59,9 @@ config MZT_RELAY_GPIOS
 
 config MZT_RELAY_ACTIVE_LOW
     bool "继电器低电平触发"
-    default y
+    default n
     help
         常见的继电器模块是低电平吸合（低电平触发）。若你的模块是高电平触发，取消勾选。
-
-config MZT_HYSTERESIS_C
-    float "温控回差 (℃)"
-    default 0.5
-    range 0.1 5.0
-    help
-        温度低于「目标温度 - 回差」时吸合继电器加热，高于「目标温度 + 回差」时断开。
-        回差用于避免温度在阈值附近时继电器反复动作。
+        本项目实测为高电平触发，故默认不勾选。
 
 endmenu

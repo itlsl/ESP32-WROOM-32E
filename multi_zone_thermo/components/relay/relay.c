@@ -13,6 +13,13 @@
 
 #define TAG "relay"
 
+/* Kconfig 的 bool 关闭时宏是「未定义」而不是 0，不能直接用 #if 判断 */
+#ifdef CONFIG_MZT_RELAY_ACTIVE_LOW
+#define RELAY_ACTIVE_LOW 1
+#else
+#define RELAY_ACTIVE_LOW 0
+#endif
+
 static int s_gpio[RELAY_COUNT];
 static bool s_state[RELAY_COUNT];
 static bool s_ready;
@@ -66,7 +73,7 @@ esp_err_t relay_init(void)
     s_ready = true;
     ESP_LOGI(TAG, "继电器就绪：GPIO %d,%d,%d,%d,%d,%d（%s触发）",
              s_gpio[0], s_gpio[1], s_gpio[2], s_gpio[3], s_gpio[4], s_gpio[5],
-             CONFIG_MZT_RELAY_ACTIVE_LOW ? "低电平" : "高电平");
+             RELAY_ACTIVE_LOW ? "低电平" : "高电平");
     return ESP_OK;
 }
 
@@ -75,7 +82,7 @@ void relay_set(int idx, bool on)
     if (idx < 0 || idx >= RELAY_COUNT || !s_ready) {
         return;
     }
-#if CONFIG_MZT_RELAY_ACTIVE_LOW
+#if RELAY_ACTIVE_LOW
     gpio_set_level(s_gpio[idx], on ? 0 : 1);
 #else
     gpio_set_level(s_gpio[idx], on ? 1 : 0);
