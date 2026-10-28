@@ -44,7 +44,6 @@ typedef enum {
 static httpd_handle_t s_httpd;
 static page_state_t s_page = PAGE_PROVISION;
 static int64_t s_success_at;          /* 进入成功页的时刻 */
-static char s_connected_ssid[33];
 
 /* ------------------------------------------------------------------ */
 /* 工具                                                                */
@@ -105,6 +104,7 @@ static const char *page_state_name(void)
     "button{font-family:inherit;font-size:16px;border:0;border-radius:10px;" \
     "padding:13px 18px;background:#0071e3;color:#fff;width:100%;cursor:pointer}" \
     "button:active{opacity:.75}" \
+    ".sec{background:#e8e8ed;color:#1d1d1f}" \
     "input{width:100%;font-family:inherit;font-size:16px;padding:12px 14px;" \
     "border:1px solid #d2d2d7;border-radius:10px;background:#fff}" \
     "label{display:block;font-size:13px;color:#86868b;margin:16px 0 6px}"
@@ -138,6 +138,11 @@ static const char *PAGE_PROVISION_HTML =
     ".eye:active{opacity:.5}" \
     ".nm{flex:1;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" \
     ".rs{font-size:13px;color:#86868b}" \
+    ".badge{flex:none;font-size:11px;color:#248a3d;background:#e3f7e9;" \
+    "border-radius:6px;padding:2px 7px}" \
+    ".ap.cur{background:#f1fbf4}" \
+    ".curbox{padding:11px 16px;border-bottom:1px solid #f0f0f0;" \
+    "font-size:14px;color:#248a3d;background:#f1fbf4}" \
     ".lk{font-size:13px;color:#86868b}" \
     ".dot{width:8px;height:8px;border-radius:50%;background:#c7c7cc}" \
     ".dot.g{background:#34c759}" \
@@ -145,22 +150,33 @@ static const char *PAGE_PROVISION_HTML =
     ".warn{display:none;margin-bottom:14px;padding:12px 14px;border-radius:10px;"
     "background:#fff2f0;color:#c0392b;font-size:14px;line-height:1.5}" \
     "</style></head><body><div class=\"wrap\">"
+    "<div id=\"backtop\" style=\"display:none;margin-bottom:12px\">"
+    "<a href=\"/wifi-cancel\" style=\"font-size:14px;color:#0071e3;text-decoration:none\">"
+    "← 返回主面板</a></div>"
     "<h1>配置网络</h1>"
     "<p class=\"sub\">请选择设备要连接的无线网络</p>"
     "<div class=\"warn\" id=\"warn\"></div>"
     "<div class=\"card\"><div class=\"top\"><span id=\"cnt\">正在扫描附近网络…</span>"
     "<button class=\"refresh\" id=\"rf\">刷新</button></div>"
+    "<div class=\"curbox\" id=\"curbox\" style=\"display:none\">"
+    "<span class=\"dot g\"></span>当前连接：<span id=\"curssid\">--</span></div>"
     "<div id=\"list\"><div class=\"ap\"><div class=\"aprow\">"
     "<span class=\"nm\">正在扫描附近网络…</span></div></div></div></div>"
     "<p class=\"foot\">也可使用 Espressif App 通过蓝牙 (BLE) 配网。<br>"
     "配网热点：multi-zone-thermo &nbsp; 地址：192.168.4.1</p>"
     "</div><script>"
-    "var list=[];var sel=-1;var selSsid='';var scanning=false;var pwVal='';"
+    "var list=[];var sel=-1;var selSsid='';var scanning=false;var pwVal='';var wasConn=false;" \
+    "var curSsid='';"
     "function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');}"
+    "function setCur(s){curSsid=s;var b=document.getElementById('curbox');"
+    "if(s){b.style.display='block';document.getElementById('curssid').textContent=s;}"
+    "else{b.style.display='none';}}"
     "function draw(){var h='';for(var i=0;i<list.length;i++){var a=list[i];"
-    "h+='<div class=\"ap'+(i===sel?' sel':'')+'\" data-i=\"'+i+'\">';"
+    "var isCur=(curSsid&&a.ssid===curSsid);"
+    "h+='<div class=\"ap'+(i===sel?' sel':'')+(isCur?' cur':'')+'\" data-i=\"'+i+'\">';"
     "h+='<div class=\"aprow\"><span class=\"dot'+(a.secure?'':' g')+'\"></span>';"
     "h+='<span class=\"nm\">'+esc(a.ssid)+'</span>';"
+    "if(isCur){h+='<span class=\"badge\">已连接</span>';}"
     "h+='<span class=\"lk\">'+(a.secure?'🔒':'')+'</span>';"
     "h+='<span class=\"rs\">'+a.rssi+' dBm</span></div>';"
     "if(i===sel){h+='<div class=\"apform\">';"
@@ -195,12 +211,19 @@ static const char *PAGE_PROVISION_HTML =
     "b.textContent='正在提交…';b.style.opacity=.6;"
     "fetch('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
     "body:'ssid='+encodeURIComponent(list[sel].ssid)+'&password='+encodeURIComponent(pwVal)})"
-    ".then(function(){location.href='/connecting';}).catch(function(){b.textContent='连接';b.style.opacity=1;});}"
+    ".then(function(){"
+    "if(wasConn){"
+    "var w=document.getElementById('warn');w.style.display='block';"
+    "w.style.background='#fff8e1';w.style.color='#8a6d00';"
+    "w.textContent='正在切换到新网络，请查看设备屏幕上的新 IP 地址。'+"
+    "'若切换失败，3 分钟后设备会开启热点 multi-zone-thermo，可在 192.168.4.1 重新配置。';"
+    "b.textContent='切换中…';return;}"
+    "location.href='/';}).catch(function(){b.textContent='连接';b.style.opacity=1;});}"
     "function scan(){var btn=document.getElementById('rf');btn.disabled=true;btn.textContent='扫描中…';"
     "scanning=true;document.getElementById('cnt').textContent='正在扫描附近网络…';draw();"
     "function poll(){fetch('/api/scan').then(function(r){return r.json();}).then(function(d){"
     "if(d.scanning){setTimeout(poll,700);return;}"
-    "scanning=false;list=d.list;sel=-1;"
+    "scanning=false;list=d.list;sel=-1;setCur(d.current||'');"
     "if(selSsid){for(var i=0;i<list.length;i++){if(list[i].ssid===selSsid){sel=i;break;}}}"
     "draw();btn.disabled=false;btn.textContent='刷新';}).catch(function(){"
     "scanning=false;"
@@ -210,6 +233,8 @@ static const char *PAGE_PROVISION_HTML =
     "poll();}"
     "document.getElementById('rf').onclick=scan;"
     "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "if(d.connected){wasConn=true;document.getElementById('backtop').style.display='block';}"
+    "if(d.connected&&d.ssid){setCur(d.ssid);}"
     "if(d.error&&d.error!=='无'){var w=document.getElementById('warn');"
     "w.style.display='block';w.textContent='上次连接失败：'+d.error;}});"
     "scan();"
@@ -283,9 +308,15 @@ static const char *PAGE_DASHBOARD_HTML =
     ".zr button{width:auto;margin-top:8px;padding:9px 16px;font-size:14px}" \
     ".meta{padding:14px 16px;font-size:13px;color:#86868b;line-height:1.9}" \
     ".dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:#c7c7cc}" \
-    ".dot.g{background:#34c759}"
+    ".dot.g{background:#34c759}" \
+    ".head{display:flex;align-items:center;justify-content:space-between;gap:12px}" \
+    ".head h1{margin-bottom:0}" \
+    ".gear{flex:none;width:40px;height:40px;padding:0;border-radius:50%;" \
+    "background:#e8e8ed;color:#1d1d1f;font-size:19px;line-height:40px;" \
+    "font-variant-emoji:text;text-align:center}"
     "</style></head><body><div class=\"wrap\">"
-    "<h1>多温区温控</h1>"
+    "<div class=\"head\"><h1>多温区温控</h1>"
+    "<button id=\"sw\" class=\"gear\" title=\"切换 WiFi\" aria-label=\"切换 WiFi\">⚙︎</button></div>"
     "<p class=\"sub\">multi_zone_thermo</p>"
     "<div class=\"tabs\">"
     "<button id=\"t1\" class=\"on\" onclick=\"tab('d')\">实时数据</button>"
@@ -335,6 +366,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "if(d.state==='success'||d.state==='connecting'){location.href='/'+d.state;}"
     "});}"
     "load();setInterval(load,3000);"
+    "document.getElementById('sw').onclick=function(){location.href='/wifi-setup';};"
     "</script></body></html>";
 
 /** URL 解码：%XX → 字符，+ → 空格。
@@ -399,6 +431,29 @@ static esp_err_t root_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/** 「切换 WiFi」：把页面切到配网页面，选好新网络后提交即可改连 */
+static esp_err_t wifi_setup_handler(httpd_req_t *req)
+{
+    if (wifi_prov_is_connected()) {
+        s_page = PAGE_PROVISION;
+    }
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_sendstr(req, PAGE_PROVISION_HTML);
+    return ESP_OK;
+}
+
+/** 放弃切换，回到主面板 */
+static esp_err_t wifi_cancel_handler(httpd_req_t *req)
+{
+    if (wifi_prov_is_connected()) {
+        s_page = PAGE_DASHBOARD;
+    }
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", "/");
+    httpd_resp_send(req, NULL, 0);
+    return ESP_OK;
+}
+
 static esp_err_t wifi_post_handler(httpd_req_t *req)
 {
     char buf[HTTP_MAX_REQ_LEN] = { 0 };
@@ -431,7 +486,6 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
         return ESP_OK;
     }
 
-    snprintf(s_connected_ssid, sizeof(s_connected_ssid), "%s", ssid);
     s_page = PAGE_CONNECTING;
 
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
@@ -459,8 +513,15 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     }
 
     char ssid_esc[64];
-    json_escape(ssid_esc, sizeof(ssid_esc),
-                (s_page >= PAGE_SUCCESS) ? s_connected_ssid : "");
+    char cur_ssid[33] = "";
+    if (wifi_prov_is_connected()) {
+        /* 取驱动里真实的 SSID，不自己缓存 —— 切换/回滚后缓存的值会过期 */
+        wifi_config_t cfg = { 0 };
+        if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK) {
+            snprintf(cur_ssid, sizeof(cur_ssid), "%s", (char *)cfg.sta.ssid);
+        }
+    }
+    json_escape(ssid_esc, sizeof(ssid_esc), cur_ssid);
 
     snprintf(json, sizeof(json),
              "{\"state\":\"%s\",\"zones\":[%s],\"mqtt\":%s,\"ip\":\"%s\","
@@ -509,8 +570,21 @@ static esp_err_t scan_get_handler(httpd_req_t *req)
     }
 
     size_t off = 0;
-    off += snprintf(s_scan_json + off, sizeof(s_scan_json) - off, "{\"scanning\":%s,\"list\":[",
-                    s_scan_running ? "true" : "false");
+
+    /* 当前正连着的 SSID：没连上就是空串。前端拿它标出「已连接」 */
+    char cur[33] = "";
+    if (wifi_prov_is_connected()) {
+        wifi_config_t cfg = { 0 };
+        if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK) {
+            snprintf(cur, sizeof(cur), "%s", (char *)cfg.sta.ssid);
+        }
+    }
+    char cur_esc[64];
+    json_escape(cur_esc, sizeof(cur_esc), cur);
+
+    off += snprintf(s_scan_json + off, sizeof(s_scan_json) - off,
+                    "{\"scanning\":%s,\"current\":\"%s\",\"list\":[",
+                    s_scan_running ? "true" : "false", cur_esc);
 
     int n = s_scan_running ? 0 : s_scan_count;
     if (!s_scan_running) {
@@ -604,6 +678,8 @@ esp_err_t web_server_start(void)
     static const httpd_uri_t routes[] = {
         { .uri = "/",            .method = HTTP_GET,  .handler = root_get_handler },
         { .uri = "/wifi",        .method = HTTP_POST, .handler = wifi_post_handler },
+        { .uri = "/wifi-setup",  .method = HTTP_GET,  .handler = wifi_setup_handler },
+        { .uri = "/wifi-cancel", .method = HTTP_GET,  .handler = wifi_cancel_handler },
         { .uri = "/api/status",  .method = HTTP_GET,  .handler = status_get_handler },
         { .uri = "/api/scan",    .method = HTTP_GET,  .handler = scan_get_handler },
         { .uri = "/api/zone",    .method = HTTP_GET,  .handler = zone_get_handler },

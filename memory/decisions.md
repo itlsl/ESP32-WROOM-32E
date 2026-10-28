@@ -39,3 +39,6 @@
 [2026-10-28] Decision: 连续断网超过 3 分钟才开 SoftAP 作为「密码被改 / 路由器改名」的人工兜底，且**不停止** STA 重连 — Reason: 既要保证临时断网能自动回网，又要留一条人工恢复通道；路由器一恢复就自动关 AP 并切回 STA
 [2026-10-28] Decision: 新增 `IP_EVENT_STA_LOST_IP` 处理，主动 `esp_wifi_disconnect()` 让重连流程重走一遍 — Reason: 链路可能还在但 DHCP 租约没了，这种情况下不会触发 STA_DISCONNECTED，不处理就永远拿不到 IP
 [2026-10-28] Decision: `bemfa_mqtt_start()` 改为幂等，已在运行直接返回 — Reason: WiFi 重连会再次调用它，而它每次都 `esp_mqtt_client_init()` 新建客户端 → 旧客户端任务泄漏，且两个相同 ClientID 的连接会被 broker 互相踢下线。MQTT 组件自带 10 秒重连，重连后自动重新订阅即可
+[2026-10-28] Decision: 主面板加「切换 WiFi」按钮（`/wifi-setup` 复用配网页面，`/wifi-cancel` 返回），支持已联网时改连别的 WiFi — Reason: 之前只有配网模式（SoftAP）下能改 WiFi，设备一旦联网就没有入口了。切换必然导致设备离开当前路由器、浏览器断开，这是物理限制，所以提交后页面提示「请查看设备屏幕上的新 IP」
+[2026-10-28] Decision: 新凭据「先试后存」—— 新网络真的连上了才写进 NVS，20 秒没连上自动回滚到原网络 — Reason: 直接覆盖会把打错的密码写死，设备彻底失联。改为凭据先放内存（待生效），GOT_IP 时才落 NVS；切换场景另有 20 秒看门狗，超时就把 STA 配置改回 NVS 里的原网络
+[2026-10-28] Decision: WiFi 断开原因码表按 IDF v6 的 `wifi_event_sta_disconnect_reason_t` 重写 — Reason: 原来用的是旧版 IDF 编号，含义全错（201 在 v6 是「找不到该网络」，旧表写的是「握手超时」；36 是「设备主动离开」，旧表写「未知原因」）。这个文案直接显示在网页上

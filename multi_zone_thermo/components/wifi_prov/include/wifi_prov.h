@@ -74,9 +74,13 @@ int wifi_prov_get_last_reason(void);
 const char *wifi_prov_reason_text(int reason);
 
 /**
- * 提交 WiFi 凭据（来自 SoftAP 配网页面的表单）。
+ * 提交 WiFi 凭据（来自 SoftAP 配网页面的表单，或主面板上的「切换 WiFi」）。
  *
- * 凭据会落 NVS 并立即开始连接。连接结果通过 wifi_prov_start() 的回调通知。
+ * 凭据先放在内存里当「待生效」，真的连上了才写进 NVS —— 密码打错不会
+ * 覆盖掉原来能用的凭据。若当前已连着别的网络，会延时 1.5 秒断开当前连接
+ * 再改连新的（让网页的 HTTP 响应先发出去）；20 秒内没连上会自动回滚回原网络。
+ *
+ * 连接结果通过 wifi_prov_start() 的回调通知。
  *
  * @param ssid      2.4GHz WiFi 名称
  * @param password  密码，无密码传空字符串或 NULL

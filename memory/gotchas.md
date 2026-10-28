@@ -57,3 +57,6 @@
 [2026-10-28] Gotcha: u8g2 字体名里的数字**不等于数字字高** — Fix: `10x20` 的数字实际只有 13px 高，`ncenB24` 才是 25px。挑字号必须上设备量（`u8g2_GetFontAscent` / `u8g2_GetStrWidth`）再对比，字体族里相邻两档常差 6~7px、没有中间号时就得换族（logisoso22 正好落在 ncenB18 与 ncenB24 之间）
 [2026-10-28] Gotcha: WiFi 断开后设备再也连不回路由器（网络恢复也上不了网） — Fix: 见 decisions.md 同日决策：取消「连续失败 N 次就转配网模式」、配网模式下继续重连、补充 `IP_EVENT_STA_LOST_IP`、`bemfa_mqtt_start()` 改幂等
 [2026-10-28] Gotcha: `esp_wifi_connect()` 在连接中/已连接时返回 `ESP_ERR_WIFI_CONN` / `ESP_ERR_WIFI_STATE`，不是故障 — Fix: 重连循环里把这两个错误码当正常跳过，不要打警告，否则日志全是误报
+[2026-10-28] Gotcha: ESP32 已连着路由器时也能扫描，但**同一时刻只能有一轮扫描** — Fix: 两个任务同时调 `esp_wifi_scan_start()`，后一个会失败，扫描结果变成空列表（网页上表现为「扫不到任何热点」）。调试用的扫描任务（`wifi_diag`）每次开机都扫，会和网页的 `/api/scan` 撞车 —— 已把 `wifi_diag` 整个删掉
+[2026-10-28] Gotcha: `esp_wifi_set_config()` 在 STA 已连接时调用，新配置要断开重连后才生效 — Fix: 改连别的 WiFi 必须先 `esp_wifi_disconnect()` 再 `set_config()` 再 `connect()`；且断开与改配置之间要留 300 ms，否则重连任务会抢跑、用旧 SSID 连回去
+[2026-10-28] Gotcha: HTTP 响应发出前就断开 WiFi，浏览器会收到「连接被重置」而不是响应 — Fix: 切换 WiFi 时先延时 1.5 秒（让 handler 把响应写完）再断开；网页侧提交后不再跳转，改为提示用户看设备屏幕上的新 IP

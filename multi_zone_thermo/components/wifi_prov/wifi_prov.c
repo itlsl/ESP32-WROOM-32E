@@ -4,6 +4,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -57,6 +58,11 @@ static int  s_retry_delay_ms = RETRY_MIN_MS;
 static int  s_retry_count;
 static int  s_last_reason;
 static uint32_t s_disconnected_at;   /* 本次断开的时刻（ms），0 表示目前连着 */
+static volatile bool s_switching;    /* 正在切换 WiFi，重连任务要避让 */
+/* 待生效的凭据：新网络真的连上了才写进 NVS。连不上就丢弃，
+   NVS 里原来的凭据保持可用，设备能回滚回原网络。 */
+static char s_pending_ssid[33];
+static char s_pending_password[64];
 static bool s_ble_prov_running;
 static char s_ip[16] = "0.0.0.0";
 
@@ -286,6 +292,10 @@ static void retry_task(void *arg)
             continue;   /* 还没配过网，等用户填完凭据 */
         }
 
+        if (s_switching) {
+            continue;   /* 正在切换网络，重连任务避让，别抢跑 */
+        }
+
         /* 断网太久（多半是密码变了或路由器改名）→ 开 SoftAP 让用户能重新填，
            但重连不停止。 */
         if (s_disconnected_at != 0 && now - s_disconnected_at >= PROV_FALLBACK_MS) {
@@ -354,6 +364,14 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         s_disconnected_at = 0;
         s_retry_delay_ms = RETRY_MIN_MS;
         s_retry_count = 0;
+        s_switching = false;     /* 切换成功，重连任务恢复常态 */
+
+        /* 新网络真的连上了，才把它作为长期凭据存进 NVS */
+        if (s_pending_ssid[0] != '\0') {
+            ESP_LOGI(TAG, "新网络连上，保存凭据: %s", s_pending_ssid);
+            creds_save(s_pending_ssid, s_pending_password);
+            s_pending_ssid[0] = '\0';
+        }
 
         /* 配网完成：收摊。SoftAP 延迟关闭，让手机有机会看到成功页。 */
         if (s_provisioning) {
@@ -366,6 +384,69 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
             s_on_state(true, s_on_state_ctx);
         }
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* 切换 WiFi                                                          */
+/* ------------------------------------------------------------------ */
+
+/* 新网络给这么长时间还没连上，就回滚回原来的网络 */
+#define SWITCH_ROLLBACK_MS  20000
+
+typedef struct {
+    char ssid[33];
+    char password[64];
+} switch_args_t;
+
+/** 断开当前连接，改连指定网络 */
+static void sta_reconnect_to(const char *ssid, const char *password)
+{
+    esp_wifi_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(300));
+    sta_apply(ssid, password);
+}
+
+/**
+ * 切换看门狗：新网络在这段时间内没连上（密码打错、路由器不在范围），
+ * 就把 STA 配置改回 NVS 里原来的凭据，设备自动回原网络，不至于失联。
+ */
+static void rollback_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(SWITCH_ROLLBACK_MS));
+
+    if (s_pending_ssid[0] == '\0') {
+        vTaskDelete(NULL);     /* 已经连上了，凭据在 GOT_IP 里存好了 */
+        return;
+    }
+
+    creds_t old;
+    if (creds_load(&old) == ESP_OK && old.ssid[0] != '\0') {
+        ESP_LOGW(TAG, "新网络 %s 连不上，回滚到原网络 %s", s_pending_ssid, old.ssid);
+        sta_reconnect_to(old.ssid, old.password);
+    }
+    s_pending_ssid[0] = '\0';
+    s_switching = false;
+
+    vTaskDelete(NULL);
+}
+
+/**
+ * 切换到新网络：先等 1.5 秒让调用方的 HTTP 响应发出去，再断开当前连接改连新网络。
+ * 断开与改配置之间留 300 ms，避开重连任务抢跑连回旧网络。
+ */
+static void switch_task(void *arg)
+{
+    switch_args_t *a = (switch_args_t *)arg;
+
+    vTaskDelay(pdMS_TO_TICKS(1500));
+
+    ESP_LOGI(TAG, "切换 WiFi：断开当前连接，改连 %s", a->ssid);
+    sta_reconnect_to(a->ssid, a->password);
+
+    xTaskCreate(rollback_task, "wifi_rollback", 3072, NULL, 5, NULL);
+
+    free(a);
+    vTaskDelete(NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -452,18 +533,29 @@ int wifi_prov_get_last_reason(void)
 
 const char *wifi_prov_reason_text(int reason)
 {
+    /* 码值取自 IDF v6 的 wifi_event_sta_disconnect_reason_t
+       （旧版 IDF 的编号与此不同，别照抄老表） */
     switch (reason) {
-    case 0:   return "无";
-    case 1:   return "认证超时";
-    case 2:   return "认证失败（密码错误）";
-    case 3:   return "找不到该网络（可能改名或不在范围内）";
-    case 4:   return "AP 关联失败";
-    case 5:   return "未收到 AP 的信标";
-    case 6:   return "已断开连接";
-    case 8:   return "关联失败";
-    case 9:   return "认证调度超时";
-    case 200: return "四次握手超时";
-    case 201: return "握手超时（通常是密码错误）";
+    case 1:   return "未指定原因";
+    case 2:   return "认证过期（与路由器的认证会话失效）";
+    case 3:   return "认证期间被断开";
+    case 4:   return "长时间无通信，被解除关联";
+    case 8:   return "离开导致的解除关联";
+    case 14:  return "MIC 校验失败";
+    case 15:  return "四次握手超时（通常是密码错误）";
+    case 23:  return "802.1X 认证失败（密码错误）";
+    case 36:  return "设备主动离开";
+    case 39:  return "超时";
+    case 46:  return "路由器主动断开";
+    case 47:  return "AP 主动断开";
+    case 200: return "信标超时（路由器可能已关机或不在范围内）";
+    case 201: return "找不到该网络（SSID 不存在或不在范围内）";
+    case 202: return "认证失败（密码错误）";
+    case 203: return "关联失败";
+    case 204: return "握手超时";
+    case 205: return "连接失败";
+    case 206: return "路由器时序复位";
+    case 207: return "漫游";
     default:  return "未知原因";
     }
 }
@@ -553,6 +645,9 @@ int wifi_prov_scan(wifi_ap_record_t *out, int max)
 
 bool wifi_prov_is_provisioned(void)
 {
+    if (s_pending_ssid[0] != '\0') {
+        return true;    /* 有待生效的凭据，视为已配网 */
+    }
     creds_t c;
     if (creds_load(&c) == ESP_OK && c.ssid[0] != '\0') {
         return true;
@@ -566,9 +661,30 @@ esp_err_t wifi_prov_submit_credentials(const char *ssid, const char *password)
     if (ssid == NULL || ssid[0] == '\0') {
         return ESP_ERR_INVALID_ARG;
     }
-    ESP_ERROR_CHECK(creds_save(ssid, password));
+
+    /* 凭据先放内存里当「待生效」，真的连上了才写进 NVS。
+       这样密码打错也不会把原来能用的凭据覆盖掉，设备还能回滚回去。 */
+    strncpy(s_pending_ssid, ssid, sizeof(s_pending_ssid) - 1);
+    strncpy(s_pending_password, password ? password : "", sizeof(s_pending_password) - 1);
     s_last_reason = 0;          /* 清掉上一次的失败原因 */
-    ESP_LOGI(TAG, "凭据已保存: %s", ssid);
+    ESP_LOGI(TAG, "收到新凭据: %s", ssid);
+
+    /* 已经连着别的网络：必须先断开当前连接才能改连新的。
+       延时切换，让调用方（网页）的 HTTP 响应先发出去。 */
+    if (wifi_prov_is_connected()) {
+        switch_args_t *a = calloc(1, sizeof(switch_args_t));
+        if (a != NULL) {
+            strncpy(a->ssid, ssid, sizeof(a->ssid) - 1);
+            strncpy(a->password, password ? password : "", sizeof(a->password) - 1);
+            s_switching = true;
+            if (xTaskCreate(switch_task, "wifi_switch", 3072, a, 5, NULL) == pdPASS) {
+                return ESP_OK;
+            }
+            free(a);
+            s_switching = false;
+        }
+    }
+
     sta_apply(ssid, password);
     return ESP_OK;
 }

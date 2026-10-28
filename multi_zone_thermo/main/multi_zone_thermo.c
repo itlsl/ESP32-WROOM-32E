@@ -22,11 +22,9 @@
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "u8g2.h"
-#include "esp_http_client.h"
 #include "sdkconfig.h"
 
 #include "wifi_prov.h"
-#include "captive_dns.h"
 #include "web_server.h"
 #include "bemfa_mqtt.h"
 #include "bemfa_key.h"   /* 巴法云私钥，本地私有文件，不入 git */
@@ -434,94 +432,6 @@ static void on_wifi_state(bool connected, void *ctx)
 
 /* ---------------- 入口 ---------------- */
 
-/* 诊断用的热点数组和响应缓冲区放静态区：wifi_ap_record_t 很大，
-   32 条约 4KB，放在任务栈上会直接爆栈。 */
-static wifi_ap_record_t s_diag_entries[32];
-static char s_diag_body[1024];
-
-/** 访问自己的 HTTP 服务取一次响应；out 非空时把响应体拷进去。返回 HTTP 状态码，失败返回 0。 */
-static int http_probe(const char *url, char *out, int out_len)
-{
-    esp_http_client_config_t cfg = {
-        .url = url,
-        .timeout_ms = 8000,
-    };
-    esp_http_client_handle_t client = esp_http_client_init(&cfg);
-    if (client == NULL) {
-        ESP_LOGW(TAG, "诊断: HTTP 自检 %s 初始化失败", url);
-        return 0;
-    }
-    if (esp_http_client_open(client, 0) != ESP_OK) {
-        ESP_LOGW(TAG, "诊断: HTTP 自检 %s 打开失败", url);
-        esp_http_client_cleanup(client);
-        return 0;
-    }
-    esp_http_client_fetch_headers(client);
-    int code = esp_http_client_get_status_code(client);
-    ESP_LOGI(TAG, "诊断: HTTP 自检 %s 返回 %d", url, code);
-
-    if (out && out_len > 0) {
-        out[0] = '\0';
-        int total = 0;
-        while (total < out_len - 1) {
-            int len = esp_http_client_read(client, out + total, out_len - 1 - total);
-            if (len <= 0) {
-                break;
-            }
-            total += len;
-        }
-        out[total] = '\0';
-    }
-    esp_http_client_cleanup(client);
-    return code;
-}
-
-/* 诊断：打印当前 WiFi 工作模式，并扫描周围热点 */
-static void wifi_diag(void *arg)
-{
-    /* 延后到 10 秒：扫描期间射频要跳信道，会打断 SoftAP 的 beacon */
-    vTaskDelay(pdMS_TO_TICKS(10000));
-
-    wifi_mode_t mode;
-    esp_wifi_get_mode(&mode);
-    ESP_LOGI(TAG, "诊断: 当前 WiFi 模式 = %s", mode == WIFI_MODE_APSTA ? "APSTA"
-                                       : mode == WIFI_MODE_AP ? "AP"
-                                       : mode == WIFI_MODE_STA ? "STA" : "NONE");
-
-    wifi_ap_record_t *entries = s_diag_entries;
-    int n = wifi_prov_scan(entries, 32);
-    ESP_LOGI(TAG, "诊断: 扫描到 %d 个 WiFi 热点", n);
-    for (int i = 0; i < n; i++) {
-        ESP_LOGI(TAG, "  [%d] ssid=%-24s rssi=%3d ch=%2d secure=%d",
-                 i, entries[i].ssid[0] ? (char *)entries[i].ssid : "(隐藏)",
-                 entries[i].rssi, entries[i].primary,
-                 entries[i].authmode != WIFI_AUTH_OPEN);
-    }
-
-    /* HTTP 自检：访问自己的配网页面，验证 httpd 与路由是否正常 */
-    http_probe("http://192.168.4.1/api/status", NULL, 0);
-
-    /* DNS 劫持自检： captive.apple.com 应当被解析成 192.168.4.1 */
-    ESP_LOGI(TAG, "诊断: DNS 劫持自检 %s",
-             captive_dns_selftest() ? "通过（A 查询指向 192.168.4.1）" : "失败");
-
-    /* Captive portal 自检：模拟 iOS 连上热点后的探测请求，应当拿到 302 跳转到配网页 */
-    int cap_code = http_probe("http://192.168.4.1/hotspot-detect.html", NULL, 0);
-    ESP_LOGI(TAG, "诊断: captive portal 探测返回 %d（期望 302）", cap_code);
-
-    /* 扫描接口自检：第一次触发扫描（返回 scanning:true），
-       等扫描跑完再取一次，应当拿到真正的列表。 */
-    char *body = s_diag_body;
-    http_probe("http://192.168.4.1/api/scan", body, sizeof(s_diag_body));
-    ESP_LOGI(TAG, "诊断: /api/scan 第一次返回 %s", body);
-
-    vTaskDelay(pdMS_TO_TICKS(20000));
-    http_probe("http://192.168.4.1/api/scan", body, sizeof(s_diag_body));
-    ESP_LOGI(TAG, "诊断: /api/scan 第二次返回 %s", body);
-
-    vTaskDelete(NULL);
-}
-
 void app_main(void)
 {
     ESP_LOGI(TAG, "启动 multi_zone_thermo");
@@ -560,8 +470,6 @@ void app_main(void)
     ESP_ERROR_CHECK(web_server_start());
     s_web_started = true;
     ESP_LOGI(TAG, "HTTP 服务已启动（配网模式下访问 http://192.168.4.1/）");
-
-    xTaskCreate(wifi_diag, "wifi_diag", 6144, NULL, 3, NULL);
 
     /* --- 主循环：刷新屏幕 + 周期采样 + 温区轮播 + 周期上报 --- */
     uint32_t last_sample = 0;
