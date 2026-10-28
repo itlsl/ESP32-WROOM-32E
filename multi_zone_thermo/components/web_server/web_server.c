@@ -305,21 +305,47 @@ static const char *PAGE_DASHBOARD_HTML =
     "border-radius:999px;white-space:nowrap;"
     "background:linear-gradient(135deg,#ffb340 0%,#ff6a00 45%,#ff2d55 100%);"
     "box-shadow:0 4px 14px rgba(255,80,20,.38);color:#fff;font-weight:600;font-size:13px}"
-    ".tg b{font-size:22px;font-weight:800;letter-spacing:.5px;line-height:1}"
-    ".tg em{font-style:normal;font-size:13px;opacity:.92}" \
-    ".zh{display:inline-block;padding:5px 16px;border-radius:999px;"
+    ".tg b{font-size:30px;font-weight:800;letter-spacing:.5px;line-height:1}"
+    ".tg em{font-style:normal;font-size:16px;opacity:.92}" \
+    ".zh{display:inline-block;padding:3px 12px;border-radius:999px;"
     "background:linear-gradient(135deg,#ff9f0a,#ff2d55);color:#fff;"
-    "font-size:28px;font-weight:800;letter-spacing:1px;line-height:1.25;"
+    "font-size:20px;font-weight:800;letter-spacing:1px;line-height:1.3;"
     "box-shadow:0 3px 10px rgba(255,45,85,.32)}" \
-    ".zb{display:inline-block;padding:5px 16px;border-radius:999px;"
+    ".zb{display:inline-block;padding:3px 12px;border-radius:999px;"
     "background:#e8f2ff;color:#0071e3;"
-    "font-size:28px;font-weight:700;letter-spacing:1px;line-height:1.25}" \
+    "font-size:20px;font-weight:700;letter-spacing:1px;line-height:1.3}" \
     ".zt{flex:1;font-size:30px;font-weight:600;color:#0071e3}" \
     ".zt.hot{color:#ff2d55}" \
-    ".zu{font-size:13px;color:#86868b;margin-top:2px}" \
-    ".zr{text-align:right}" \
-    ".zr input{width:96px;padding:9px 10px;font-size:16px;text-align:right}" \
-    ".zr button{width:auto;margin-top:8px;padding:9px 16px;font-size:14px}" \
+    ".cfg{padding:24px 18px;text-align:center}"
+    ".cst{font-size:26px;font-weight:800;color:#1d1d1f}"
+    ".cbig{font-size:78px;font-weight:800;color:#0071e3;line-height:1.05;"
+    "margin-top:4px;letter-spacing:-2px}"
+    ".cbig i{font-style:normal;font-size:26px;font-weight:700;color:#8e8e93;"
+    "margin-left:4px;letter-spacing:0}"
+    ".clab{font-size:14px;color:#86868b;margin-top:2px}"
+    ".ctime{font-size:12px;color:#c7c7cc;margin-top:10px}"
+    ".cinfo{display:flex;border:1px solid #e5e5ea;border-radius:14px;"
+    "margin-top:18px;padding:14px 0}"
+    ".cinfo>div{flex:1}"
+    ".cinfo b{display:block;font-size:17px;color:#1d1d1f}"
+    ".cinfo span{display:block;font-size:12px;color:#86868b;margin-top:4px}"
+    ".cbtns{display:flex;gap:12px;margin-top:18px;align-items:stretch}"
+    ".cbtns>button{flex:1;width:auto;border-radius:16px;font-size:16px;"
+    "padding:14px 8px;background:#f2f2f7;color:#1d1d1f}"
+    ".cbtns>button.pw{background:#fff;border:1px solid #e2e2e7}"
+    ".cbtns>button.pw.on{background:#ff9f0a;border-color:#ff9f0a;color:#fff}"
+    ".ctmp{flex:1;display:flex;align-items:center;justify-content:space-between;"
+    "background:#f2f2f7;border-radius:16px;padding:2px 6px}"
+    ".ctmp button{width:auto;background:none;color:#1d1d1f;font-size:26px;"
+    "line-height:1;padding:8px 16px;border-radius:12px}"
+    ".ctmp span{font-size:15px;color:#86868b}"
+    ".cmodes{display:flex;justify-content:space-around;margin-top:22px}"
+    ".cm{text-align:center;font-size:13px;color:#86868b;cursor:pointer}"
+    ".cm .ci{width:54px;height:54px;border-radius:50%;background:#f2f2f7;"
+    "color:#8e8e93;display:flex;align-items:center;justify-content:center;"
+    "font-size:22px;margin:0 auto 6px}"
+    ".cm.on{color:#0071e3;font-weight:600}"
+    ".cm.on .ci{background:#a9c0e6;color:#fff}" \
     ".meta{padding:14px 16px;font-size:13px;color:#86868b;line-height:1.9}" \
     ".dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:#c7c7cc}" \
     ".dot.g{background:#34c759}" \
@@ -327,7 +353,7 @@ static const char *PAGE_DASHBOARD_HTML =
     ".headl{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}" \
     ".head h1{margin-bottom:0}" \
     ".gear{flex:none;width:40px;height:40px;padding:0;border-radius:50%;" \
-    "background:#e8e8ed;color:#1d1d1f;font-size:19px;line-height:40px;" \
+    "background:#e8e8ed;color:#1d1d1f;font-size:19px;line-height:40px;"
     "font-variant-emoji:text;text-align:center}"
     "</style></head><body><div class=\"wrap\">"
     "<div class=\"head\"><div class=\"headl\"><h1>多温区温控</h1>"
@@ -342,44 +368,73 @@ static const char *PAGE_DASHBOARD_HTML =
     "<div class=\"card\" id=\"vd\">"
     "<div id=\"zones\"></div>"
     "</div>"
-    "<div class=\"card hide\" id=\"vc\">"
-    "<div id=\"zoneset\"></div>"
+    "<div class=\"card hide\" id=\"vc\"><div class=\"cfg\">"
+    "<div class=\"cst\" id=\"cst\">--</div>"
+    "<div class=\"cbig\"><span id=\"ctg\">--</span><i>℃</i></div>"
+    "<div class=\"clab\">目标温度 (℃)</div>"
+    "<div class=\"ctime\" id=\"ctm\">--</div>"
+    "<div class=\"cinfo\">"
+    "<div><b id=\"cmo\">--</b><span>模式</span></div>"
+    "<div><b id=\"cpw\">--</b><span>电源</span></div>"
+    "<div><b id=\"csh\">--</b><span>状态</span></div>"
     "</div>"
+    "<div class=\"cbtns\">"
+    "<button class=\"pw\" id=\"cpow\" onclick=\"tpower()\">⏻ 开关</button>"
+    "<div class=\"ctmp\"><button onclick=\"tstep(-1)\">−</button>"
+    "<span>温度</span><button onclick=\"tstep(1)\">+</button></div>"
+    "</div>"
+    "<div class=\"cmodes\">"
+    "<div class=\"cm\" id=\"m0\" onclick=\"setmode(0)\"><div class=\"ci\">◉</div>自动</div>"
+    "<div class=\"cm\" id=\"m3\" onclick=\"setmode(3)\"><div class=\"ci\">☀</div>制热</div>"
+    "<div class=\"cm\" id=\"m5\" onclick=\"setmode(5)\"><div class=\"ci\">◐</div>节能</div>"
+    "</div>"
+    "</div></div>"
     "<div class=\"card\" style=\"margin-top:14px\"><div class=\"meta\">"
     "<div><span class=\"dot g\" id=\"dw\"></span>WiFi <span id=\"mw\">--</span></div>"
     "<div><span class=\"dot\" id=\"dm\"></span>MQTT <span id=\"mm\">--</span></div>"
     "<div>IP <span id=\"mi\">--</span></div>"
     "</div></div>"
     "</div><script>"
+    "var cur={};"
+    "var MODES={0:'自动',2:'制冷',3:'制热',4:'通风',5:'节能'};"
     "function tab(k){"
     "document.getElementById('vd').className=(k==='d'?'':'hide');"
     "document.getElementById('vc').className=(k==='c'?'':'hide');"
     "document.getElementById('t1').className=(k==='d'?'on':'');"
-    "document.getElementById('t2').className=(k==='c'?'on':'');}"
-    "function set(z){var v=document.getElementById('i'+z).value;"
-    "fetch('/api/zone?zone='+z+'&target='+v).then(load);}"
+    "document.getElementById('t2').className=(k==='c'?'on':'');"
+    "document.getElementById('tg').style.display=(k==='c'?'none':'');}"
+    "function setmode(m){fetch('/api/mode?mode='+m).then(load);}"
+    "function tpower(){fetch('/api/power?on='+(cur.power?0:1)).then(load);}"
+    "function tstep(d){fetch('/api/target?value='+(cur.target+d)).then(load);}"
     "function rowd(i,n){return '<div class=\"z\"><div class=\"zn\">'+n+'</div>'+"
     "'<div style=\"flex:1\"><div class=\"zt\" id=\"d'+i+'\">--</div></div>'+"
     "'<div style=\"margin-left:auto\" id=\"s'+i+'\"></div></div>';}"
-    "function rows(i,n){return '<div class=\"z\"><div class=\"zn\">'+n+'</div>'+"
-    "'<div class=\"zr\"><input id=\"i'+i+'\" type=\"number\" step=\"1\" value=\"25\">'+"
-    "'<button onclick=\"set('+i+')\">保存</button></div></div>';}"
     "function load(){fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "cur=d;"
     "d.zones.forEach(function(z,i){"
     "if(!document.getElementById('d'+i)){"
     "document.getElementById('zones').insertAdjacentHTML('beforeend',rowd(i,z.name));"
-    "document.getElementById('zoneset').insertAdjacentHTML('beforeend',rows(i,z.name));"
     "}"
     "var e=document.getElementById('d'+i);if(e){e.textContent=z.temp.toFixed(0)+'℃';"
     "e.className='zt'+(z.hot?' hot':'');}"
     "var s=document.getElementById('s'+i);"
     "if(s){s.innerHTML=z.hot?'<span class=\"zh\">加热中</span>':'<span class=\"zb\">已达标</span>';}"
-    "var inp=document.getElementById('i'+i);if(inp&&!inp.dataset.init){inp.dataset.init=1;inp.value=z.target.toFixed(0);}"
     "});"
+    "var hot=d.zones.some(function(z){return z.hot;});"
     "var tg=document.getElementById('tg');"
-    "if(tg){var ts=d.zones.map(function(z){return z.target;});"
-    "var lo=Math.min.apply(null,ts),hi=Math.max.apply(null,ts);"
-    "tg.innerHTML='目标温度 <b>'+(lo===hi?lo:lo+'~'+hi)+'</b> <em>℃</em>';}"
+    "if(tg){tg.innerHTML='目标温度 <b>'+d.target.toFixed(0)+'</b> <em>℃</em>';}"
+    "document.getElementById('ctg').textContent=d.target.toFixed(0);"
+    "document.getElementById('cst').textContent=MODES[d.mode]||'自动';"
+    "document.getElementById('cmo').textContent=MODES[d.mode]||'自动';"
+    "document.getElementById('cpw').textContent=d.power?'开启':'关闭';"
+    "document.getElementById('csh').textContent=!d.power?'已关闭':(hot?'加热中':'已达标');"
+    "var pw=document.getElementById('cpow');"
+    "pw.className='pw'+(d.power?' on':'');"
+    "pw.textContent=d.power?'⏻ 已开启':'⏻ 已关闭';"
+    "document.getElementById('ctm').textContent='更新于 '+new Date().toLocaleString('zh-CN');"
+    "[0,3,5].forEach(function(m){"
+    "var b=document.getElementById('m'+m);"
+    "if(b){b.className='cm'+(d.mode===m?' on':'');}});"
     "document.getElementById('mw').textContent=d.ssid||'--';"
     "document.getElementById('mm').textContent=d.mqtt?'已连接':'未连接';"
     "document.getElementById('mi').textContent=d.ip;"
@@ -528,8 +583,8 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         snprintf(tname, sizeof(tname), "温室%d", i + 1);
         char tesc[32];
         json_escape(tesc, sizeof(tesc), tname);
-        snprintf(one, sizeof(one), "%s{\"name\":\"%s\",\"temp\":%.0f,\"target\":%.0f,\"hot\":%s}",
-                 (i == 0) ? "" : ",", tesc, zstate->current, zstate->target,
+        snprintf(one, sizeof(one), "%s{\"name\":\"%s\",\"temp\":%.0f,\"hot\":%s}",
+                 (i == 0) ? "" : ",", tesc, zstate->current,
                  zstate->heating ? "true" : "false");
         strncat(zones, one, sizeof(zones) - strlen(zones) - 1);
     }
@@ -548,12 +603,16 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     snprintf(json, sizeof(json),
              "{\"state\":\"%s\",\"zones\":[%s],\"mqtt\":%s,\"ip\":\"%s\","
              "\"connected\":%s,\"provisioned\":%s,\"ssid\":\"%s\","
+             "\"target\":%.0f,\"mode\":%d,\"power\":%s,"
              "\"error\":\"%s\"}",
              page_state_name(), zones,
              bemfa_mqtt_is_connected() ? "true" : "false", ip,
              wifi_prov_is_connected() ? "true" : "false",
              wifi_prov_is_provisioned() ? "true" : "false",
              ssid_esc,
+             zone_ctrl_get_target(),
+             zone_ctrl_get_mode(),
+             zone_ctrl_get_power() ? "true" : "false",
              wifi_prov_reason_text(wifi_prov_get_last_reason()));
 
     httpd_resp_set_type(req, "application/json");
@@ -663,37 +722,72 @@ static esp_err_t scan_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-static esp_err_t zone_get_handler(httpd_req_t *req)
+/** 取出 URL 查询串里的某个数值参数（找不到返回 def） */
+static float query_float(httpd_req_t *req, const char *key, float def)
 {
     size_t len = httpd_req_get_url_query_len(req) + 1;
     char *query = malloc(len);
     if (query == NULL) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "内存不足");
-        return ESP_OK;
+        return def;
     }
     httpd_req_get_url_query_str(req, query, len);
 
-    int zone = -1;
-    float target = 0;
-    char *z = strstr(query, "zone=");
-    char *t = strstr(query, "target=");
-    if (z) {
-        zone = atoi(z + 5);
-    }
-    if (t) {
-        target = atof(t + 7);
+    char pattern[24];
+    snprintf(pattern, sizeof(pattern), "%s=", key);
+    float val = def;
+    char *p = strstr(query, pattern);
+    if (p) {
+        val = atof(p + strlen(pattern));
     }
     free(query);
+    return val;
+}
 
-    if (zone < 0 || zone >= ZONE_COUNT) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "zone 参数越界");
+/** 目标温度（整机一个）：/api/target?value=25 */
+static esp_err_t target_get_handler(httpd_req_t *req)
+{
+    float value = query_float(req, "value", zone_ctrl_get_target());
+    if (value < -10.0f || value > 60.0f) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "目标温度超出范围");
         return ESP_OK;
     }
-    zone_ctrl_set_zone_target(zone, target);
-    ESP_LOGI(TAG, "温室 %d 目标温度设为 %.0f", zone + 1, target);
+    zone_ctrl_set_target(value);
+    ESP_LOGI(TAG, "目标温度设为 %.0f℃", zone_ctrl_get_target());
 
     char json[64];
-    snprintf(json, sizeof(json), "{\"zone\":%d,\"target\":%.0f}", zone, target);
+    snprintf(json, sizeof(json), "{\"target\":%.0f}", zone_ctrl_get_target());
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/** 模式：/api/mode?mode=3（0 自动 / 3 制热 / 5 节能） */
+static esp_err_t mode_get_handler(httpd_req_t *req)
+{
+    int mode = (int)query_float(req, "mode", zone_ctrl_get_mode());
+    if (mode != ZONE_MODE_AUTO && mode != ZONE_MODE_HEAT && mode != ZONE_MODE_ECO) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "不支持的模式");
+        return ESP_OK;
+    }
+    zone_ctrl_set_mode(mode);
+    ESP_LOGI(TAG, "模式设为 %d", mode);
+
+    char json[32];
+    snprintf(json, sizeof(json), "{\"mode\":%d}", mode);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/** 整机温控总开关：/api/power?on=1 —— 关掉后所有加热模块都不工作 */
+static esp_err_t power_get_handler(httpd_req_t *req)
+{
+    int on = (int)query_float(req, "on", zone_ctrl_get_power() ? 1 : 0);
+    zone_ctrl_set_power(on != 0);
+    ESP_LOGI(TAG, "温控总开关 %s", on ? "开启" : "关闭");
+
+    char json[32];
+    snprintf(json, sizeof(json), "{\"power\":%s}", on ? "true" : "false");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, json);
     return ESP_OK;
@@ -721,7 +815,7 @@ esp_err_t web_server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 10;
+    cfg.max_uri_handlers = 16;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
     cfg.stack_size = 6144;
 
     esp_err_t err = httpd_start(&s_httpd, &cfg);
@@ -737,7 +831,9 @@ esp_err_t web_server_start(void)
         { .uri = "/wifi-cancel", .method = HTTP_GET,  .handler = wifi_cancel_handler },
         { .uri = "/api/status",  .method = HTTP_GET,  .handler = status_get_handler },
         { .uri = "/api/scan",    .method = HTTP_GET,  .handler = scan_get_handler },
-        { .uri = "/api/zone",    .method = HTTP_GET,  .handler = zone_get_handler },
+        { .uri = "/api/target",  .method = HTTP_GET,  .handler = target_get_handler },
+        { .uri = "/api/mode",    .method = HTTP_GET,  .handler = mode_get_handler },
+        { .uri = "/api/power",   .method = HTTP_GET,  .handler = power_get_handler },
         { .uri = "/*",           .method = HTTP_GET,  .handler = captive_portal_handler },
         { .uri = "/*",           .method = HTTP_HEAD, .handler = captive_portal_handler },
     };
@@ -793,12 +889,12 @@ int web_server_zone_count(void)
     return ZONE_COUNT;
 }
 
-void web_server_set_target(int zone, float target)
+void web_server_set_target(float target)
 {
-    zone_ctrl_set_zone_target(zone, target);
+    zone_ctrl_set_target(target);
 }
 
-float web_server_get_target(int zone)
+float web_server_get_target(void)
 {
-    return zone_ctrl_get_zone_target(zone);
+    return zone_ctrl_get_target();
 }

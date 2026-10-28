@@ -1,8 +1,8 @@
 /*
  * zone_ctrl —— 多路温控状态机
  *
- * 每路 = 一个 NTC 温度采集 + 一个加热继电器。温度低于目标温度（带回差）就吸合继电器加热，
- * 高于目标温度就断开。
+ * 每路 = 一个 NTC 温度采集 + 一个加热继电器。整机共用一个目标温度：
+ * 实测温度低于目标温度就吸合继电器加热，达到或高于目标温度就断开。
  *
  * 模式来自巴法云 010 温控器主题：
  *   0 自动 / 2 制冷 / 3 制热 / 4 通风 / 5 节能
@@ -30,7 +30,6 @@ extern "C" {
 
 /** 单路温控状态 */
 typedef struct {
-    float target;    /**< 目标温度（℃） */
     float current;   /**< 实测温度（℃） */
     bool heating;    /**< 继电器是否吸合（正在加热） */
 } zone_ctrl_state_t;
@@ -41,20 +40,17 @@ typedef struct {
 esp_err_t zone_ctrl_init(void);
 
 /**
- * 灌入各路实测温度并执行滞回判定（决定各路继电器开合）。
+ * 灌入各路实测温度并执行加热判定（决定各路继电器开合）。
  * @param temps 实测温度数组
  * @param n     有效路数
  */
 void zone_ctrl_update(const float *temps, int n);
 
-/** 设置某一路的目标温度（网页设置用） */
-void zone_ctrl_set_zone_target(int zone, float target);
+/** 设置整机目标温度（网页与巴法云 APP 共用），只取整数 */
+void zone_ctrl_set_target(float target);
 
-/** 设置全部路的目标温度（巴法云 APP 整机设定用） */
-void zone_ctrl_set_all_targets(float target);
-
-/** 取某一路的目标温度 */
-float zone_ctrl_get_zone_target(int zone);
+/** 取整机目标温度 */
+float zone_ctrl_get_target(void);
 
 /** 设置模式（巴法云 APP 下发用） */
 void zone_ctrl_set_mode(int mode);

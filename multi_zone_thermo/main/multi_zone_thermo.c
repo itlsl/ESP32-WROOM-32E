@@ -168,7 +168,7 @@ static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
 
     /* APP 的温度初值是 0（还没设过），0 不当作有效设定，避免把网页设的温度清掉 */
     if (target >= 1.0f) {
-        zone_ctrl_set_all_targets(target);
+        zone_ctrl_set_target(target);
         ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标 %.0f℃", mode, target);
     } else {
         ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标温度未设定（保留原值）", mode);
@@ -354,7 +354,7 @@ static void oled_draw(void)
     u8g2_SetFont(&s_u8g2, u8g2_font_6x10_tf);
     u8g2_DrawStr(&s_u8g2, 3, OLED_LABEL_Y, "SET");
 
-    snprintf(line, sizeof(line), "%.0f", z ? z->target : 0.0f);
+    snprintf(line, sizeof(line), "%.0f", zone_ctrl_get_target());
     draw_temp_value(&s_u8g2, 1, OLED_COL1_END - 2, OLED_VALUE_Y, line,
                     s_temp_fonts, (int)(sizeof(s_temp_fonts) / sizeof(s_temp_fonts[0])),
                     u8g2_font_6x10_tf, false);

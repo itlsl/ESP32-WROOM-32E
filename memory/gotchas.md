@@ -60,3 +60,5 @@
 [2026-10-28] Gotcha: ESP32 已连着路由器时也能扫描，但**同一时刻只能有一轮扫描** — Fix: 两个任务同时调 `esp_wifi_scan_start()`，后一个会失败，扫描结果变成空列表（网页上表现为「扫不到任何热点」）。调试用的扫描任务（`wifi_diag`）每次开机都扫，会和网页的 `/api/scan` 撞车 —— 已把 `wifi_diag` 整个删掉
 [2026-10-28] Gotcha: `esp_wifi_set_config()` 在 STA 已连接时调用，新配置要断开重连后才生效 — Fix: 改连别的 WiFi 必须先 `esp_wifi_disconnect()` 再 `set_config()` 再 `connect()`；且断开与改配置之间要留 300 ms，否则重连任务会抢跑、用旧 SSID 连回去
 [2026-10-28] Gotcha: HTTP 响应发出前就断开 WiFi，浏览器会收到「连接被重置」而不是响应 — Fix: 切换 WiFi 时先延时 1.5 秒（让 handler 把响应写完）再断开；网页侧提交后不再跳转，改为提示用户看设备屏幕上的新 IP
+[2026-10-28] Gotcha: httpd 路由条数超过 `max_uri_handlers` 会让设备**启动即崩溃重启循环** — Fix: `httpd_config_t.max_uri_handlers` 默认只有 8~10 条，注册第 11 条时返回 `ESP_ERR_HTTPD_HANDLERS_FULL`，而 `web_server_start()` 用的是 `ESP_ERROR_CHECK` → `abort()` → 复位 → 再注册失败 → 死循环（串口日志刷 `abort() was called`，web 端口起不来）。加路由时同步调大该值（现为 16），并把 `ESP_ERROR_CHECK` 换成显式返回错误
+[2026-10-28] Gotcha: Kconfig 的 bool 关闭后 `CONFIG_` 宏是**未定义**而不是 0 — Fix: `#if CONFIG_MZT_RELAY_ACTIVE_LOW` 在取消勾选后会编译报错 "undeclared"。改用 `#ifdef CONFIG_MZT_RELAY_ACTIVE_LOW` 再转成本地 0/1 宏

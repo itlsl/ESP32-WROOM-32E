@@ -17,6 +17,7 @@
 #define DEFAULT_TARGET_C  25.0f
 
 static zone_ctrl_state_t s_zone[ZONE_CTRL_COUNT];
+static float s_target = DEFAULT_TARGET_C;
 static int s_mode = ZONE_MODE_AUTO;
 static bool s_power;
 
@@ -29,9 +30,7 @@ static bool mode_allows_heat(int mode)
 esp_err_t zone_ctrl_init(void)
 {
     memset(s_zone, 0, sizeof(s_zone));
-    for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
-        s_zone[i].target = DEFAULT_TARGET_C;
-    }
+    s_target = DEFAULT_TARGET_C;
     s_mode = ZONE_MODE_AUTO;
     /* 上电即开机：温控逻辑直接生效，低于目标温度的通道会吸合继电器。
        巴法云下发 off 时才由 on_bemfa_command() 关掉。 */
@@ -54,7 +53,7 @@ void zone_ctrl_update(const float *temps, int n)
 
         if (!allow) {
             s_zone[i].heating = false;
-        } else if (s_zone[i].current < s_zone[i].target) {
+        } else if (s_zone[i].current < s_target) {
             /* 低于目标温度就加热 */
             s_zone[i].heating = true;
         } else {
@@ -65,34 +64,21 @@ void zone_ctrl_update(const float *temps, int n)
         if (s_zone[i].heating != relay_get(i)) {
             ESP_LOGI(TAG, "通道 %d 继电器 %s（实测 %.1f℃，目标 %.1f℃）",
                      i + 1, s_zone[i].heating ? "吸合加热" : "断开",
-                     s_zone[i].current, s_zone[i].target);
+                     s_zone[i].current, s_target);
         }
         relay_set(i, s_zone[i].heating);
     }
 }
 
-void zone_ctrl_set_zone_target(int zone, float target)
+void zone_ctrl_set_target(float target)
 {
-    if (zone >= 0 && zone < ZONE_CTRL_COUNT) {
-        /* 预设温度只取整数，APP 与网页两条设置路径一致 */
-        s_zone[zone].target = lroundf(target);
-    }
+    /* 预设温度只取整数，APP 与网页两条设置路径一致 */
+    s_target = lroundf(target);
 }
 
-void zone_ctrl_set_all_targets(float target)
+float zone_ctrl_get_target(void)
 {
-    float t = lroundf(target);
-    for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
-        s_zone[i].target = t;
-    }
-}
-
-float zone_ctrl_get_zone_target(int zone)
-{
-    if (zone >= 0 && zone < ZONE_CTRL_COUNT) {
-        return s_zone[zone].target;
-    }
-    return 0.0f;
+    return s_target;
 }
 
 void zone_ctrl_set_mode(int mode)

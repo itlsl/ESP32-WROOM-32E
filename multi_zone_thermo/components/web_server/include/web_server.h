@@ -48,11 +48,11 @@ int web_server_get_temperatures(float *out, int max);
 /** 温区数量 */
 int web_server_zone_count(void);
 
-/** 设置某温区目标温度（单位 0.1℃） */
-void web_server_set_target(int zone, float target);
+/** 设置整机目标温度（℃） */
+void web_server_set_target(float target);
 
-/** 取某温区目标温度（单位 0.1℃） */
-float web_server_get_target(int zone);
+/** 取整机目标温度（℃） */
+float web_server_get_target(void);
 
 #ifdef __cplusplus
 }
