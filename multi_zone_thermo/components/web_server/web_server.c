@@ -216,7 +216,7 @@ static const char *PAGE_PROVISION_HTML =
     "var w=document.getElementById('warn');w.style.display='block';"
     "w.style.background='#fff8e1';w.style.color='#8a6d00';"
     "w.textContent='正在切换到新网络，请查看设备屏幕上的新 IP 地址。'+"
-    "'若切换失败，3 分钟后设备会开启热点 multi-zone-thermo，可在 192.168.4.1 重新配置。';"
+    "'若切换失败，30 秒后设备会开启热点 multi-zone-thermo，可在 192.168.4.1 重新配置。';"
     "b.textContent='切换中…';return;}"
     "location.href='/';}).catch(function(){b.textContent='连接';b.style.opacity=1;});}"
     "function scan(){var btn=document.getElementById('rf');btn.disabled=true;btn.textContent='扫描中…';"

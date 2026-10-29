@@ -41,9 +41,9 @@
 #define RETRY_MIN_MS         1000
 #define RETRY_MAX_MS         30000
 #define RETRY_POLL_MS        1000   /* 重连任务的轮询周期 */
-/* 连续断网多久后开 SoftAP，供「密码被改 / 路由器改名」时重新填凭据。
-   注意：开 SoftAP 不中断重连，路由器恢复后设备照样自动切回 STA。 */
-#define PROV_FALLBACK_MS     180000
+/* 断网多久后开备用热点，供「密码被改 / 路由器改名」时重新填凭据。
+   注意：开热点不中断重连，路由器恢复后设备照样自动切回 STA。 */
+#define FALLBACK_AP_GRACE_MS 30000
 
 /* ---- BLE 配网服务标识 ---- */
 #define PROV_SERVICE_NAME    "mzt_thermo"
@@ -58,6 +58,7 @@ static int  s_retry_delay_ms = RETRY_MIN_MS;
 static int  s_retry_count;
 static int  s_last_reason;
 static uint32_t s_disconnected_at;   /* 本次断开的时刻（ms），0 表示目前连着 */
+static bool s_fallback_ap;           /* 备用热点（断网回退）是否已开 */
 static volatile bool s_switching;    /* 正在切换 WiFi，重连任务要避让 */
 /* 待生效的凭据：新网络真的连上了才写进 NVS。连不上就丢弃，
    NVS 里原来的凭据保持可用，设备能回滚回原网络。 */
@@ -118,7 +119,12 @@ static esp_err_t creds_load(creds_t *out)
 /* SoftAP 启停                                                          */
 /* ------------------------------------------------------------------ */
 
-static void ap_start(void)
+/** 开启 SoftAP 热点，成功返回 true。
+ *
+ * 失败不 abort：备用热点的调用点在「STA 还在重连」的场景下，
+ * esp_wifi_set_mode 可能返回 ESP_ERR_WIFI_CONN（驱动正在连接），
+ * 用 ESP_ERROR_CHECK 会直接复位设备。 */
+static bool ap_start(void)
 {
     wifi_config_t ap_cfg = {
         .ap = {
@@ -130,8 +136,17 @@ static void ap_start(void)
             .ssid_hidden = 0,
         },
     };
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
+
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "切换到 APSTA 模式失败: %s", esp_err_to_name(err));
+        return false;
+    }
+    err = esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "设置 SoftAP 配置失败: %s", esp_err_to_name(err));
+        return false;
+    }
 
     /* 读回确认配置真的生效了 */
     wifi_config_t readback = { 0 };
@@ -142,12 +157,19 @@ static void ap_start(void)
     } else {
         ESP_LOGI(TAG, "SoftAP 配网热点已开启: %s  (IP 192.168.4.1)", PROV_AP_SSID);
     }
+    return true;
 }
 
-static void ap_stop(void)
+/** 关闭 SoftAP，成功返回 true */
+static bool ap_stop(void)
 {
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "切回 STA 模式失败: %s", esp_err_to_name(err));
+        return false;
+    }
     ESP_LOGI(TAG, "SoftAP 配网热点已关闭");
+    return true;
 }
 
 /** 让 DHCP 把 DNS 服务器指向我们自己，手机的 captive portal 探测才能落到配网页 */
@@ -167,6 +189,57 @@ static void dhcp_set_dns_to_ap(void)
     } else {
         ESP_LOGI(TAG, "DHCP 下发的 DNS 已指向 %s", CAPTIVE_DNS_AP_IP);
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* 备用热点（断网回退）                                                */
+/* ------------------------------------------------------------------ */
+
+/** STA 是否已经关联上 AP（关联成功但还没拿到 IP 也算） */
+static bool sta_is_associated(void)
+{
+    wifi_ap_record_t info;
+    return esp_wifi_sta_get_ap_info(&info) == ESP_OK;
+}
+
+/** 断网超时后的备用热点：只开 SoftAP + captive DNS，不启 BLE 配网。
+ *
+ *  BLE 那套在「已配网之后回退」这条路上从没跑过，而 network_prov_mgr_* 用的是
+ *  ESP_ERROR_CHECK —— 一旦失败就是 abort 复位，风险不值当。
+ *  用户在这张热点上照样能用网页重新填凭据。 */
+static void fallback_ap_start(void)
+{
+    if (s_fallback_ap || s_provisioning) {
+        return;
+    }
+
+    /* 重连可能正在进行：先断开让驱动退出 connecting 状态，
+     * 否则 esp_wifi_set_mode 会返回 ESP_ERR_WIFI_CONN。 */
+    esp_wifi_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(200));
+
+    if (!ap_start()) {
+        ESP_LOGE(TAG, "备用热点开启失败");
+        return;
+    }
+    captive_dns_start();
+    dhcp_set_dns_to_ap();
+    s_fallback_ap = true;
+    ESP_LOGW(TAG, "已开启备用热点 %s（192.168.4.1），后台仍在重连原网络", PROV_AP_SSID);
+}
+
+/** 关闭备用热点（路由器回来了就没必要再开着） */
+static void fallback_ap_stop(void)
+{
+    if (!s_fallback_ap) {
+        return;
+    }
+    captive_dns_stop();
+    if (!ap_stop()) {
+        return;     /* 关不掉就保持标记，等下次再关 */
+    }
+    s_fallback_ap = false;
+    ESP_LOGI(TAG, "备用热点已关闭");
 }
 
 /* ------------------------------------------------------------------ */
@@ -253,7 +326,9 @@ static void enter_provisioning_mode(void)
     /* 顺序很关键：官方 BLE scheme 的 wifi_mode 硬编码为 WIFI_MODE_STA，
      * 启动它会把 WiFi 模式改成 STA 从而关掉 AP。所以先起 BLE，再开 AP 改回 APSTA。 */
     ble_prov_start();
-    ap_start();
+    if (!ap_start()) {
+        ESP_LOGE(TAG, "配网热点开启失败");
+    }
     captive_dns_start();
     dhcp_set_dns_to_ap();
 
@@ -296,10 +371,13 @@ static void retry_task(void *arg)
             continue;   /* 正在切换网络，重连任务避让，别抢跑 */
         }
 
-        /* 断网太久（多半是密码变了或路由器改名）→ 开 SoftAP 让用户能重新填，
-           但重连不停止。 */
-        if (s_disconnected_at != 0 && now - s_disconnected_at >= PROV_FALLBACK_MS) {
-            enter_provisioning_mode();
+        /* 断网太久（多半是密码变了或路由器改名）→ 开备用热点让用户能重新填，
+           但重连不停止。宽限期从「本次断网开始」算起，重试失败不再重置它。
+           STA 已经关联上就说明网络回来了，别去打断它。 */
+        if (!s_fallback_ap && !s_provisioning &&
+            s_disconnected_at != 0 && now - s_disconnected_at >= FALLBACK_AP_GRACE_MS &&
+            !sta_is_associated()) {
+            fallback_ap_start();
         }
 
         if (now < next_try) {
@@ -327,7 +405,11 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
         s_connected = false;
-        s_disconnected_at = now_ms();
+        /* 只在本次断网的第一次打时间戳：重试失败会反复触发断开事件，
+           若每次都刷新，备用热点的宽限期永远走不满。 */
+        if (s_disconnected_at == 0) {
+            s_disconnected_at = now_ms();
+        }
         s_retry_count++;
         s_last_reason = e ? e->reason : 0;
         if (s_on_state) {
@@ -349,7 +431,9 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
         /* 链路可能还在，但 DHCP 租约没了。主动断开一次，让重连流程重新走一遍。 */
         s_connected = false;
-        s_disconnected_at = now_ms();
+        if (s_disconnected_at == 0) {
+            s_disconnected_at = now_ms();
+        }
         ESP_LOGW(TAG, "IP 丢失，准备重新连接路由器");
         if (s_on_state) {
             s_on_state(false, s_on_state_ctx);
@@ -380,6 +464,9 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
             captive_dns_stop();
             xTaskCreate(ap_close_task, "ap_close", 3072, NULL, 5, NULL);
         }
+
+        /* 备用热点收摊：路由器回来了就没必要再开着 */
+        fallback_ap_stop();
         if (s_on_state) {
             s_on_state(true, s_on_state_ctx);
         }
@@ -518,11 +605,17 @@ bool wifi_prov_is_connected(void)
 
 bool wifi_prov_is_provisioning(void)
 {
-    return s_provisioning;
+    /* 对外含义是「热点开着，用户可以用 192.168.4.1 访问设备」，
+       所以断网回退时开的备用热点也要算在内。 */
+    return s_provisioning || s_fallback_ap;
 }
 
 const char *wifi_prov_get_ip(void)
 {
+    /* STA 没连上但备用热点开着时，用户能访问的地址是 SoftAP 的地址 */
+    if (!s_connected && s_fallback_ap) {
+        return CAPTIVE_DNS_AP_IP;
+    }
     return s_ip;
 }
 
