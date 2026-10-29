@@ -15,6 +15,7 @@
 | GET | `/` | 按状态返回：配网页 / 连接中页 / 成功页 / 主面板 |
 | GET | `/settings` | 设置页（主面板齿轮按钮的落点）：最高温度上限 + 各功能入口 |
 | GET | `/debug` | 继电器调试页：进入时弹确认框（确定后关闭整机温控），每路一个开关按钮，无「恢复自动」 |
+| GET | `/timer` | 定时设置页：列表 + 添加（开关整机 / 每天或指定星期 / 时分秒），带「1 分钟后测试」 |
 | POST | `/wifi` | 提交 WiFi 凭据（`ssid`、`password`） |
 | GET | `/wifi-setup` | 「切换 WiFi」入口，返回配网页面 |
 | GET | `/wifi-cancel` | 放弃切换，302 跳回 `/settings`（配网页从设置页进来） |
@@ -25,6 +26,10 @@
 | GET | `/api/mode?mode=0\|3\|5` | 设置模式，只接受 0 自动 / 3 制热 / 5 节能 |
 | GET | `/api/power?on=1\|0` | 整机温控总开关 |
 | GET | `/api/relay?zone=1&state=0` | 手动接管某路继电器（调试用）：zone 1~6，state 0 自动 / 1 强制开 / 2 强制关；zone=0 表示全部路 |
+| GET | `/api/timer` | JSON：定时任务列表 + 设备当前时间 + 是否已校时（`valid`） |
+| GET | `/api/timer/add?on=1&hour=8&min=30&sec=0&days=127` | 添加定时：`on` 1 开机 / 0 关机，`days` 是星期位掩码（bit0=周日…bit6=周六，127=每天） |
+| GET | `/api/timer/del?index=0` | 删除第 index 条定时 |
+| GET | `/api/timer/toggle?index=0&en=1` | 启用 / 停用第 index 条定时 |
 | GET/HEAD | `/*` | captive portal 兜底：未注册路径 302 到 `192.168.4.1` |
 
 ## 对外接口
@@ -41,14 +46,14 @@ float     web_server_get_target(void);
 
 ## 依赖
 
-`esp_http_server` / `esp_netif` / `wifi_prov` / `bemfa_mqtt` / `zone_ctrl`。
-**数据全部来自 `zone_ctrl`，本组件只读不存。**
+`esp_http_server` / `esp_netif` / `wifi_prov` / `bemfa_mqtt` / `zone_ctrl` / `scheduler`。
+**数据全部来自 `zone_ctrl`，本组件只读不存**（定时任务除外，存在 `scheduler` 里）。
 
 ## 关键约束
 
 - **路由条数受 `max_uri_handlers` 限制**：超了注册返回 `ESP_ERR_HTTPD_HANDLERS_FULL`，
   而启动流程用的是 `ESP_ERROR_CHECK` → `abort()` → 复位 → 再注册失败 → **重启循环**。
-  现在是 16，**加路由时必须同步调大**。
+  现在是 24，**加路由时必须同步调大**。
 - **表单必须做 URL 解码**：前端用 `encodeURIComponent` 编码，
   密码里的特殊字符不解码就是错密码（`%XX` → 字符、`+` → 空格）。
 - **`/api/scan` 一次只扫一轮**：结果由标志位交接，不能每次 GET 都重启扫描，
@@ -71,6 +76,9 @@ float     web_server_get_target(void);
 - **温度上限以 `zone_ctrl` 为准**：网页只负责把 `+` 置灰和拦截超出上限的请求，
   `/api/target` 的上限也是现读 `zone_ctrl_get_max_target()`，不写死数字 ——
   否则网页改高上限后又被写死的 60 挡住。巴法云下发走同一个 setter，同样被截断。
+- **取整数查询参数要用 `query_int()`，不能复用 `query_float()`**：
+  `query_float()` 是 `strstr` 找子串，查 `"s="` 会命中 `"days="` 里的 `"s="`，
+  取到错的值。`query_int()` 先在 query 前补一个 `&` 再按 `&key=` 精确匹配。
 - **每个 handler 都要打请求日志**（`log_req()`，带 Referer）：网页交互的问题只能靠这个定位。
   httpd 自带的请求日志是 DEBUG 级，而本项目 `CONFIG_LOG_MAXIMUM_LEVEL=3`（INFO），
   `esp_log_level_set()` 也救不回来 —— 编译期就被裁掉了，只能自己打。

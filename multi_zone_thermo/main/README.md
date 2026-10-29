@@ -8,17 +8,17 @@
 
 | 职责 | 在哪 |
 |------|------|
-| 初始化 OLED / 温度传感器 / 温控 / WiFi / HTTP | `app_main()` |
+| 初始化 OLED / 温度传感器 / 温控 / 定时 / WiFi / HTTP | `app_main()` |
 | 主循环：周期采样、温控判定、OLED 重画、温区轮播、巴法云上报 | `app_main()` 的 `while (1)` |
 | OLED 版面绘制 | `oled_draw()` |
 | 巴法云 010 报文解析 | `on_bemfa_command()` |
 | 目标温度回传巴法云 | `sync_state_to_cloud()` |
-| WiFi 状态回调 → 启动 MQTT | `on_wifi_state()` |
+| WiFi 状态回调 → 启动 MQTT + SNTP 对时 | `on_wifi_state()` |
 
 ## 初始化顺序（不能乱）
 
 ```
-OLED → temp_sensors → zone_ctrl(含 relay) → WiFi → HTTP 服务
+OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP 服务
 ```
 
 **HTTP 必须最后起，而且不能等 WiFi**：配网模式下手机正是靠 `192.168.4.1`
@@ -71,6 +71,15 @@ OLED → temp_sensors → zone_ctrl(含 relay) → WiFi → HTTP 服务
 模式码 `0` 自动 / `2` 制冷 / `3` 制热 / `4` 通风 / `5` 节能，
 但设备只能加热，所以只有自动与制热会让继电器动作（判定在 `zone_ctrl`）。
 
+## 网络对时与定时
+
+`on_wifi_state()` 拿到 IP 后调 `scheduler_time_start()` 发起 SNTP 对时（北京时间）。
+设备本身没有 RTC，时间全靠网络 —— **没对上时间之前定时任务不执行**。
+
+定时到点时 `scheduler` 调 `zone_ctrl_set_power()` 开关整机，
+整机状态随后由 `sync_state_to_cloud()` 同步到巴法云，APP 上的开关跟着变。
+细节见 `components/scheduler/README.md`。
+
 ## 整机状态的双向同步
 
 目标温度、模式、总开关的唯一真源在 `zone_ctrl`，所以「APP 改 → 网页/OLED 显示」
@@ -99,6 +108,7 @@ OLED → temp_sensors → zone_ctrl(含 relay) → WiFi → HTTP 服务
 | 模式 | `zone_ctrl` 的 `s_mode` + **NVS** | 恢复上次设定 |
 | 总开关 | `zone_ctrl` 的 `s_power` + **NVS** | 恢复上次设定 |
 | 各路实测温度/加热状态 | `zone_ctrl` 的 `s_zone[6]` | 重新采样 |
+| 定时任务 | `scheduler` 的 `s_tasks[8]` + **NVS**（`mzt_sched`/`tasks`） | 恢复上次设定 |
 | WiFi 凭据 | **NVS**（`mzt_wifi`/`cred`，在 `wifi_prov` 里） | 保留 |
 
 温控设定项在 setter 里立刻落盘，设备重启后从 NVS 恢复；没有历史记录时用默认值
@@ -107,7 +117,7 @@ OLED → temp_sensors → zone_ctrl(含 relay) → WiFi → HTTP 服务
 ## 依赖
 
 `esp_driver_i2c` / `u8g2` / `esp_http_client` / `wifi_prov` / `web_server` /
-`bemfa_mqtt` / `temp_sensors` / `zone_ctrl`。
+`bemfa_mqtt` / `temp_sensors` / `zone_ctrl` / `scheduler`。
 
 ## 关键约束
 

@@ -15,7 +15,8 @@
 | 多路测温 | 6 路 NTC 接 ADC1（GPIO36/39/34/35/32/33），**整机共用一个目标温度** |
 | 多路加热 | 6 路继电器（GPIO13/14/27/17/18/19，高电平触发），按「实测 < 目标 → 吸合」判定 |
 | OLED 显示 | SSD1306 128×64，实时显示 WiFi 名、IP、目标温度、当前温区实测温度与加热状态 |
-| 局域网网页 | 仪表盘 + 温控卡片 + WiFi 切换，端口 80 |
+| 局域网网页 | 仪表盘 + 温控卡片 + 定时设置 + WiFi 切换，端口 80 |
+| 定时开关 | 到点自动开关整机温控（每天或指定星期），时间取自网络 SNTP 对时 |
 | 云端控制 | 巴法云 MQTT：手机 APP 可改模式 / 目标温度 / 开关机，6 路温度分别上报 |
 | 自恢复 | 断网自动退避重连；连续断网 30 秒自动开备用热点供重新填凭据 |
 
@@ -71,6 +72,7 @@ multi_zone_thermo/
 │   ├── temp_sensors/         6 路 NTC 采集（ADC1），含模拟模式与 NTC 换算
 │   ├── relay/                6 路继电器 GPIO 输出（高/低电平触发可配）
 │   ├── zone_ctrl/            温控状态机：温度、目标、模式、开关的唯一真源
+│   ├── scheduler/            定时任务（到点开关整机）+ SNTP 网络对时
 │   ├── wifi_prov/            WiFi 连接与配网（BLE + SoftAP 网页 + 断网兜底热点）
 │   │   └── captive_dns.c     captive portal 的 DNS 劫持
 │   ├── web_server/           HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal
@@ -89,6 +91,7 @@ multi_zone_thermo/
 | [`components/temp_sensors/README.md`](components/temp_sensors/README.md) | ADC1 通道表、模拟模式、NTC 换算 |
 | [`components/relay/README.md`](components/relay/README.md) | 继电器引脚表、有效电平 |
 | [`components/zone_ctrl/README.md`](components/zone_ctrl/README.md) | 温控判据、模式规则、唯一真源约定 |
+| [`components/scheduler/README.md`](components/scheduler/README.md) | 定时任务模型、SNTP 对时、触发判定 |
 | [`components/wifi_prov/README.md`](components/wifi_prov/README.md) | 三条恢复路径、单射频约束、备用热点 |
 | [`components/web_server/README.md`](components/web_server/README.md) | 路由表、页面状态机、httpd 限制 |
 | [`components/bemfa_mqtt/README.md`](components/bemfa_mqtt/README.md) | 巴法云三条硬规矩、上下行格式 |
@@ -132,6 +135,7 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 | 温室配置卡片 | 目标温度大字（只读显示）、模式 / 电源 / 状态三栏、整机开关、±1℃ 调温、模式圆钮（自动 / 制热 / 节能） |
 | `/settings` | 齿轮按钮进来的设置页：最高温度上限 + 各功能入口 |
 | `/debug` | 继电器调试页：每个温室一个开关按钮，手动接管加热继电器 |
+| `/timer` | 定时设置页：到点自动开关整机温控（每天或指定星期，时分秒） |
 | `/wifi-setup` | 配网页面：扫描附近 WiFi、填密码、连接 |
 | `/api/status` | 状态 JSON（温度、加热状态、目标、模式、开关、IP、MQTT 状态、最后一次断线原因、每路手动接管状态） |
 | `/api/scan` | 扫描附近热点（**一次只扫一轮**，反复刷新累积列表） |
@@ -140,6 +144,10 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 | `/api/mode?mode=0\|3\|5` | 设置模式，只接受 0 自动 / 3 制热 / 5 节能 |
 | `/api/power?on=1\|0` | 整机开关，关掉时所有继电器立即断开 |
 | `/api/relay?zone=1&state=0` | 手动接管某路继电器（调试用）：zone 1~6，state 0 自动 / 1 强制开 / 2 强制关；zone=0 表示全部路 |
+| `/api/timer` | 定时任务列表 + 设备当前时间 + 是否已校时 |
+| `/api/timer/add?on=1&hour=8&min=30&sec=0&days=127` | 添加定时：on 1 开机 / 0 关机，days 是星期位掩码（127=每天） |
+| `/api/timer/del?index=0` | 删除一条定时 |
+| `/api/timer/toggle?index=0&en=1` | 启用 / 停用一条定时 |
 | `/*` | captive portal 兜底：把手机的探测请求 302 到配网页 |
 
 ### 继电器调试（手动接管）
@@ -161,6 +169,21 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 > 每个 handler 都打请求日志（路径 + Referer）。
 
 前端每 **4 秒**轮询一次 `/api/status`。
+
+### 定时设置
+
+`/timer` 页面（主面板「温室配置」卡片下面、设置页里都有入口）可以到点自动开关整机温控，
+语义与巴法云 APP 的「定时设置」一致。
+
+- **定时内容**：打开设备 / 关闭设备（整机开关，不是单路继电器）。
+- **重复设置**：每天，或自定义指定星期（位掩码，bit0=周日）。
+- **时间**：时 / 分 / 秒三级，精度 1 秒（检查周期 1 秒，最大误差 1 秒）。
+- 最多 8 条，可临时停用、可删除，掉电保存。
+- 页面上有「**1 分钟后测试**」按钮，用设备自己的时间算，方便当场验证。
+
+**设备时间来自网络对时（SNTP，北京时间）**：联网后自动校时，
+没对上时间之前定时任务不会执行，页面顶部会显示「尚未校时」。
+定时触发后整机状态会在 1 秒内同步到巴法云，APP 上的开关跟着变。
 
 ---
 
@@ -253,6 +276,11 @@ APP 的 `+` 没有上限概念，可能拖到 100℃。设备侧统一在 `zone_
   巴法云 APP 拖过上限时设备按上限执行，并回写一条报文把 APP 显示纠正回上限。
 - **温控设定会掉电保存**：目标温度 / 模式 / 总开关存在 NVS（`mzt_ctrl`），
   重启后自动恢复；只有实测温度和加热状态不保存。
+- **定时依赖网络对时**：设备没有 RTC，时间全靠 SNTP（北京时间）。
+  断网或没对上时间时定时不执行；定时到点关机后不会自己开机，
+  要恢复加热得去主面板 / APP 重新打开。
+- **SNTP 服务器数**：`CONFIG_LWIP_SNTP_MAX_SERVERS` 已从默认的 1 调到 2
+  （`ntp.aliyun.com` + `cn.pool.ntp.org`），定时组件配了 2 台，改回 1 会编译不过。
 - **继电器高电平触发**：模块换了（低电平触发）要在 menuconfig 里把 `MZT_RELAY_ACTIVE_LOW` 勾上。
 - **ESP32 经典款只有一颗射频**：AP 与 STA 共用，扫描 WiFi 时热点发不出信标，连着热点的客户端可能掉线 —— 所以扫描一次只扫一轮。
 - **GPIO 23 没有被用作继电器**：当前继电器只有 6 路（13/14/27/17/18/19），要加第 7 路还需第 7 路 NTC 与对应 GPIO。

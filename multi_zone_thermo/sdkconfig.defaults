@@ -36,3 +36,7 @@ CONFIG_MZT_BEMFA_TOPIC_CH6="8rl7IHTal004"
 # httpd 监听 1 个 + 每个连接 1 个 + MQTT 1 个 + captive DNS 1 个，
 # 连接一多就 accept 失败（httpd_accept_conn: error in accept (23) = EMFILE）。
 CONFIG_LWIP_MAX_SOCKETS=32
+
+# SNTP 服务器数量 —— 默认 1，定时功能需要多一台做容错
+# （scheduler 组件用 ntp.aliyun.com + cn.pool.ntp.org）
+CONFIG_LWIP_SNTP_MAX_SERVERS=2

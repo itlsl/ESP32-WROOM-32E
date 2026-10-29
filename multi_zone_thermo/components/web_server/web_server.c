@@ -30,6 +30,7 @@
 #include "wifi_prov.h"
 #include "web_server.h"
 #include "bemfa_mqtt.h"
+#include "scheduler.h"
 #include "zone_ctrl.h"
 
 #define TAG "web_server"
@@ -428,6 +429,16 @@ static const char *PAGE_DASHBOARD_HTML =
     "<div class=\"cm\" id=\"m5\" onclick=\"setmode(5)\"><div class=\"ci\">◐</div>节能</div>"
     "</div>"
     "</div></div>"
+    /* 定时设置入口：放在温室配置卡片下面 */
+    "<div class=\"card\" style=\"margin-top:14px\">"
+    "<a href=\"/timer\" style=\"display:flex;align-items:center;gap:12px;"
+    "padding:16px;text-decoration:none;color:inherit\">"
+    "<span style=\"font-size:22px\">⏰</span>"
+    "<span style=\"flex:1;min-width:0\">"
+    "<b style=\"display:block;font-size:16px;font-weight:600\">定时设置</b>"
+    "<span style=\"display:block;font-size:13px;color:#86868b;margin-top:3px\">"
+    "到点自动开关整机温控</span></span>"
+    "<span style=\"color:#c7c7cc;font-size:20px\">›</span></a></div>"
     "<div class=\"card\" style=\"margin-top:14px\"><div class=\"meta\">"
     "<div><span class=\"dot g\" id=\"dw\"></span>WiFi <span id=\"mw\">--</span></div>"
     "<div><span class=\"dot\" id=\"dm\"></span>MQTT <span id=\"mm\">--</span></div>"
@@ -533,6 +544,10 @@ static const char *PAGE_SETTINGS_HTML =
     "<button id=\"mup\" onclick=\"mstep(1)\">+</button>"
     "</div></div>"
     "<div class=\"card\">"
+    "<a class=\"ent\" href=\"/timer\">"
+    "<div class=\"ei\">⏰</div>"
+    "<div class=\"et\"><b>定时设置</b><span>到点自动开关整机温控</span></div>"
+    "<div class=\"ar\">›</div></a>"
     "<a class=\"ent\" href=\"/wifi-setup\">"
     "<div class=\"ei\">📶</div>"
     "<div class=\"et\"><b>WiFi 配置</b><span>查看当前网络、切换到别的路由器</span></div>"
@@ -624,6 +639,142 @@ static const char *PAGE_DEBUG_HTML =
     "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
     "if(d.power){return fetch('/api/power?on=0');}return null;"
     "}).then(begin,function(){b.disabled=false;});};"
+    "</script></body></html>";
+
+/* -------------------------- 定时设置页 -------------------------- */
+
+/* 定时设置页。语义与巴法云 APP 的「定时设置」一致：
+   到点把整机温控打开或关闭，重复方式为每天或指定星期。
+   设备时间来自 SNTP（北京时间），没对上时页面会提示。 */
+static const char *PAGE_TIMER_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>定时设置 - multi_zone_thermo</title><style>" CSS_COMMON
+    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
+    "text-decoration:none}"
+    ".ti{padding:16px;border-bottom:1px solid #f0f0f0;display:flex;"
+    "align-items:center;gap:10px}"
+    ".ti:last-child{border-bottom:0}"
+    ".ti .info{flex:1;min-width:0}"
+    ".ti .info b{display:block;font-size:16px;font-weight:600}"
+    ".ti .info span{display:block;font-size:13px;color:#86868b;margin-top:3px}"
+    ".ti.off .info b{color:#c7c7cc}"
+    ".sw{width:auto;padding:7px 15px;font-size:14px;flex:none;background:#e8e8ed;"
+    "color:#1d1d1f}"
+    ".sw.on{background:#34c759;color:#fff}"
+    ".del{width:auto;padding:7px 13px;font-size:14px;flex:none;background:#ffe5e5;"
+    "color:#c0392b}"
+    ".empty{padding:26px 16px;text-align:center;font-size:14px;color:#86868b;"
+    "line-height:1.8}"
+    ".sec{padding:16px;border-bottom:1px solid #f0f0f0}"
+    ".sec:last-child{border-bottom:0}"
+    ".sct{font-size:14px;font-weight:600;margin-bottom:10px}"
+    ".seg{display:flex;gap:8px}"
+    ".seg button{flex:1;padding:11px 0;font-size:15px;background:#f2f2f7;"
+    "color:#1d1d1f}"
+    ".seg button.on{background:#0071e3;color:#fff}"
+    ".days{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}"
+    ".days button{width:auto;flex:none;padding:8px 14px;font-size:14px;"
+    "background:#f2f2f7;color:#1d1d1f}"
+    ".days button.on{background:#0071e3;color:#fff}"
+    ".tsel{display:flex;gap:10px;align-items:center}"
+    ".tsel select{flex:1;font-family:inherit;font-size:16px;padding:11px 8px;"
+    "border:1px solid #d2d2d7;border-radius:10px;background:#fff;text-align:center}"
+    ".tsel span{color:#86868b}"
+    ".hint{margin-top:10px;font-size:12px;color:#86868b;line-height:1.6}"
+    ".warn{margin-bottom:14px;padding:11px 14px;border-radius:10px;"
+    "background:#fff8e1;color:#8a6d00;font-size:13px;line-height:1.6}"
+    "</style></head><body><div class=\"wrap\">"
+    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
+    "<h1>定时设置</h1>"
+    "<p class=\"sub\">到点自动开关整机温控</p>"
+    "<div class=\"card\" style=\"margin-bottom:14px\"><div class=\"ti\">"
+    "<div class=\"info\"><b id=\"ctime\">--</b><span id=\"cstate\">正在读取设备时间…</span></div>"
+    "</div></div>"
+    "<div class=\"card\" style=\"margin-bottom:14px\">"
+    "<div class=\"sec\"><div class=\"sct\">已添加的定时</div>"
+    "<div id=\"tl\"><div class=\"empty\">还没有定时任务</div></div></div>"
+    "</div>"
+    "<div class=\"card\">"
+    "<div class=\"sec\"><div class=\"sct\">选择定时内容</div>"
+    "<div class=\"seg\"><button id=\"bon\" class=\"on\" onclick=\"pact(1)\">打开设备</button>"
+    "<button id=\"boff\" onclick=\"pact(0)\">关闭设备</button></div></div>"
+    "<div class=\"sec\"><div class=\"sct\">重复设置</div>"
+    "<div class=\"seg\"><button id=\"bdaily\" class=\"on\" onclick=\"dset(1)\">每天</button>"
+    "<button id=\"bweek\" onclick=\"dset(0)\">自定义</button></div>"
+    "<div class=\"days\" id=\"wd\"></div></div>"
+    "<div class=\"sec\"><div class=\"sct\">选择时间</div>"
+    "<div class=\"tsel\">"
+    "<select id=\"sh\"></select><span>时</span>"
+    "<select id=\"sm\"></select><span>分</span>"
+    "<select id=\"ss\"></select><span>秒</span></div>"
+    "<div class=\"hint\">设备时间以网络校时为准（北京时间）。校时之前定时不会执行。</div></div>"
+    "<div class=\"sec\"><button onclick=\"add()\">添加定时</button>"
+    "<button class=\"sec\" style=\"margin-top:10px\" onclick=\"test1()\">1 分钟后测试</button>"
+    "</div></div>"
+    "</div><script>"
+    /* 星期位掩码：bit0=周日 … bit6=周六，与 scheduler 组件一致 */
+    "var WD=[{n:'周一',b:2},{n:'周二',b:4},{n:'周三',b:8},{n:'周四',b:16},"
+    "{n:'周五',b:32},{n:'周六',b:64},{n:'周日',b:1}];"
+    "var DAILY=127,actv=1,dmode=1,dmask=0,dev={valid:false,time:''};"
+    "function pad(n){return (n<10?'0':'')+n;}"
+    /* 填三个时间下拉框 */
+    "function init(){var h=document.getElementById('sh'),m=document.getElementById('sm'),"
+    "s=document.getElementById('ss'),i;"
+    "for(i=0;i<24;i++){h.add(new Option(pad(i),i));}"
+    "for(i=0;i<60;i++){m.add(new Option(pad(i),i));s.add(new Option(pad(i),i));}"
+    "var wd=document.getElementById('wd');"
+    "WD.forEach(function(w){var b=document.createElement('button');"
+    "b.textContent=w.n;b.onclick=function(){dmask^=w.b;this.className=dmask&w.b?'on':'';};"
+    "wd.appendChild(b);});dset(1);}"
+    "function pact(v){actv=v;"
+    "document.getElementById('bon').className=v?'on':'';"
+    "document.getElementById('boff').className=v?'':'on';}"
+    "function dset(v){dmode=v;"
+    "document.getElementById('bdaily').className=v?'on':'';"
+    "document.getElementById('bweek').className=v?'':'on';"
+    "document.getElementById('wd').style.display=v?'none':'flex';}"
+    /* 每周重复时，掩码取用户勾选的星期；每天则固定全选 */
+    "function daysVal(){return dmode?DAILY:dmask;}"
+    "function dtext(d){if(d===DAILY)return '每天';"
+    "var s='';WD.forEach(function(w){if(d&w.b)s+=w.n+' ';});return s||'（未选星期）';}"
+    "function rowt(t){"
+    "var on=!!t.on;"
+    "return '<div class=\"ti'+(t.en?'':' off')+'\"><div class=\"info\"><b>'+"
+    "pad(t.h)+':'+pad(t.m)+':'+pad(t.s)+'</b><span>'+"
+    "(on?'打开设备':'关闭设备')+' · '+dtext(t.days)+'</span></div>'"
+    "+'<button class=\"sw'+(t.en?' on':'')+'\" onclick=\"tog('+t.i+','+(t.en?0:1)+')\">'+"
+    "(t.en?'已启用':'已停用')+'</button>'"
+    "+'<button class=\"del\" onclick=\"del('+t.i+')\">删除</button></div>';}"
+    "function load(){fetch('/api/timer').then(function(r){return r.json();}).then(function(d){"
+    "dev=d;"
+    "document.getElementById('ctime').textContent=d.valid?d.time:'尚未校时';"
+    "document.getElementById('cstate').textContent=d.valid?"
+    "'设备时间（北京时间），已联网校时':'设备还没有网络时间，联网后自动校时，定时暂不执行';"
+    "var h='';(d.tasks||[]).forEach(function(t){h+=rowt(t);});"
+    "if(!h)h='<div class=\"empty\">还没有定时任务</div>';"
+    "document.getElementById('tl').innerHTML=h;});}"
+    /* 添加一条定时 */
+    "function add(){"
+    "var days=daysVal();"
+    "if(!days){alert('请至少选择一个星期');return;}"
+    "fetch('/api/timer/add?on='+actv+'&hour='+document.getElementById('sh').value+"
+    "'&min='+document.getElementById('sm').value+'&sec='+document.getElementById('ss').value+"
+    "'&days='+days).then(function(r){return r.json();}).then(function(d){"
+    "if(d.ok){load();}else{alert(d.msg||'添加失败');}});}"
+    /* 1 分钟后测试：用设备自己的时间算，避免手机与设备有时差 */
+    "function test1(){"
+    "if(!dev.valid){alert('设备还没有校时，无法测试');return;}"
+    "var p=dev.time.split(' ')[1].split(':');"
+    "var s=(parseInt(p[0],10)*3600+parseInt(p[1],10)*60+parseInt(p[2],10)+60)%86400;"
+    "var h=Math.floor(s/3600),m=Math.floor(s%3600/60),c=s%60;"
+    "fetch('/api/timer/add?on='+actv+'&hour='+h+'&min='+m+'&sec='+c+'&days='+DAILY)"
+    ".then(function(r){return r.json();}).then(function(d){"
+    "if(d.ok){alert('已添加测试定时：'+pad(h)+':'+pad(m)+':'+pad(c)+' 将执行');load();}"
+    "else{alert(d.msg||'添加失败');}});}"
+    "function del(i){fetch('/api/timer/del?index='+i).then(load);}"
+    "function tog(i,en){fetch('/api/timer/toggle?index='+i+'&en='+en).then(load);}"
+    "init();load();setInterval(load,5000);"
     "</script></body></html>";
 
 /**
@@ -1027,6 +1178,39 @@ static float query_float(httpd_req_t *req, const char *key, float def)
 }
 
 /**
+ * 取一个整数查询参数。
+ *
+ * 与 query_float 不同，这里按 '&' 分段精确匹配，不能用 strstr 直接找子串 ——
+ * 找 "s=" 会命中 "days=" 里的 "s="，取到错的值。
+ *
+ * @param req 请求
+ * @param key 参数名
+ * @param def 参数缺失时的默认值
+ * @return 参数的整数值
+ */
+static int query_int(httpd_req_t *req, const char *key, int def)
+{
+    size_t qlen = httpd_req_get_url_query_len(req);
+    char *query = malloc(qlen + 2);
+    if (query == NULL) {
+        return def;
+    }
+    httpd_req_get_url_query_str(req, query + 1, qlen + 2);
+    /* 前置一个 '&'，让第一个参数也能被统一匹配到 */
+    query[0] = '&';
+
+    char pattern[24];
+    snprintf(pattern, sizeof(pattern), "&%s=", key);
+    int val = def;
+    char *p = strstr(query, pattern);
+    if (p) {
+        val = atoi(p + strlen(pattern));
+    }
+    free(query);
+    return val;
+}
+
+/**
  * GET /api/target?value=25 —— 设置整机目标温度（整机只有一个，不是每路一个）。
  *
  * 超出 -10℃ ~ 用户设的上限 直接拒绝，避免把非法值写进 zone_ctrl。
@@ -1156,6 +1340,134 @@ static esp_err_t relay_get_handler(httpd_req_t *req)
 }
 
 /**
+ * GET /timer —— 定时设置页。
+ */
+static esp_err_t timer_page_handler(httpd_req_t *req)
+{
+    log_req(req);
+    return send_page(req, PAGE_TIMER_HTML);
+}
+
+/**
+ * GET /api/timer —— 定时任务列表 + 设备当前时间。
+ *
+ * valid 为 false 表示设备还没对上网络时间，此时定时任务不会执行。
+ */
+static esp_err_t timer_list_handler(httpd_req_t *req)
+{
+    log_req(req);
+
+    sched_task_t tasks[SCHED_MAX_TASKS];
+    int n = scheduler_get_tasks(tasks, SCHED_MAX_TASKS);
+
+    /* 每条任务约 60 字节，8 条加上其余字段，1KB 足够 */
+    char json[1024];
+    int off = snprintf(json, sizeof(json), "{\"valid\":%s,\"time\":\"",
+                       scheduler_time_valid() ? "true" : "false");
+
+    int y, mo, d, h, mi, se;
+    scheduler_get_time(&y, &mo, &d, &h, &mi, &se);
+    off += snprintf(json + off, sizeof(json) - off, "%04d-%02d-%02d %02d:%02d:%02d",
+                    y, mo, d, h, mi, se);
+
+    off += snprintf(json + off, sizeof(json) - off, "\",\"tasks\":[");
+    for (int i = 0; i < n; i++) {
+        off += snprintf(json + off, sizeof(json) - off,
+                        "%s{\"i\":%d,\"on\":%d,\"h\":%u,\"m\":%u,\"s\":%u,"
+                        "\"days\":%u,\"en\":%d}",
+                        i ? "," : "", i, tasks[i].on ? 1 : 0,
+                        tasks[i].hour, tasks[i].minute, tasks[i].second,
+                        tasks[i].days, tasks[i].enabled ? 1 : 0);
+    }
+    snprintf(json + off, sizeof(json) - off, "]}");
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * GET /api/timer/add —— 添加一条定时任务。
+ *
+ * 参数：on（1 开机 / 0 关机）、hour、min、sec、days（星期位掩码）。
+ */
+static esp_err_t timer_add_handler(httpd_req_t *req)
+{
+    log_req(req);
+
+    sched_task_t t = {
+        .on = query_int(req, "on", 1) != 0,
+        .hour = (uint8_t)query_int(req, "hour", 0),
+        .minute = (uint8_t)query_int(req, "min", 0),
+        .second = (uint8_t)query_int(req, "sec", 0),
+        .days = (uint8_t)query_int(req, "days", SCHED_DAILY),
+        .enabled = true,
+    };
+
+    esp_err_t err = scheduler_add_task(&t);
+    if (err != ESP_OK) {
+        char json[96];
+        snprintf(json, sizeof(json),
+                 "{\"ok\":false,\"msg\":\"%s\"}",
+                 err == ESP_ERR_NO_MEM ? "定时任务已满" : "参数不合法");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, json);
+        return ESP_OK;
+    }
+
+    ESP_LOGI(TAG, "网页添加定时：%02d:%02d:%02d → %s", t.hour, t.minute, t.second,
+             t.on ? "开机" : "关机");
+    char json[32];
+    snprintf(json, sizeof(json), "{\"ok\":true}");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * GET /api/timer/del?index=0 —— 删除一条定时任务。
+ */
+static esp_err_t timer_del_handler(httpd_req_t *req)
+{
+    log_req(req);
+
+    int index = query_int(req, "index", -1);
+    esp_err_t err = scheduler_remove_task(index);
+    if (err != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "序号越界");
+        return ESP_OK;
+    }
+
+    char json[32];
+    snprintf(json, sizeof(json), "{\"ok\":true}");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * GET /api/timer/toggle?index=0&en=1 —— 启用或停用一条定时任务。
+ */
+static esp_err_t timer_toggle_handler(httpd_req_t *req)
+{
+    log_req(req);
+
+    int index = query_int(req, "index", -1);
+    int en = query_int(req, "en", 1);
+    esp_err_t err = scheduler_set_enabled(index, en != 0);
+    if (err != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "序号越界");
+        return ESP_OK;
+    }
+
+    char json[32];
+    snprintf(json, sizeof(json), "{\"ok\":true}");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
  * Captive portal 劫持：手机连上配网热点后，系统会自动探测
  * captive.apple.com/hotspot-detect.html 之类的地址来判断「是否需要登录」。
  * 把这些没注册的路径一律 302 跳到配网页，用户点系统弹出的
@@ -1188,7 +1500,7 @@ esp_err_t web_server_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     /* 通配匹配：captive portal 靠它接住所有没注册的路径 */
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 16;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
+    cfg.max_uri_handlers = 24;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
     cfg.stack_size = 6144;   /* handler 里要拼 1KB 以上的 JSON 缓冲，比默认栈大 */
     /* 并发连接数收到 4：lwIP 的 socket 数有限（见 sdkconfig 的 LWIP_MAX_SOCKETS），
        httpd 占太多会让 MQTT / captive DNS 没 socket 用，新连接直接被拒。
@@ -1210,6 +1522,7 @@ esp_err_t web_server_start(void)
         { .uri = "/",            .method = HTTP_GET,  .handler = root_get_handler },
         { .uri = "/settings",    .method = HTTP_GET,  .handler = settings_get_handler },
         { .uri = "/debug",       .method = HTTP_GET,  .handler = debug_get_handler },
+        { .uri = "/timer",       .method = HTTP_GET,  .handler = timer_page_handler },
         { .uri = "/wifi",        .method = HTTP_POST, .handler = wifi_post_handler },
         { .uri = "/wifi-setup",  .method = HTTP_GET,  .handler = wifi_setup_handler },
         { .uri = "/wifi-cancel", .method = HTTP_GET,  .handler = wifi_cancel_handler },
@@ -1220,6 +1533,10 @@ esp_err_t web_server_start(void)
         { .uri = "/api/mode",    .method = HTTP_GET,  .handler = mode_get_handler },
         { .uri = "/api/power",   .method = HTTP_GET,  .handler = power_get_handler },
         { .uri = "/api/relay",   .method = HTTP_GET,  .handler = relay_get_handler },
+        { .uri = "/api/timer",   .method = HTTP_GET,  .handler = timer_list_handler },
+        { .uri = "/api/timer/add",    .method = HTTP_GET, .handler = timer_add_handler },
+        { .uri = "/api/timer/del",    .method = HTTP_GET, .handler = timer_del_handler },
+        { .uri = "/api/timer/toggle", .method = HTTP_GET, .handler = timer_toggle_handler },
         { .uri = "/*",           .method = HTTP_GET,  .handler = captive_portal_handler },
         { .uri = "/*",           .method = HTTP_HEAD, .handler = captive_portal_handler },
     };

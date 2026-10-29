@@ -39,6 +39,7 @@
 #include "bemfa_key.h"   /* 巴法云私钥，本地私有文件，不入 git */
 #include "temp_sensors.h"
 #include "zone_ctrl.h"
+#include "scheduler.h"
 
 #define TAG "mzt"
 
@@ -528,6 +529,9 @@ static void on_wifi_state(bool connected, void *ctx)
 
     ESP_LOGI(TAG, "网络就绪，启动 MQTT");
 
+    /* 联网后才有网络时间：定时任务靠它判断到点（北京时间） */
+    scheduler_time_start();
+
     /* 让 Web 页面从「连接中」切到「连接成功」，3 秒后自动进主面板 */
     web_server_notify_connected();
 
@@ -579,6 +583,9 @@ void app_main(void)
 
     /* --- 温控与继电器 --- */
     ESP_ERROR_CHECK(zone_ctrl_init());
+
+    /* --- 定时任务（时间来源是联网后的 SNTP 对时） --- */
+    ESP_ERROR_CHECK(scheduler_init());
 
     /* 巴法云下发的指令（010 温控器主题）走这里 */
     bemfa_mqtt_set_command_handler(on_bemfa_command, NULL);

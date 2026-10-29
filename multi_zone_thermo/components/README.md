@@ -7,6 +7,7 @@
 | [`temp_sensors/`](temp_sensors/) | 6 路 NTC 温度采集（ADC1），含模拟模式与 NTC 换算 | [README](temp_sensors/README.md) |
 | [`relay/`](relay/) | 6 路加热继电器 GPIO 输出，高/低电平触发可配 | [README](relay/README.md) |
 | [`zone_ctrl/`](zone_ctrl/) | 温控状态机：温度 / 目标 / 模式 / 开关的**唯一真源** | [README](zone_ctrl/README.md) |
+| [`scheduler/`](scheduler/) | 定时任务（到点开关整机）+ SNTP 网络对时 | [README](scheduler/README.md) |
 | [`wifi_prov/`](wifi_prov/) | WiFi 连接与配网（BLE + SoftAP 网页），含断网兜底热点 | [README](wifi_prov/README.md) |
 | [`web_server/`](web_server/) | HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal | [README](web_server/README.md) |
 | [`bemfa_mqtt/`](bemfa_mqtt/) | 巴法云 MQTT 接入（上报 + 收下行指令） | [README](bemfa_mqtt/README.md) |
@@ -23,8 +24,11 @@
            │                       │           │
            │                       ▼           │
            │                     relay         │
-           │                                   ▼
-           └──────────────────────────────► web_server
+           │                       ▲           │
+           │                       │           ▼
+           │                  scheduler ◄─────┘（联网后 SNTP 对时）
+           │                       │
+           └───────────────────────┼───────────► web_server
                             （只读 zone_ctrl 的状态）
 ```
 
@@ -33,6 +37,8 @@
   `web_server` 与 `bemfa_mqtt` 只读它、下发时再调用它的 setter，不各存一份。
 - **副作用在边缘**：WiFi、MQTT、HTTP、GPIO 这些 I/O 都在外层组件里，
   `zone_ctrl` 内部只做判定并调 `relay`。
+- **`scheduler` 依赖 `zone_ctrl`**：定时到点时调 `zone_ctrl_set_power()` 开关整机，
+  不自己碰继电器 —— 手动接管状态也在 `zone_ctrl` 里，绕过它会被温控判定覆盖掉。
 
 ## 约定
 
