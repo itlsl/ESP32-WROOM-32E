@@ -163,6 +163,57 @@ static uint8_t u8x8_gpio_delay_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, vo
 
 /* ---------------- 巴法云下行处理 ---------------- */
 
+/* 「云端已知的整机状态」：与 zone_ctrl 里的实际状态不一致时补发一次。
+   单独记一份而不是每次都上报，是为了避免收到 APP 指令后又把同一个值回传回去，
+   形成「下发 → 上报 → 云端再下发」的回声。 */
+static int   s_cloud_mode;
+static float s_cloud_target;
+static bool  s_cloud_power;
+static bool  s_cloud_valid;
+
+/**
+ * 把整机状态（开关 / 模式 / 目标温度）同步到巴法云 010 温控器主题。
+ *
+ * 报文用的是 APP 自己下发的那一套「on#模式#温度」/「off」——
+ * 这是巴法云解析器本来就认识的格式，开关、模式、目标温度三项一次带全。
+ * （早先试过的 t1=设定温度 会把云端保存的数据整体覆盖掉，缺了开关和模式，
+ *   APP 上的温控器就显示成「关闭」了。）
+ *
+ * @return true 表示云端已经是最新状态（无需再发或已发成功）
+ */
+static bool sync_state_to_cloud(void)
+{
+    int mode = zone_ctrl_get_mode();
+    float target = zone_ctrl_get_target();
+    bool power = zone_ctrl_get_power();
+
+    if (s_cloud_valid &&
+        mode == s_cloud_mode && target == s_cloud_target && power == s_cloud_power) {
+        return true;
+    }
+    if (!bemfa_mqtt_is_connected()) {
+        /* 没连上就不记，云端保持旧值；等连上后下一轮会自动补发 */
+        return false;
+    }
+
+    /* 关机也带上模式与目标温度：巴法云是整条数据覆盖存的，
+       只发 off 会把云端里的设定温度一起抹掉，APP 上就变成 0。
+       格式与开机对称（off#模式#温度），云端解析器认得。 */
+    char payload[32];
+    snprintf(payload, sizeof(payload), "%s#%d#%.0f", power ? "on" : "off", mode, target);
+
+    if (bemfa_mqtt_publish_to(CONFIG_MZT_BEMFA_TOPIC, payload) != ESP_OK) {
+        return false;
+    }
+
+    s_cloud_mode = mode;
+    s_cloud_target = target;
+    s_cloud_power = power;
+    s_cloud_valid = true;
+    ESP_LOGI(TAG, "整机状态已同步到巴法云: %s", payload);
+    return true;
+}
+
 /**
  * 解析巴法云 010 温控器主题下发的报文。
  * 协议（实测抓包，与空调 005 同构）：on#模式#温度 / off
@@ -171,8 +222,17 @@ static uint8_t u8x8_gpio_delay_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, vo
  */
 static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
 {
+    /* 打印原文：APP 的报文格式（比如关机到底发 off 还是 off#模式#温度）
+       只有看到原文才能确定，猜错一次就得重新烧一遍 */
+    ESP_LOGI(TAG, "巴法云下发: [%s]", payload);
+
     if (strcmp(payload, "off") == 0) {
         zone_ctrl_set_power(false);
+        /* 云端刚下发的状态它自己当然知道，记下来就别再回传同一个值 */
+        s_cloud_mode = zone_ctrl_get_mode();
+        s_cloud_target = zone_ctrl_get_target();
+        s_cloud_power = false;
+        s_cloud_valid = true;
         ESP_LOGI(TAG, "巴法云下发: 全部停止加热");
         return;
     }
@@ -194,8 +254,16 @@ static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
     if (target >= 1.0f) {
         zone_ctrl_set_target(target);
         ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标 %.0f℃", mode, target);
+        /* 云端刚下发的状态它自己当然知道，记下来就别再回传同一个值 */
+        s_cloud_mode = zone_ctrl_get_mode();
+        s_cloud_target = zone_ctrl_get_target();
+        s_cloud_power = zone_ctrl_get_power();
+        s_cloud_valid = true;
     } else {
         ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标温度未设定（保留原值）", mode);
+        /* 温度为 0 说明 APP 那边也没有设定值（多半是之前关机时被清空了）。
+           强制补发一次当前状态，把 APP 上的显示纠正回来。 */
+        s_cloud_valid = false;
     }
 }
 
@@ -549,6 +617,11 @@ void app_main(void)
 
         oled_draw();
 
+        /* 整机状态回传巴法云：网页改了目标温度/开关/模式后，1 秒内把新状态推给云端，
+           APP 里的显示跟着变；反之 APP 改的值网页本来就直接读 zone_ctrl，
+           显示自然同步。状态没变时这里不做任何网络动作。 */
+        sync_state_to_cloud();
+
         if (now - last_mqtt >= MQTT_REPORT_INTERVAL_MS) {
             last_mqtt = now;
 
@@ -565,8 +638,8 @@ void app_main(void)
                                  i + 1, s_channel_topics[i], payload);
                     }
                 }
-                /* 温控器主题（010）是纯下行通道：APP 设定预设温度，设备只订阅不回报。
-                   往回上报会覆盖 APP 里用户刚设的值。 */
+                /* 温控器主题（010）：整机状态的回传放在下面的主循环里做，
+                   不用等这 10 秒的上报周期。 */
             }
         }
 

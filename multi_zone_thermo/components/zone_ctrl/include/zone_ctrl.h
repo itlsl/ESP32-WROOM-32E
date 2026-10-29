@@ -35,7 +35,9 @@ typedef struct {
 } zone_ctrl_state_t;
 
 /**
- * 初始化：继电器全部置为断开。
+ * 初始化：继电器全部置为断开，并从 NVS 恢复上次的目标温度/模式/总开关。
+ *
+ * 没有历史记录时用默认值：25℃、自动、开机。
  */
 esp_err_t zone_ctrl_init(void);
 
@@ -46,19 +48,19 @@ esp_err_t zone_ctrl_init(void);
  */
 void zone_ctrl_update(const float *temps, int n);
 
-/** 设置整机目标温度（网页与巴法云 APP 共用），只取整数 */
+/** 设置整机目标温度（网页与巴法云 APP 共用），只取整数；设置后立刻存入 NVS */
 void zone_ctrl_set_target(float target);
 
 /** 取整机目标温度 */
 float zone_ctrl_get_target(void);
 
-/** 设置模式（巴法云 APP 下发用） */
+/** 设置模式（巴法云 APP 下发用）；设置后立刻存入 NVS */
 void zone_ctrl_set_mode(int mode);
 
 /** 取当前模式 */
 int zone_ctrl_get_mode(void);
 
-/** 设置总开关（巴法云 APP 下发用） */
+/** 设置总开关（巴法云 APP 下发用）；设置后立刻存入 NVS */
 void zone_ctrl_set_power(bool on);
 
 /** 取总开关状态 */

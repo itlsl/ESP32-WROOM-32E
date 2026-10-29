@@ -33,9 +33,20 @@ const zone_ctrl_state_t *zone_ctrl_get(int zone);  /* 某路的实测温度与�
 
 `zone_ctrl_update` 每 2 秒调一次（见 `main` 的 `SENSOR_SAMPLE_INTERVAL_MS`）。
 
+## 配置存哪儿
+
+| 项 | 位置 | 掉电后 |
+|----|------|--------|
+| 目标温度 / 模式 / 总开关 | 静态变量 + **NVS**（命名空间 `mzt_ctrl`、键 `state`） | **恢复上次设定** |
+| 各路实测温度 / 加热状态 | 静态变量 | 重新采样 |
+
+三个设定项在 setter 里**立刻落盘**（`nvs_set_blob` + `nvs_commit`），所以改完就断电也不会丢。
+NVS 里读回来的值会做合法性校验（模式码、温度范围），不合法就丢弃并用默认值。
+
 ## 依赖
 
-`relay`。**不依赖任何框架组件** —— 核心逻辑保持纯粹，不引入 WiFi / HTTP / MQTT。
+`relay` + `nvs_flash`。核心逻辑（温度判定）不引入 WiFi / HTTP / MQTT；
+NVS 只在 setter 与初始化时碰一次。
 
 ## 关键约束
 
@@ -44,10 +55,13 @@ const zone_ctrl_state_t *zone_ctrl_get(int zone);  /* 某路的实测温度与�
 - **`zone_ctrl_set_power(false)` 会立刻断开全部继电器**，不等下一次 `zone_ctrl_update`。
 - **模式不认识的取值**：只按「自动 / 制热」放行加热，其余一律停止加热，
   非法值等同于不加热（安全默认）。
+- **NVS 必须在 `zone_ctrl_init()` 里自己初始化**：本组件跑在 `wifi_prov` 之前，
+  那边的 `nvs_flash_init()` 还没执行。重复调用 `nvs_flash_init()` 是安全的。
+- **NVS 写失败只记日志不报错**：持久化是锦上添花，不能因为 flash 写失败就让温控跑不起来。
 
 ## 相关文件
 
 | 文件 | 内容 |
 |------|------|
-| `zone_ctrl.c` | 实现：状态机与加热判定 |
+| `zone_ctrl.c` | 实现：状态机、加热判定、NVS 持久化 |
 | `include/zone_ctrl.h` | 对外接口、模式码常量、`zone_ctrl_state_t` |

@@ -4,12 +4,17 @@
  * 全机共用一个目标温度：实测低于目标就吸合继电器，达到或高于目标就断开。
  * 模式来自巴法云 010 温控器主题，设备只能加热，因此只有「自动」和「制热」
  * 允许加热，其余模式一律停止全部加热。
+ *
+ * 目标温度 / 模式 / 总开关是用户设定，会立刻写进 NVS（命名空间 mzt_ctrl），
+ * 设备重启后自动恢复；实测温度与加热状态是运行时数据，不保存。
  */
 
 #include <math.h>
 #include <string.h>
 
 #include "esp_log.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "sdkconfig.h"
 
 #include "relay.h"
@@ -20,10 +25,25 @@
 /* 目标温度初值：APP 还没下发前的安全值 */
 #define DEFAULT_TARGET_C  25.0f
 
+/* 持久化用的 NVS 位置：与 WiFi 凭据（mzt_wifi）分开，避免互相影响 */
+#define CTRL_NVS_NAMESPACE "mzt_ctrl"
+#define CTRL_NVS_KEY       "state"
+
+/* 目标温度的合法区间，网页与巴法云都用这个范围 */
+#define TARGET_MIN_C  (-10.0f)
+#define TARGET_MAX_C  (60.0f)
+
 static zone_ctrl_state_t s_zone[ZONE_CTRL_COUNT];
 static float s_target = DEFAULT_TARGET_C;
 static int s_mode = ZONE_MODE_AUTO;
 static bool s_power;
+
+/** 存进 NVS 的整机状态 */
+typedef struct {
+    float target;   /**< 目标温度（℃） */
+    int   mode;     /**< 模式码 */
+    bool  power;    /**< 总开关 */
+} ctrl_store_t;
 
 /** 只有自动和制热允许加热，其余模式（制冷/节能/通风）停止全部加热 */
 static bool mode_allows_heat(int mode)
@@ -31,11 +51,74 @@ static bool mode_allows_heat(int mode)
     return mode == ZONE_MODE_AUTO || mode == ZONE_MODE_HEAT;
 }
 
+/** 模式码是否合法，用于校验从 NVS 读回来的值 */
+static bool mode_is_valid(int mode)
+{
+    return mode == ZONE_MODE_AUTO || mode == ZONE_MODE_COLD || mode == ZONE_MODE_HEAT ||
+           mode == ZONE_MODE_FAN || mode == ZONE_MODE_ECO;
+}
+
+/**
+ * 把当前整机状态写进 NVS。
+ *
+ * 只在用户真的改了设定时调用（不是每次温控判定），所以 flash 写得不频繁。
+ * 写失败只记日志，不影响温控功能本身。
+ */
+static void store_save(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(CTRL_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "打开 NVS 失败: %s", esp_err_to_name(err));
+        return;
+    }
+
+    ctrl_store_t st = { .target = s_target, .mode = s_mode, .power = s_power };
+    err = nvs_set_blob(h, CTRL_NVS_KEY, &st, sizeof(st));
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "保存温控状态失败: %s", esp_err_to_name(err));
+    }
+}
+
+/**
+ * 从 NVS 读回上次保存的整机状态。
+ *
+ * @param out 读到的状态
+ * @return true 表示读到且内容合法
+ */
+static bool store_load(ctrl_store_t *out)
+{
+    nvs_handle_t h;
+    if (nvs_open(CTRL_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+
+    size_t len = sizeof(*out);
+    esp_err_t err = nvs_get_blob(h, CTRL_NVS_KEY, out, &len);
+    nvs_close(h);
+
+    if (err != ESP_OK) {
+        return false;
+    }
+    /* NVS 里的数据可能来自旧版本固件，字段不合法就当没有，直接用默认值 */
+    if (!mode_is_valid(out->mode) || out->target < TARGET_MIN_C || out->target > TARGET_MAX_C) {
+        ESP_LOGW(TAG, "NVS 里的状态不合法，忽略并使用默认值");
+        return false;
+    }
+    return true;
+}
+
 /**
  * 初始化温控状态机与继电器。
  *
- * 上电即「开机」：温控逻辑立刻生效，低于目标温度的通道会吸合继电器；
- * 只有巴法云下发 off 时才由 on_bemfa_command() 关掉。
+ * 上电先从 NVS 恢复上次的目标温度/模式/开关（持久化，用户改过的设定不丢）；
+ * 没有历史记录时用默认值：25℃、自动、开机 —— 上电即开机，温控逻辑立刻生效，
+ * 低于目标温度的通道会吸合继电器。
  *
  * @return ESP_OK 成功
  */
@@ -44,9 +127,28 @@ esp_err_t zone_ctrl_init(void)
     memset(s_zone, 0, sizeof(s_zone));
     s_target = DEFAULT_TARGET_C;
     s_mode = ZONE_MODE_AUTO;
-    /* 上电即开机：温控逻辑直接生效，低于目标温度的通道会吸合继电器。
-       巴法云下发 off 时才由 on_bemfa_command() 关掉。 */
     s_power = true;
+
+    /* NVS 可能还没初始化过（zone_ctrl 比 wifi_prov 先跑），这里先确保它可用。
+       重复调用 nvs_flash_init 是安全的。 */
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err != ESP_OK && nvs_err != ESP_ERR_NVS_NO_FREE_PAGES &&
+        nvs_err != ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGE(TAG, "NVS 初始化失败: %s", esp_err_to_name(nvs_err));
+    }
+
+    ctrl_store_t st;
+    if (store_load(&st)) {
+        s_target = st.target;
+        s_mode = st.mode;
+        s_power = st.power;
+        ESP_LOGI(TAG, "恢复上次设定：目标 %.0f℃，模式 %d，%s",
+                 s_target, s_mode, s_power ? "开机" : "关机");
+    } else {
+        ESP_LOGI(TAG, "无历史设定，使用默认值：目标 %.0f℃，模式 %d，开机",
+                 s_target, s_mode);
+        store_save();
+    }
 
     ESP_ERROR_CHECK(relay_init());
     ESP_LOGI(TAG, "温控就绪：%d 路，低于目标温度即加热", ZONE_CTRL_COUNT);
@@ -101,6 +203,8 @@ void zone_ctrl_set_target(float target)
 {
     /* 预设温度只取整数，APP 与网页两条设置路径一致 */
     s_target = lroundf(target);
+    /* 立刻落盘：掉电后还能恢复这次设定 */
+    store_save();
 }
 
 /**
@@ -121,6 +225,7 @@ float zone_ctrl_get_target(void)
 void zone_ctrl_set_mode(int mode)
 {
     s_mode = mode;
+    store_save();
 }
 
 /**
@@ -149,6 +254,7 @@ void zone_ctrl_set_power(bool on)
             relay_set(i, false);
         }
     }
+    store_save();
 }
 
 /**

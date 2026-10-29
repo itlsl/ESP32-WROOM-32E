@@ -928,6 +928,10 @@ esp_err_t web_server_start(void)
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.max_uri_handlers = 16;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
     cfg.stack_size = 6144;   /* handler 里要拼 1KB 以上的 JSON 缓冲，比默认栈大 */
+    /* 并发连接数收到 4：lwIP 的 socket 数有限（见 sdkconfig 的 LWIP_MAX_SOCKETS），
+       httpd 占太多会让 MQTT / captive DNS 没 socket 用，新连接直接被拒。
+       面板是单页面轮询，4 个连接足够。 */
+    cfg.max_open_sockets = 4;
 
     esp_err_t err = httpd_start(&s_httpd, &cfg);
     if (err != ESP_OK) {

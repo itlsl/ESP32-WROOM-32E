@@ -53,6 +53,11 @@ float     web_server_get_target(void);
   对未注册路径回 302。
 - **handler 栈不能太小**：handler 里要拼 1KB+ 的 JSON，`cfg.stack_size` 已调到 6144。
 - **`/api/` 前缀的路径不能被 captive portal 劫持**，否则前端取不到数据。
+- **并发连接数要控制**：lwIP 的 socket 总数有限（`CONFIG_LWIP_MAX_SOCKETS`，
+  默认 10 太小，已调到 32）。httpd 的 `max_open_sockets` 收到 4 ——
+  面板是单页面轮询，4 个连接够用，留下的 socket 给 MQTT 和 captive DNS。
+  socket 耗尽时表现是 `httpd_accept_conn: error in accept (23)`（EMFILE），
+  新连接直接被拒，页面看着像「网站打不开」。
 
 ## 相关文件
 

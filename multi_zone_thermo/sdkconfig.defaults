@@ -31,3 +31,8 @@ CONFIG_MZT_BEMFA_TOPIC_CH3="RTi3xIv7Q004"
 CONFIG_MZT_BEMFA_TOPIC_CH4="vAESbhJPB004"
 CONFIG_MZT_BEMFA_TOPIC_CH5="UIh7CCWMs004"
 CONFIG_MZT_BEMFA_TOPIC_CH6="8rl7IHTal004"
+
+# lwIP socket 上限 —— 默认 10 太小：
+# httpd 监听 1 个 + 每个连接 1 个 + MQTT 1 个 + captive DNS 1 个，
+# 连接一多就 accept 失败（httpd_accept_conn: error in accept (23) = EMFILE）。
+CONFIG_LWIP_MAX_SOCKETS=32
