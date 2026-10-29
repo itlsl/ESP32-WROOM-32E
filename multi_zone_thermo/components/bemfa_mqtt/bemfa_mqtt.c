@@ -1,5 +1,11 @@
 /*
- * bemfa_mqtt —— 巴法云 MQTT 实现
+ * bemfa_mqtt —— 巴法云（Bemfa）MQTT 接入实现
+ *
+ * 与巴法云打交道有三条硬规矩，违反任何一条都表现为「连上了但没数据」：
+ *   - ClientID 必须是控制台里的私钥，用主题名会被 broker 拒（CONNACK 5）
+ *   - 上报必须用 QoS 0，broker 对 QoS 1 的 PUBLISH 从不回 PUBACK
+ *   - 设备必须主动订阅主题，巴法云靠订阅判定「设备在线」
+ * 详见 include/bemfa_mqtt.h 的文件头注释。
  */
 
 #include <string.h>
@@ -33,12 +39,24 @@ static uint32_t s_cmd_seq;
 static bemfa_cmd_handler_t s_cmd_handler;
 static void *s_cmd_ctx;
 
+/**
+ * 注册云端下行报文的回调。
+ *
+ * @param handler 回调函数，可传 NULL 取消
+ * @param ctx     回调上下文，原样传回
+ */
 void bemfa_mqtt_set_command_handler(bemfa_cmd_handler_t handler, void *ctx)
 {
     s_cmd_handler = handler;
     s_cmd_ctx = ctx;
 }
 
+/**
+ * MQTT 事件回调：处理连接状态变化与下行报文。
+ *
+ * 报文可能被分成多个 MQTT_DATA 事件送达，这里按 current_data_offset 拼接，
+ * 只有收齐 total_data_len 才算一条完整报文。
+ */
 static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, void *event_data)
 {
     esp_mqtt_event_handle_t event = (esp_mqtt_event_handle_t)event_data;
@@ -102,6 +120,15 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     }
 }
 
+/**
+ * 建立 MQTT 连接并订阅控制主题与各数据主题。
+ *
+ * 幂等：WiFi 断线重连后会被再次调用，此时直接返回，由客户端自身的重连机制
+ * 负责恢复连接（重建客户端会导致旧任务泄漏，且同 ClientID 的两个连接会互踢）。
+ *
+ * @param cfg 连接参数
+ * @return ESP_OK 成功
+ */
 esp_err_t bemfa_mqtt_start(const bemfa_config_t *cfg)
 {
     if (cfg == NULL || cfg->topic == NULL || cfg->topic[0] == '\0') {
@@ -188,11 +215,26 @@ esp_err_t bemfa_mqtt_start(const bemfa_config_t *cfg)
     return ESP_OK;
 }
 
+/**
+ * 当前是否与巴法云保持连接。
+ *
+ * @return true 已连接
+ */
 bool bemfa_mqtt_is_connected(void)
 {
     return s_connected;
 }
 
+/**
+ * 上报一条数据到指定主题。
+ *
+ * 实际发布到 "<主题名>/up"，只更新云端的数据展示，不会推给订阅者，
+ * 从根上避免设备自收自发。
+ *
+ * @param topic   目标主题名，如 "WFXu6O7me004"
+ * @param payload 报文体，如 "#21.5"
+ * @return ESP_OK 成功；未连接时返回 ESP_ERR_INVALID_STATE
+ */
 esp_err_t bemfa_mqtt_publish_to(const char *topic, const char *payload)
 {
     if (!s_connected || s_client == NULL) {

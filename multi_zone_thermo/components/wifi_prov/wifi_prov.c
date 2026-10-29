@@ -1,5 +1,16 @@
 /*
- * wifi_prov —— WiFi 连接与配网实现
+ * wifi_prov —— WiFi 连接与配网
+ *
+ * 两条并行的配网路径（官方 protocomm BLE + 自建 SoftAP 网页）最终收敛到同一份凭据，
+ * 凭据存 NVS 命名空间 mzt_wifi 的键 cred，采用「先试后存」：真的连上才落盘。
+ *
+ * 关键约定：
+ *   - 断网后无限退避重连（1→2→4→8→16→30 秒封顶）；连续断网超过 30 秒自动开「备用热点」
+ *     （只开 SoftAP + captive DNS，不启 BLE 配网），期间继续重连原网络，拿到 IP 自动关掉。
+ *   - captive DNS 服务器必须绑定 192.168.4.1 而不是 0.0.0.0，否则连上路由器后域名解析也被劫持。
+ *   - ESP32 经典款只有一颗射频，AP 与 STA 共用，扫描时 SoftAP 发不出信标，会让连着热点的
+ *     客户端掉线，所以扫描一次只扫一轮。
+ *   - esp_wifi_set_mode() 在 STA 正在连接时返回 ESP_ERR_WIFI_CONN，不能对它用 ESP_ERROR_CHECK。
  */
 
 #include <string.h>
@@ -26,26 +37,29 @@
 #define TAG "wifi_prov"
 
 /* ---- 配网热点参数 ---- */
+/* 固定名字：用户重连热点时靠 SSID 认出是哪台设备，不随每次启动变化 */
 #define PROV_AP_SSID         "multi-zone-thermo"
 #define PROV_AP_PASSWORD     ""        /* 空 = 开放热点，方便手机直接连 */
-#define PROV_AP_MAX_CONN     4
+#define PROV_AP_MAX_CONN     4         /* 手机 + 电脑 + 调试工具够用，再多没有意义 */
 /* 信道 6：实测周围热点里 ch1 有 3 个、ch11 有 3 个，ch6 只有 1 个。
  * ESP32 的 SoftAP beacon 在拥挤信道上丢失率高，会出现「发得出去但手机扫不到」。 */
 #define PROV_AP_CHANNEL      6
 
 /* ---- 凭据存储 ---- */
+/* 单独命名空间，与其它模块的 NVS 数据隔离，避免互相擦除 */
 #define CREDS_NVS_NAMESPACE  "mzt_wifi"
-#define CREDS_NVS_KEY        "cred"
+#define CREDS_NVS_KEY        "cred"      /* 单个 blob，存 ssid + password 结构体 */
 
 /* ---- 重连退避 ---- */
-#define RETRY_MIN_MS         1000
-#define RETRY_MAX_MS         30000
+#define RETRY_MIN_MS         1000   /* 首次重试间隔 1 秒，掉线后尽快恢复 */
+#define RETRY_MAX_MS         30000  /* 退避上限 30 秒，避免设备长时间离线 */
 #define RETRY_POLL_MS        1000   /* 重连任务的轮询周期 */
 /* 断网多久后开备用热点，供「密码被改 / 路由器改名」时重新填凭据。
    注意：开热点不中断重连，路由器恢复后设备照样自动切回 STA。 */
 #define FALLBACK_AP_GRACE_MS 30000
 
 /* ---- BLE 配网服务标识 ---- */
+/* 服务名与密钥必须与手机端 Espressif App 里的配置一致，否则 BLE 配不上 */
 #define PROV_SERVICE_NAME    "mzt_thermo"
 #define PROV_SERVICE_KEY     "mzt-thermo-key"
 
@@ -67,7 +81,7 @@ static char s_pending_password[64];
 static bool s_ble_prov_running;
 static char s_ip[16] = "0.0.0.0";
 
-/** 取当前时刻（毫秒） */
+/** 取当前时刻（毫秒），基于 FreeRTOS tick 单调递增，可直接相减算时间差。 */
 static uint32_t now_ms(void)
 {
     return xTaskGetTickCount() * portTICK_PERIOD_MS;
@@ -82,6 +96,11 @@ typedef struct {
     char password[64];
 } creds_t;
 
+/**
+ * 把 SSID/密码写入 NVS，覆盖旧值。
+ *
+ * 覆盖后原来那份能用的凭据就没了，所以正常的切换流程里只在确认连上新网络之后才调用。
+ */
 static esp_err_t creds_save(const char *ssid, const char *password)
 {
     creds_t c;
@@ -102,6 +121,12 @@ static esp_err_t creds_save(const char *ssid, const char *password)
     return err;
 }
 
+/**
+ * 从 NVS 读出凭据。
+ *
+ * @param out  读到的凭据
+ * @return ESP_OK 表示读到了；命名空间或键不存在时返回对应错误码
+ */
 static esp_err_t creds_load(creds_t *out)
 {
     nvs_handle_t h;
@@ -121,9 +146,13 @@ static esp_err_t creds_load(creds_t *out)
 
 /** 开启 SoftAP 热点，成功返回 true。
  *
+ * 模式切到 APSTA，STA 那一侧不受影响，路由器随时可能连回来。
+ *
  * 失败不 abort：备用热点的调用点在「STA 还在重连」的场景下，
  * esp_wifi_set_mode 可能返回 ESP_ERR_WIFI_CONN（驱动正在连接），
- * 用 ESP_ERROR_CHECK 会直接复位设备。 */
+ * 用 ESP_ERROR_CHECK 会直接复位设备。
+ *
+ * @return 热点已开返回 true，失败返回 false（保持原状态） */
 static bool ap_start(void)
 {
     wifi_config_t ap_cfg = {
@@ -160,7 +189,11 @@ static bool ap_start(void)
     return true;
 }
 
-/** 关闭 SoftAP，成功返回 true */
+/** 关闭 SoftAP 热点，成功返回 true。
+ *
+ * 切回纯 STA 模式，AP 接口随之关闭。
+ *
+ * @return 已切回 STA 返回 true；失败保持原状态，由调用方决定是否重试 */
 static bool ap_stop(void)
 {
     esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
@@ -172,7 +205,9 @@ static bool ap_stop(void)
     return true;
 }
 
-/** 让 DHCP 把 DNS 服务器指向我们自己，手机的 captive portal 探测才能落到配网页 */
+/** 让 DHCP 把 DNS 服务器指向我们自己，手机的 captive portal 探测才能落到配网页。
+ *
+ * 只改 AP 侧的 netif：STA 连上路由器后仍然从路由器拿 DNS，不受影响。 */
 static void dhcp_set_dns_to_ap(void)
 {
     esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
@@ -195,7 +230,9 @@ static void dhcp_set_dns_to_ap(void)
 /* 备用热点（断网回退）                                                */
 /* ------------------------------------------------------------------ */
 
-/** STA 是否已经关联上 AP（关联成功但还没拿到 IP 也算） */
+/** STA 是否已经关联上 AP（关联成功但还没拿到 IP 也算）。
+ *
+ * 用它区分「路由器真的不在了」和「只是慢」，避免网络其实已经回来却被去打断。 */
 static bool sta_is_associated(void)
 {
     wifi_ap_record_t info;
@@ -206,7 +243,9 @@ static bool sta_is_associated(void)
  *
  *  BLE 那套在「已配网之后回退」这条路上从没跑过，而 network_prov_mgr_* 用的是
  *  ESP_ERROR_CHECK —— 一旦失败就是 abort 复位，风险不值当。
- *  用户在这张热点上照样能用网页重新填凭据。 */
+ *  用户在这张热点上照样能用网页重新填凭据。
+ *
+ *  开热点不中断后台的重连：路由器恢复后设备照样自动切回 STA。 */
 static void fallback_ap_start(void)
 {
     if (s_fallback_ap || s_provisioning) {
@@ -228,7 +267,9 @@ static void fallback_ap_start(void)
     ESP_LOGW(TAG, "已开启备用热点 %s（192.168.4.1），后台仍在重连原网络", PROV_AP_SSID);
 }
 
-/** 关闭备用热点（路由器回来了就没必要再开着） */
+/** 关闭备用热点（路由器回来了就没必要再开着）。
+ *
+ * 关不掉时保持 s_fallback_ap 标记，留给下一次拿到 IP 时再关。 */
 static void fallback_ap_stop(void)
 {
     if (!s_fallback_ap) {
@@ -246,6 +287,12 @@ static void fallback_ap_stop(void)
 /* STA 连接                                                             */
 /* ------------------------------------------------------------------ */
 
+/**
+ * 用 esp_wifi 里已保存的 STA 配置发起一次连接。
+ *
+ * 开机时凭据可能来自 esp_wifi 自己的 NVS，所以先把读回来的配置重新 set 一遍，
+ * 保证 esp_wifi_connect() 用的是最新那一份。
+ */
 static void sta_start_connect(void)
 {
     wifi_config_t cfg = { 0 };
@@ -258,6 +305,12 @@ static void sta_start_connect(void)
     }
 }
 
+/**
+ * 改写 STA 配置并立即发起连接。
+ *
+ * PMF 设为 capable 而非 required：部分老路由器不支持 PMF，强制要求会直接连不上。
+ * threshold.authmode 设为 WPA2_PSK 意味着只接受 WPA2 及以上的加密方式。
+ */
 static void sta_apply(const char *ssid, const char *password)
 {
     wifi_config_t cfg = { 0 };
@@ -276,6 +329,12 @@ static void sta_apply(const char *ssid, const char *password)
 /* BLE 配网（官方 protocomm）                                            */
 /* ------------------------------------------------------------------ */
 
+/**
+ * 启动官方 protocomm BLE 配网服务。
+ *
+ * 这里用 ESP_ERROR_CHECK：启动失败属于初始化级错误，设备带着半个功能继续跑更难定位，
+ * 不如直接复位重来。备用热点那条路径不经过这里，正是因为风险不值当。
+ */
 static void ble_prov_start(void)
 {
     network_prov_mgr_config_t cfg = {
@@ -289,6 +348,11 @@ static void ble_prov_start(void)
     ESP_LOGI(TAG, "BLE 配网服务已启动（Espressif App / ESP BLE Provisioning）");
 }
 
+/**
+ * 停止并反初始化 BLE 配网服务。
+ *
+ * 配网成功后调用，顺便把蓝牙资源释放掉。
+ */
 static void ble_prov_stop(void)
 {
     if (!s_ble_prov_running) {
@@ -302,6 +366,11 @@ static void ble_prov_stop(void)
 /* 配网成功后延迟关闭 SoftAP 的延时：让手机还能看到"连接成功"页面 */
 #define AP_CLOSE_DELAY_MS  8000
 
+/**
+ * 延时关闭 SoftAP 后退出。
+ *
+ * 配网成功后不能立刻关热点，否则手机上还没显示出成功页面就被断网了。
+ */
 static void ap_close_task(void *arg)
 {
     vTaskDelay(pdMS_TO_TICKS(AP_CLOSE_DELAY_MS));
@@ -313,7 +382,11 @@ static void ap_close_task(void *arg)
 /* 配网模式切换                                                        */
 /* ------------------------------------------------------------------ */
 
-/** 进入配网模式：开 SoftAP 热点 + 启动 BLE 配网服务 */
+/**
+ * 进入配网模式：开 SoftAP 热点 + 启动 BLE 配网服务。
+ *
+ * captive DNS 一并启动，手机连上热点后任意域名探测都会被引到配网页。
+ */
 static void enter_provisioning_mode(void)
 {
     if (s_provisioning) {
@@ -397,6 +470,12 @@ static void retry_task(void *arg)
 /* 事件处理                                                             */
 /* ------------------------------------------------------------------ */
 
+/**
+ * 处理 WiFi 与 IP 层事件。
+ *
+ * 回调跑在事件循环任务里，不能阻塞；所有耗时动作（延时关闭热点、切换网络）
+ * 都交给各自的任务去做，否则会卡住整个事件循环。
+ */
 static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
@@ -496,6 +575,8 @@ static void sta_reconnect_to(const char *ssid, const char *password)
 /**
  * 切换看门狗：新网络在这段时间内没连上（密码打错、路由器不在范围），
  * 就把 STA 配置改回 NVS 里原来的凭据，设备自动回原网络，不至于失联。
+ *
+ * NVS 里没有旧凭据时无处可退，只清掉待生效的凭据，等待用户重新填。
  */
 static void rollback_task(void *arg)
 {
@@ -520,6 +601,8 @@ static void rollback_task(void *arg)
 /**
  * 切换到新网络：先等 1.5 秒让调用方的 HTTP 响应发出去，再断开当前连接改连新网络。
  * 断开与改配置之间留 300 ms，避开重连任务抢跑连回旧网络。
+ *
+ * 参数里的 switch_args_t 由本任务负责释放。
  */
 static void switch_task(void *arg)
 {
@@ -540,6 +623,15 @@ static void switch_task(void *arg)
 /* 对外接口                                                             */
 /* ------------------------------------------------------------------ */
 
+/**
+ * 初始化 WiFi 协议栈，并按已有凭据决定是直接连接还是进入配网模式。
+ *
+ * 有凭据就以 STA 模式连接；没凭据就同时开 SoftAP 配网页面与 BLE 配网服务。
+ * 连接失败由独立任务做退避重连，连上后关闭 SoftAP 并停止 BLE 服务。
+ *
+ * @param cb   连接状态变化回调，可为 NULL
+ * @param ctx  回调上下文
+ */
 esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
 {
     s_on_state = cb;
@@ -598,32 +690,48 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
     return ESP_OK;
 }
 
+/** 当前是否已连上路由器并拿到 IP。 */
 bool wifi_prov_is_connected(void)
 {
     return s_connected;
 }
 
+/**
+ * 当前是否处于配网模式（热点开着，用户可用 192.168.4.1 访问设备）。
+ *
+ * 对外含义是「热点开着」，所以断网回退时开的备用热点也算在内。
+ */
 bool wifi_prov_is_provisioning(void)
 {
-    /* 对外含义是「热点开着，用户可以用 192.168.4.1 访问设备」，
-       所以断网回退时开的备用热点也要算在内。 */
     return s_provisioning || s_fallback_ap;
 }
 
+/**
+ * 取当前用户能访问的 IP 地址。
+ *
+ * STA 没连上但备用热点开着时，返回的是 SoftAP 的地址；否则返回 STA 拿到的地址，
+ * 未连接时为 "0.0.0.0"。返回内部缓冲，调用方不要释放。
+ */
 const char *wifi_prov_get_ip(void)
 {
-    /* STA 没连上但备用热点开着时，用户能访问的地址是 SoftAP 的地址 */
     if (!s_connected && s_fallback_ap) {
         return CAPTIVE_DNS_AP_IP;
     }
     return s_ip;
 }
 
+/** 取最后一次断开的原因码（esp_wifi 的 reason），从未断开过则返回 0。 */
 int wifi_prov_get_last_reason(void)
 {
     return s_last_reason;
 }
 
+/**
+ * 把 esp_wifi 的断开原因码翻译成中文说明。
+ *
+ * @param reason esp_wifi 的 reason 值
+ * @return 常量字符串，调用方不要释放
+ */
 const char *wifi_prov_reason_text(int reason)
 {
     /* 码值取自 IDF v6 的 wifi_event_sta_disconnect_reason_t
@@ -662,6 +770,11 @@ const char *wifi_prov_reason_text(int reason)
  * 反复刷新可以把列表补全。 */
 #define SCAN_SHOW_HIDDEN  0   /* 隐藏网络连不上（名字都不知道），不扫，省时间 */
 
+/**
+ * 判断某个 BSSID 是否已经出现在结果列表里。
+ *
+ * 同一张热点可能被扫到多次（信号、频段不同），按 BSSID 去重才能给用户一份干净的列表。
+ */
 static bool bssid_seen(const wifi_ap_record_t *list, int n, const uint8_t *bssid)
 {
     for (int i = 0; i < n; i++) {
@@ -672,7 +785,11 @@ static bool bssid_seen(const wifi_ap_record_t *list, int n, const uint8_t *bssid
     return false;
 }
 
-/** 按 RSSI 降序（信号强的排前面） */
+/**
+ * 按 RSSI 降序排序（信号强的排前面）。
+ *
+ * 插入排序：列表长度是几十级别，O(n²) 完全够用，不必引第三方库。
+ */
 void wifi_prov_sort_by_rssi(wifi_ap_record_t *list, int n)
 {
     for (int i = 1; i < n; i++) {
@@ -686,6 +803,16 @@ void wifi_prov_sort_by_rssi(wifi_ap_record_t *list, int n)
     }
 }
 
+/**
+ * 扫描周围 WiFi 热点。
+ *
+ * 一次只扫一轮：ESP32 经典款只有一颗射频，AP 与 STA 共用，扫描期间 SoftAP 发不出信标，
+ * 连着热点的客户端会判定 AP 失联而掉线，所以靠调用方反复刷新来累积补全列表。
+ *
+ * @param out  结果数组
+ * @param max  数组长度
+ * @return 找到的热点数；参数非法或扫描启动失败返回 -1
+ */
 int wifi_prov_scan(wifi_ap_record_t *out, int max)
 {
     if (out == NULL || max <= 0) {
@@ -742,6 +869,12 @@ int wifi_prov_scan(wifi_ap_record_t *out, int max)
     return total;
 }
 
+/**
+ * 是否已有可用凭据。
+ *
+ * 待生效的新凭据也算数 —— 用户刚填完还没连上时，重连任务仍应认为「已配网」，
+ * 否则会一直停在等凭据的状态。
+ */
 bool wifi_prov_is_provisioned(void)
 {
     if (s_pending_ssid[0] != '\0') {
@@ -755,6 +888,19 @@ bool wifi_prov_is_provisioned(void)
     return esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0] != '\0';
 }
 
+/**
+ * 提交新的 WiFi 凭据。
+ *
+ * 凭据先放内存里当「待生效」，真的连上才写进 NVS；密码打错不会覆盖原来能用的凭据。
+ * 当前正连着别的网络时，延时 1.5 秒断开再改连新的（让网页的 HTTP 响应先发出去），
+ * 20 秒内没连上自动回滚回原网络；没连着别的网络时直接改连，不做回滚。
+ *
+ * 连接结果通过 wifi_prov_start() 的回调通知。
+ *
+ * @param ssid      2.4GHz WiFi 名称
+ * @param password  密码，无密码传空字符串或 NULL
+ * @return ESP_OK 表示已受理；ssid 为空返回 ESP_ERR_INVALID_ARG
+ */
 esp_err_t wifi_prov_submit_credentials(const char *ssid, const char *password)
 {
     if (ssid == NULL || ssid[0] == '\0') {

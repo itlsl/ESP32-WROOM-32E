@@ -34,6 +34,7 @@
 static volatile bool s_running;
 static volatile int  s_fd = -1;
 
+/** 从报文里取一个 16 位大端整数 */
 static uint16_t rd16(const uint8_t *p)
 {
     return (uint16_t)((p[0] << 8) | p[1]);
@@ -67,7 +68,11 @@ static int question_len(const uint8_t *buf, int len)
     return off + 4 - 12;
 }
 
-/** 处理一个 DNS 查询并回包 */
+/**
+ * 处理一条 DNS 查询并把应答发回去。
+ *
+ * 只对 A / ANY 查询补一条指向本机的 A 记录，其它类型原样回一个空应答。
+ */
 static void handle_query(const uint8_t *req, int len,
                          uint8_t *resp, int resp_size,
                          struct sockaddr_in *from, socklen_t from_len)
@@ -112,6 +117,11 @@ static void handle_query(const uint8_t *req, int len,
     sendto(s_fd, resp, n, 0, (struct sockaddr *)from, from_len);
 }
 
+/**
+ * DNS 服务器任务：绑定 192.168.4.1:53，循环收查询并应答。
+ *
+ * AP 的 IP 由 DHCP 分配，可能在任务起来时还没就位，绑定失败就每秒重试。
+ */
 static void dns_task(void *arg)
 {
     uint8_t req[DNS_MAX_PKT];
@@ -167,6 +177,7 @@ static void dns_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/** 启动 DNS 劫持服务器（已在跑则忽略） */
 void captive_dns_start(void)
 {
     if (s_running) {
@@ -176,6 +187,7 @@ void captive_dns_start(void)
     xTaskCreate(dns_task, "captive_dns", 4096, NULL, 4, NULL);
 }
 
+/** 停止 DNS 劫持服务器 */
 void captive_dns_stop(void)
 {
     s_running = false;
@@ -186,6 +198,11 @@ void captive_dns_stop(void)
     }
 }
 
+/**
+ * 自检：发一条 A 查询给本机，检查应答里是否真的带了一条指向 192.168.4.1 的 A 记录。
+ *
+ * @return 自检通过返回 true
+ */
 bool captive_dns_selftest(void)
 {
     static const uint8_t query[] = {

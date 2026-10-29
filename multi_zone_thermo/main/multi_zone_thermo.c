@@ -1,14 +1,23 @@
 /*
  * multi_zone_thermo —— 多路多温区温控（ESP32-WROOM-32E）
  *
- * 硬件：
+ * 硬件接线：
  *   - SSD1306 OLED，I2C @ SDA=GPIO21 / SCL=GPIO22，地址 0x3C
+ *   - NTC 分压接 ADC1：GPIO34 / 35 / 32 / 33 / 36 / 39，依次是温度通道 1~6
+ *   - 加热继电器：GPIO13 / 14 / 27 / 17 / 18 / 19，顺序与温度通道一致，高电平触发
  *
  * 网络：
  *   - 配网：BLE（官方 protocomm）+ SoftAP 网页，两条路径并存
  *   - 远程：HTTP 服务（局域网）+ MQTT（巴法云）
  *
- * 温度传感器尚未接入，当前为占位数据。
+ * 温度传感器电路还没做出来，temp_sensors 目前走模拟模式（TEMP_SENSOR_SIMULATE=1）：
+ * 生成「基准值 + 分钟级漂移 + ±0.5℃ 抖动」的假温度，链路（采样→判定→上报→画屏）本身是真的。
+ *
+ * 温控判据：实测温度 < 目标温度即吸合继电器加热，≥ 目标温度一律断开（无回差）。
+ * 整机只有一个目标温度，默认 25℃。
+ *
+ * 任务划分：app_main 只负责建资源与跑主循环，不阻塞；
+ * 采样 + 温控判定 2 秒一次，巴法云上报 10 秒一次，OLED 每秒重画、每 5 秒轮播一个温区。
  */
 
 #include <stdio.h>
@@ -34,22 +43,22 @@
 #define TAG "mzt"
 
 /* ---------------- OLED 参数 ---------------- */
-#define I2C_BUS_PORT   0
-#define PIN_NUM_SDA    21
-#define PIN_NUM_SCL    22
-#define OLED_HW_ADDR   0x3C
-#define I2C_CLK_HZ     (400 * 1000)
-#define I2C_TIMEOUT_MS 1000
+#define I2C_BUS_PORT   0      /* 板载 I2C 控制器 0，模组只有这一个外设控制器 */
+#define PIN_NUM_SDA    21     /* 模组默认 I2C 数据脚 */
+#define PIN_NUM_SCL    22     /* 模组默认 I2C 时钟脚 */
+#define OLED_HW_ADDR   0x3C   /* SSD1306 出厂默认地址（0x3D 是另一批模块） */
+#define I2C_CLK_HZ     (400 * 1000) /* SSD1306 支持 400kHz，取满速率刷整屏更快 */
+#define I2C_TIMEOUT_MS 1000   /* 单次传输超时，I2C 异常时不拖死主循环 */
 
 /* ---------------- 业务参数 ---------------- */
-#define SENSOR_SAMPLE_INTERVAL_MS 2000  /* 采样 + 温控判定 */
-#define MQTT_REPORT_INTERVAL_MS  10000  /* 巴法云上报 */
-#define OLED_REFRESH_INTERVAL_MS 1000
+#define SENSOR_SAMPLE_INTERVAL_MS 2000  /* 采样 + 温控判定，2 秒足够快且省电 */
+#define MQTT_REPORT_INTERVAL_MS  10000  /* 巴法云上报，10 秒一次避免触发平台限频 */
+#define OLED_REFRESH_INTERVAL_MS 1000   /* 屏幕重画周期，1 秒让轮播与数字看起来连续 */
 
 static i2c_master_bus_handle_t s_i2c_bus;
 static i2c_master_dev_handle_t s_oled_dev;
 static u8g2_t s_u8g2;
-static bool s_web_started;
+static bool s_web_started;   /* HTTP 服务是否已起来，屏幕底行用它决定显不显示 HTTP */
 
 /* OLED 当前显示的温区，以及轮播时定格下来的实测温度 */
 static int s_disp_zone;
@@ -67,6 +76,14 @@ static const char *const s_channel_topics[TEMP_SENSOR_COUNT] = {
 
 /* ---------------- u8g2 的 I2C 回调 ---------------- */
 
+/**
+ * u8g2 的字节层传输回调：把 u8g2 攒好的一帧数据搬上 I2C。
+ *
+ * u8g2 没有 I2C 实现的细节，设备初始化、组包、发送三步都由这里代劳。
+ * 帧缓冲按 u8g2 的分块协议多次 SEND 拼起来，END_TRANSFER 时才真正上总线。
+ *
+ * @return 0 表示失败（u8g2 会据此报错），1 表示成功
+ */
 static uint8_t u8x8_byte_i2c_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *arg_ptr)
 {
     static uint8_t buffer[132];
@@ -112,6 +129,13 @@ static uint8_t u8x8_byte_i2c_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void
     return 1;
 }
 
+/**
+ * u8g2 的时序回调：把 u8g2 要求等待的各类延时兑现掉。
+ *
+ * 字节层传输与延时是两回事，u8g2 用同一套回调接口调用，这里只管等。
+ *
+ * @return 0 表示失败，1 表示成功
+ */
 static uint8_t u8x8_gpio_delay_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, void *arg_ptr)
 {
     switch (msg) {
@@ -297,6 +321,12 @@ static void draw_text_fit(u8g2_t *g, int x, int y, int max_px, const char *text,
     u8g2_DrawStr(g, x, y, "...");
 }
 
+/**
+ * 重画整屏 OLED。
+ *
+ * 画面取自 zone_ctrl：当前显示的温区、该路实测温度与加热状态。
+ * 屏幕是 128x64 分 5 行 3 列的网格，版面坐标见上面的 OLED_ROW 与 OLED_COL 系列常量。
+ */
 static void oled_draw(void)
 {
     char line[40];
@@ -405,6 +435,11 @@ static void oled_draw(void)
 
 /* ---------------- 联网后启动各服务 ---------------- */
 
+/**
+ * WiFi 连接状态回调：掉线时让网页退回配网页，连上时启动巴法云 MQTT。
+ *
+ * @param connected true 表示已拿到 IP
+ */
 static void on_wifi_state(bool connected, void *ctx)
 {
     if (!connected) {
@@ -432,6 +467,13 @@ static void on_wifi_state(bool connected, void *ctx)
 
 /* ---------------- 入口 ---------------- */
 
+/**
+ * 程序入口：初始化各硬件与服务，然后在主循环里跑周期任务。
+ *
+ * 初始化顺序有讲究：OLED → 温度传感器 → 温控/继电器 → WiFi → HTTP 服务。
+ * HTTP 必须最后起且不能等 WiFi：配网模式下手机正是靠 192.168.4.1 打开配网页面的，
+ * 那时还连不上路由器。
+ */
 void app_main(void)
 {
     ESP_LOGI(TAG, "启动 multi_zone_thermo");
@@ -488,7 +530,7 @@ void app_main(void)
     while (1) {
         uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
-        /* 采样 + 温控判定（滞回） */
+        /* 采样 + 温控判定（无回差：低于目标就加热） */
         if (now - last_sample >= SENSOR_SAMPLE_INTERVAL_MS) {
             last_sample = now;
             n_temps = temp_sensors_read(temps, TEMP_SENSOR_COUNT);

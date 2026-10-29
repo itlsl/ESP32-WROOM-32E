@@ -1,5 +1,8 @@
 /*
  * temp_sensors —— 多路 NTC 温度采集实现
+ *
+ * 6 路 NTC 接在 ADC1 上（GPIO34/35/32/33/36/39，依次是温度通道 1~6）。
+ * 用 ADC1 而不是 ADC2 是必须的：ADC2 与 WiFi 射频共用，WiFi 工作时读不了。
  */
 
 #include <math.h>
@@ -30,7 +33,8 @@
 #define PULLUP_OHMS       10000.0f
 #define VCC_MV            3300.0f
 
-/* 12dB 量程下的粗略换算，仅在 eFuse 校准不可用时兜底 */
+/* 12dB 量程下的粗略换算，仅在 eFuse 校准不可用时兜底。
+   12dB 量程理论上限约 3.1V，取 3100mV 近似，换算精度够用。 */
 #define RAW_FULL_SCALE    4095
 #define MV_FULL_SCALE     3100
 
@@ -49,7 +53,12 @@ static adc_oneshot_unit_handle_t s_unit;
 static adc_cali_handle_t s_cali;
 
 #if TEMP_SENSOR_SIMULATE
-/** 模拟温度：每路一个基准值 + 分钟级缓慢漂移 + 小抖动 */
+/**
+ * 生成一路假温度：基准值 + 分钟级缓慢漂移 + 小抖动。
+ *
+ * 电路没画好之前，引脚是浮空的，真实读数毫无意义；模拟值带漂移和抖动，
+ * 便于观察上报链路和温控判定的临界行为。
+ */
 static float simulate_temp(int idx)
 {
     uint32_t ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
@@ -76,6 +85,13 @@ static float ntc_mv_to_temp(float mv)
 }
 #endif
 
+/**
+ * 配置 ADC1 与 6 个采集通道。
+ *
+ * eFuse 校准不可用时不报错，改用未校准的粗略换算继续工作。
+ *
+ * @return ESP_OK 成功
+ */
 esp_err_t temp_sensors_init(void)
 {
     adc_oneshot_unit_init_cfg_t unit_cfg = {
@@ -116,6 +132,15 @@ esp_err_t temp_sensors_init(void)
     return ESP_OK;
 }
 
+/**
+ * 读出各路温度（℃）。
+ *
+ * 单路采样失败不影响其它路，失败的那路填 -99 表示无效。
+ *
+ * @param out  接收数组，长度至少为 max
+ * @param max  最多读几路（实际路数上限为 TEMP_SENSOR_COUNT）
+ * @return 实际写入 out 的路数
+ */
 int temp_sensors_read(float *out, int max)
 {
     if (out == NULL) {

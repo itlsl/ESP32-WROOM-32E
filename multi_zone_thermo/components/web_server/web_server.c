@@ -10,6 +10,12 @@
  *        └──────────────── 掉线 <────────────────────────────── PAGE_DASHBOARD
  *
  * 同一个 httpd 承载全部页面，GET / 按当前状态返回对应内容。
+ *
+ * 其他约定：
+ *   - 主面板的所有实时数据都取自 zone_ctrl，本组件只读不存；整机共用一个目标温度，不是每路一个
+ *   - 除配网页和主面板外，还兼做 captive portal：用通配路由把手机的联网探测请求 302 到 192.168.4.1
+ *     （这条路由同时负责把未注册的探测路径统一导向配网页）
+ *   - 路由条数受 httpd_config_t.max_uri_handlers 限制，加路由时必须同步调大，否则注册失败
  */
 
 #include <stdio.h>
@@ -28,7 +34,9 @@
 
 #define TAG "web_server"
 
+/* 温室路数，必须与 zone_ctrl 的 ZONE_CTRL_COUNT 一致，否则按需改这里 */
 #define ZONE_COUNT        6
+/* 表单只有 ssid 和 password 两个字段，512 字节足够；超长请求体直接判非法 */
 #define HTTP_MAX_REQ_LEN  512
 #define SUCCESS_HOLD_MS   3000      /* 成功页停留 3 秒后进入主面板 */
 
@@ -42,6 +50,7 @@ typedef enum {
 /* 温度与目标温度的唯一真源是 zone_ctrl，这里不缓存，只做展示。 */
 
 static httpd_handle_t s_httpd;
+/* s_page 由 httpd 任务和 WiFi 事件回调任务共同读写，但只做整型赋值，不需要加锁 */
 static page_state_t s_page = PAGE_PROVISION;
 static int64_t s_success_at;          /* 进入成功页的时刻 */
 
@@ -49,7 +58,13 @@ static int64_t s_success_at;          /* 进入成功页的时刻 */
 /* 工具                                                                */
 /* ------------------------------------------------------------------ */
 
-/** 把字符串安全地放进 JSON（转义引号与反斜杠） */
+/**
+ * 把字符串安全地放进 JSON：转义引号与反斜杠，控制字符转成 \uXXXX。
+ *
+ * @param dst      输出缓冲
+ * @param dst_size 输出缓冲长度
+ * @param src      输入串
+ */
 static void json_escape(char *dst, size_t dst_size, const char *src)
 {
     size_t o = 0;
@@ -66,7 +81,12 @@ static void json_escape(char *dst, size_t dst_size, const char *src)
     dst[o] = '\0';
 }
 
-/** 当前应该渲染哪个页面 */
+/**
+ * 取当前应该渲染哪个页面。
+ *
+ * 顺带完成状态推进：成功页停留够 SUCCESS_HOLD_MS 后自动切到主面板，
+ * 靠的是这里被调用时顺手改状态，省掉一个定时器。
+ */
 static page_state_t current_page(void)
 {
     if (s_page == PAGE_SUCCESS) {
@@ -77,6 +97,9 @@ static page_state_t current_page(void)
     return s_page;
 }
 
+/**
+ * 把页面状态翻译成 /api/status 里给前端看的英文短名。
+ */
 static const char *page_state_name(void)
 {
     switch (current_page()) {
@@ -89,9 +112,10 @@ static const char *page_state_name(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 页面样式（三个页面共用）                                              */
+/* 页面样式（四个页面共用）                                              */
 /* ------------------------------------------------------------------ */
 
+/* 基础样式抽成宏由各页面拼接复用，避免每个页面重复几百字节 CSS */
 #define CSS_COMMON \
     "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}" \
     "body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI'," \
@@ -111,6 +135,8 @@ static const char *page_state_name(void)
 
 /* -------------------------- 配网页 -------------------------- */
 
+/* 列出附近热点的配网页。已连上路由器时这个页面兼作「切换 WiFi」入口，
+   顶部多一条返回主面板的链接；提交表单走 POST /wifi。 */
 static const char *PAGE_PROVISION_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -242,6 +268,8 @@ static const char *PAGE_PROVISION_HTML =
 
 /* -------------------------- 连接中 -------------------------- */
 
+/* 等待路由器握手的过渡页：靠 meta refresh 每 3 秒重载一次，
+   每次重载都拉一次 /api/status，把连接失败原因显示出来。 */
 static const char *PAGE_CONNECTING_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -265,6 +293,8 @@ static const char *PAGE_CONNECTING_HTML =
 
 /* -------------------------- 连接成功 -------------------------- */
 
+/* 连接成功页：显示刚拿到的 IP，3 秒后由脚本跳回 / 进入主面板。
+   服务端这边的状态机也只停留 SUCCESS_HOLD_MS，两边保持一致。 */
 static const char *PAGE_SUCCESS_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -289,6 +319,14 @@ static const char *PAGE_SUCCESS_HTML =
 
 /* -------------------------- 主面板 -------------------------- */
 
+/* 主面板，两个页签：
+ *   - 实时数据：6 个温室的当前温度（正在加热的显示红字）加热状态徽标（加热中/已达标），
+ *     页头的整机目标温度只作展示，不可改
+ *   - 温室配置：整机目标温度、模式、整机开关、±1℃ 调温
+ * 脚本每 4 秒轮询一次 /api/status 刷新数据。
+ * 页头的齿轮按钮跳到 /wifi-setup 改连别的网络。
+ * 模式按钮只有 0 自动 / 3 制热 / 5 节能 三档：设备只能加热，
+ * 巴法云协议里的 2 制冷、4 通风 对本机没有意义，因此 MODES 里虽然列全了但不可点。 */
 static const char *PAGE_DASHBOARD_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -446,8 +484,11 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('sw').onclick=function(){location.href='/wifi-setup';};"
     "</script></body></html>";
 
-/** URL 解码：%XX → 字符，+ → 空格。
- *  前端用 encodeURIComponent 提交，密码里的特殊字符必须解码，否则密码错误。 */
+/**
+ * URL 解码：%XX → 字符，+ → 空格。
+ *
+ * 前端用 encodeURIComponent 提交，密码里的特殊字符必须解码，否则密码错误。
+ */
 static void url_decode(char *dst, size_t dst_size, const char *src)
 {
     size_t o = 0;
@@ -466,7 +507,11 @@ static void url_decode(char *dst, size_t dst_size, const char *src)
     dst[o] = '\0';
 }
 
-/** 从 urlencoded 串里取出某个参数的值（已解码） */
+/**
+ * 从 urlencoded 串里取出某个参数的值（已 URL 解码）。
+ *
+ * 找不到参数时返回 false，out 保持不变。
+ */
 static bool form_get(const char *buf, const char *key, char *out, size_t out_size)
 {
     char pattern[32];
@@ -494,6 +539,9 @@ static bool form_get(const char *buf, const char *key, char *out, size_t out_siz
 /* 路由处理                                                            */
 /* ------------------------------------------------------------------ */
 
+/**
+ * GET / —— 按当前状态返回配网页、连接中页、成功页或主面板。
+ */
 static esp_err_t root_get_handler(httpd_req_t *req)
 {
     const char *page;
@@ -508,7 +556,11 @@ static esp_err_t root_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-/** 「切换 WiFi」：把页面切到配网页面，选好新网络后提交即可改连 */
+/**
+ * GET /wifi-setup ——「切换 WiFi」入口：把页面切到配网页面，选好新网络后提交即可改连。
+ *
+ * 只有已连上路由器时才改状态，否则保持当前的连接中/成功页。
+ */
 static esp_err_t wifi_setup_handler(httpd_req_t *req)
 {
     if (wifi_prov_is_connected()) {
@@ -519,7 +571,11 @@ static esp_err_t wifi_setup_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-/** 放弃切换，回到主面板 */
+/**
+ * GET /wifi-cancel —— 放弃切换网络，302 跳回主面板。
+ *
+ * 未连上路由器时不改页面状态：此时跳回 / 拿到的仍是配网页。
+ */
 static esp_err_t wifi_cancel_handler(httpd_req_t *req)
 {
     if (wifi_prov_is_connected()) {
@@ -531,6 +587,12 @@ static esp_err_t wifi_cancel_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/**
+ * POST /wifi —— 接收 ssid / password 表单，转交 wifi_prov 去连接。
+ *
+ * 凭据只是「提交」，真正连不连得上由 wifi_prov 异步完成，
+ * 这里先把页面切到连接中，成功与否由回调推进状态机。
+ */
 static esp_err_t wifi_post_handler(httpd_req_t *req)
 {
     char buf[HTTP_MAX_REQ_LEN] = { 0 };
@@ -570,6 +632,12 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/**
+ * GET /api/status —— 主面板轮询的 JSON 状态。
+ *
+ * 内容：页面状态、各路温度与加热状态、当前 SSID、连接/配网状态、
+ * IP、MQTT 连接状态、整机目标温度、模式、整机开关、上次失败原因。
+ */
 static esp_err_t status_get_handler(httpd_req_t *req)
 {
     char json[1024];
@@ -626,6 +694,8 @@ static esp_err_t status_get_handler(httpd_req_t *req)
    结果是「累积」的：每次刷新只扫一轮（扫描期间射频跳信道，SoftAP 发不出
    信标，连着热点的手机/电脑会掉线），扫到的新网络并进已有列表，
    反复刷新把列表补全。 */
+
+/* 单轮最多保留的热点数：32 条足够覆盖常见环境，再多会让下面的 JSON 缓冲放不下 */
 #define SCAN_BUF_MAX 32
 
 static char s_scan_json[3072];   /* 放静态区：3KB 缓冲放在 httpd 任务栈上会爆栈 */
@@ -636,7 +706,11 @@ static wifi_ap_record_t s_scan_result[SCAN_BUF_MAX];   /* 累积结果 */
 static wifi_ap_record_t s_scan_round[SCAN_BUF_MAX];    /* 本轮原始结果 */
 static int s_scan_count;
 
-/** 把本轮结果并进累积表：同名的网络只保留信号最强的一条 */
+/**
+ * 把本轮结果并进累积表：同名的网络只保留信号最强的一条。
+ *
+ * @param n 本轮扫描到的热点数
+ */
 static void scan_merge_round(int n)
 {
     for (int i = 0; i < n; i++) {
@@ -660,6 +734,11 @@ static void scan_merge_round(int n)
     }
 }
 
+/**
+ * 扫描任务入口：跑一轮扫描，把结果并进累积表并按信号排序，然后置位「有结果」标志。
+ *
+ * 跑完就自删，不常驻。
+ */
 static void scan_task(void *arg)
 {
     int n = wifi_prov_scan(s_scan_round, SCAN_BUF_MAX);
@@ -672,6 +751,12 @@ static void scan_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/**
+ * GET /api/scan —— 返回扫描状态和热点列表。
+ *
+ * 扫描在后台任务里跑，这里只负责发起和取结果：scanning 为 true 表示还在扫，
+ * 前端应继续轮询；为 false 时 list 里的内容才有效。
+ */
 static esp_err_t scan_get_handler(httpd_req_t *req)
 {
     /* 没有正在进行的扫描、也没有待取的结果时，才发起新的一轮。
@@ -722,7 +807,11 @@ static esp_err_t scan_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-/** 取出 URL 查询串里的某个数值参数（找不到返回 def） */
+/**
+ * 取出 URL 查询串里的某个数值参数。
+ *
+ * 找不到参数或分配失败时返回默认值 def。
+ */
 static float query_float(httpd_req_t *req, const char *key, float def)
 {
     size_t len = httpd_req_get_url_query_len(req) + 1;
@@ -743,7 +832,11 @@ static float query_float(httpd_req_t *req, const char *key, float def)
     return val;
 }
 
-/** 目标温度（整机一个）：/api/target?value=25 */
+/**
+ * GET /api/target?value=25 —— 设置整机目标温度（整机只有一个，不是每路一个）。
+ *
+ * 超出 -10~60℃ 直接拒绝，避免把非法值写进 zone_ctrl。
+ */
 static esp_err_t target_get_handler(httpd_req_t *req)
 {
     float value = query_float(req, "value", zone_ctrl_get_target());
@@ -761,7 +854,12 @@ static esp_err_t target_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-/** 模式：/api/mode?mode=3（0 自动 / 3 制热 / 5 节能） */
+/**
+ * GET /api/mode?mode=3 —— 设置整机模式。
+ *
+ * 只接受 0 自动 / 3 制热 / 5 节能：巴法云 010 协议还有 2 制冷、4 通风，
+ * 但本机只有加热继电器，放行这两档没有意义。
+ */
 static esp_err_t mode_get_handler(httpd_req_t *req)
 {
     int mode = (int)query_float(req, "mode", zone_ctrl_get_mode());
@@ -779,7 +877,9 @@ static esp_err_t mode_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-/** 整机温控总开关：/api/power?on=1 —— 关掉后所有加热模块都不工作 */
+/**
+ * GET /api/power?on=1 —— 整机温控总开关，关掉后所有加热模块都不工作。
+ */
 static esp_err_t power_get_handler(httpd_req_t *req)
 {
     int on = (int)query_float(req, "on", zone_ctrl_get_power() ? 1 : 0);
@@ -793,10 +893,14 @@ static esp_err_t power_get_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
-/* Captive portal 劫持：手机连上配网热点后，系统会自动探测
-   captive.apple.com/hotspot-detect.html 之类的地址来判断"是否需要登录"。
-   把这些没注册的路径一律 302 跳到配网页，用户点系统弹出的
-   "此 Wi-Fi 需要登录"就直接落到配网页面，不用手输 IP。 */
+/**
+ * Captive portal 劫持：手机连上配网热点后，系统会自动探测
+ * captive.apple.com/hotspot-detect.html 之类的地址来判断「是否需要登录」。
+ * 把这些没注册的路径一律 302 跳到配网页，用户点系统弹出的
+ * 「此 Wi-Fi 需要登录」就直接落到配网页面，不用手输 IP。
+ *
+ * /api/ 前缀的路径不劫持，直接 404，否则前端轮询会拿到重定向而不是 JSON。
+ */
 static esp_err_t captive_portal_handler(httpd_req_t *req)
 {
     if (strncmp(req->uri, "/api/", 5) == 0) {
@@ -811,12 +915,19 @@ static esp_err_t captive_portal_handler(httpd_req_t *req)
 
 /* ------------------------------------------------------------------ */
 
+/**
+ * 启动 HTTP 服务并注册全部路由。
+ *
+ * 路由条数受 max_uri_handlers 限制，注册失败会直接返回错误，
+ * 因此加路由时必须同步调大这个值。
+ */
 esp_err_t web_server_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    /* 通配匹配：captive portal 靠它接住所有没注册的路径 */
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.max_uri_handlers = 16;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
-    cfg.stack_size = 6144;
+    cfg.stack_size = 6144;   /* handler 里要拼 1KB 以上的 JSON 缓冲，比默认栈大 */
 
     esp_err_t err = httpd_start(&s_httpd, &cfg);
     if (err != ESP_OK) {
@@ -824,6 +935,9 @@ esp_err_t web_server_start(void)
         return err;
     }
 
+    /* 路由表：末两条通配路由负责 captive portal 劫持，
+       因此 httpd 必须开启通配匹配（cfg.uri_match_fn）。
+       表条数必须小于等于 max_uri_handlers。 */
     static const httpd_uri_t routes[] = {
         { .uri = "/",            .method = HTTP_GET,  .handler = root_get_handler },
         { .uri = "/wifi",        .method = HTTP_POST, .handler = wifi_post_handler },
@@ -857,6 +971,11 @@ esp_err_t web_server_start(void)
     return ESP_OK;
 }
 
+/**
+ * 通知 Web 层已连上路由器：页面切到成功页，SUCCESS_HOLD_MS 后自动进主面板。
+ *
+ * 只在配网页/连接中页时生效，主面板状态下不打断用户。
+ */
 void web_server_notify_connected(void)
 {
     if (s_page == PAGE_CONNECTING || s_page == PAGE_PROVISION) {
@@ -866,6 +985,11 @@ void web_server_notify_connected(void)
     }
 }
 
+/**
+ * 通知 Web 层 WiFi 已断开：页面退回配网页。
+ *
+ * 主面板状态下才退回，正在配网/连接中时不打断流程。
+ */
 void web_server_notify_disconnected(void)
 {
     if (s_page == PAGE_DASHBOARD) {
@@ -874,6 +998,13 @@ void web_server_notify_disconnected(void)
     }
 }
 
+/**
+ * 取各路实测温度（单位 ℃）。
+ *
+ * @param out 输出数组
+ * @param max 输出数组长度
+ * @return 实际写入的个数
+ */
 int web_server_get_temperatures(float *out, int max)
 {
     int n = (max < ZONE_COUNT) ? max : ZONE_COUNT;
@@ -884,16 +1015,25 @@ int web_server_get_temperatures(float *out, int max)
     return n;
 }
 
+/**
+ * 取温室路数。
+ */
 int web_server_zone_count(void)
 {
     return ZONE_COUNT;
 }
 
+/**
+ * 设置整机目标温度（℃），实际存到 zone_ctrl。
+ */
 void web_server_set_target(float target)
 {
     zone_ctrl_set_target(target);
 }
 
+/**
+ * 取整机目标温度（℃），实际来自 zone_ctrl。
+ */
 float web_server_get_target(void)
 {
     return zone_ctrl_get_target();

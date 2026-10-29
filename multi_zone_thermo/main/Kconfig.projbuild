@@ -2,23 +2,28 @@ menu "multi_zone_thermo"
 
 config MZT_BEMFA_TOPIC
     string "巴法云设备主题（控制/在线）"
-    default "vNyWrlSkl010"
+    default "5h70D7en6010"
     help
-        巴法云（cloud.bemfa.com）控制台里的设备主题。
-        设备连上后订阅它，用来接收云端下发指令。
+        巴法云（cloud.bemfa.com）控制台里这个设备的主题名。
 
-        留空则不启用 MQTT。
+        这条主题是设备的「控制通道」：APP 里的 010 温控器卡片对应它，
+        设备订阅它来接收云端下发的开关机 / 模式 / 目标温度指令，
+        同时巴法云靠「设备有订阅」来判定它在线。
+
+        主题名不是凭据，可以入库。留空则完全不启用 MQTT（设备只走局域网网页）。
 
 config MZT_BEMFA_BROKER
     string "巴法云服务器地址"
     default "mqtt.bemfa.com"
     help
-        巴法云 MQTT 服务器。普通端口 9501，TLS 加密端口 9503。
+        巴法云的 MQTT 服务器地址。一般不用改。
 
 config MZT_BEMFA_PORT
     int "巴法云端口"
     default 9501
     range 1 65535
+    help
+        普通端口 9501；要用 TLS 加密连接改成 9503。
 
 comment "温度通道上报主题（每个 NTC 通道一个巴法云主题）"
 
@@ -26,27 +31,41 @@ config MZT_BEMFA_TOPIC_CH1
     string "温度通道 1 主题"
     default "WFXu6O7me004"
     help
-        GPIO34 上 NTC 的上报主题。通道顺序：34 / 35 / 32 / 33 / 36 / 39。
+        GPIO34 上那颗 NTC 的上报主题。
+
+        6 路通道各自对应巴法云里的一个「传感器」设备（主题名末三位是设备类型码，
+        004 = 传感器），在 APP 里各占一张卡片。
+        通道顺序：GPIO 34 / 35 / 32 / 33 / 36 / 39。
 
 config MZT_BEMFA_TOPIC_CH2
     string "温度通道 2 主题"
     default "867pwbulz004"
+    help
+        GPIO35 上那颗 NTC 的上报主题。
 
 config MZT_BEMFA_TOPIC_CH3
     string "温度通道 3 主题"
     default "RTi3xIv7Q004"
+    help
+        GPIO32 上那颗 NTC 的上报主题。
 
 config MZT_BEMFA_TOPIC_CH4
     string "温度通道 4 主题"
     default "vAESbhJPB004"
+    help
+        GPIO33 上那颗 NTC 的上报主题。
 
 config MZT_BEMFA_TOPIC_CH5
     string "温度通道 5 主题"
     default "UIh7CCWMs004"
+    help
+        GPIO36 上那颗 NTC 的上报主题。
 
 config MZT_BEMFA_TOPIC_CH6
     string "温度通道 6 主题"
     default "8rl7IHTal004"
+    help
+        GPIO39 上那颗 NTC 的上报主题。
 
 comment "加热继电器与温控"
 
@@ -54,14 +73,18 @@ config MZT_RELAY_GPIOS
     string "继电器 GPIO（逗号分隔，6 路）"
     default "13,14,27,17,18,19"
     help
-        控制加热继电器的 GPIO，顺序与温度通道一致：
-        通道 1 / 2 / 3 / 4 / 5 / 6。
+        控制加热继电器的 GPIO 号，逗号分隔，顺序与温度通道一一对应：
+        第 1 个对通道 1，第 2 个对通道 2 …… 共 6 路。
+
+        必须是输出引脚；GPIO34~39 已被 NTC 的 ADC1 占用，不能用。
 
 config MZT_RELAY_ACTIVE_LOW
     bool "继电器低电平触发"
     default n
     help
-        常见的继电器模块是低电平吸合（低电平触发）。若你的模块是高电平触发，取消勾选。
-        本项目实测为高电平触发，故默认不勾选。
+        常见的继电器模块是低电平吸合（低电平触发），勾选这一项。
+        如果你的模块是高电平吸合，保持不勾选。
+
+        本项目实测用的模块是高电平触发，所以默认不勾选。
 
 endmenu

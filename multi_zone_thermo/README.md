@@ -1,0 +1,213 @@
+# multi_zone_thermo —— 多路温控固件
+
+6 路 NTC 温度采集 + 6 路加热继电器 + OLED 本地显示 + 局域网网页面板 + 巴法云（Bemfa）MQTT 远程控制。
+
+- 芯片：ESP32-WROOM-32E（经典款，单射频，AP 与 STA 共用）
+- 框架：ESP-IDF v6.1 / C / FreeRTOS
+- 分支：`itlsl`
+
+---
+
+## 1. 它能干什么
+
+| 功能 | 说明 |
+|------|------|
+| 多路测温 | 6 路 NTC 接 ADC1（GPIO34/35/32/33/36/39），**整机共用一个目标温度** |
+| 多路加热 | 6 路继电器（GPIO13/14/27/17/18/19，高电平触发），按「实测 < 目标 → 吸合」判定 |
+| OLED 显示 | SSD1306 128×64，实时显示 WiFi 名、IP、目标温度、当前温区实测温度与加热状态 |
+| 局域网网页 | 仪表盘 + 温控卡片 + WiFi 切换，端口 80 |
+| 云端控制 | 巴法云 MQTT：手机 APP 可改模式 / 目标温度 / 开关机，6 路温度分别上报 |
+| 自恢复 | 断网自动退避重连；连续断网 30 秒自动开备用热点供重新填凭据 |
+
+温控判据：**当前温度 < 目标温度 → 继电器吸合加热；≥ 目标温度 → 断开**（无回差）。
+
+模式来自巴法云 010 温控器主题：`0` 自动 / `2` 制冷 / `3` 制热 / `4` 通风 / `5` 节能。
+设备**只能加热**，所以只有「自动」和「制热」允许加热，其余模式一律停止全部加热。
+
+---
+
+## 2. 硬件接线
+
+| 功能 | GPIO | 说明 |
+|------|------|------|
+| OLED SDA | 21 | I2C，SSD1306，地址 0x3C，400kHz |
+| OLED SCL | 22 | |
+| 温度通道 1 | 34 | ADC1_CH6，NTC 分压 |
+| 温度通道 2 | 35 | ADC1_CH7 |
+| 温度通道 3 | 32 | ADC1_CH4 |
+| 温度通道 4 | 33 | ADC1_CH5 |
+| 温度通道 5 | 36 | ADC1_CH0 |
+| 温度通道 6 | 39 | ADC1_CH3 |
+| 继电器 1 | 13 | 与温度通道 1 对应，**高电平吸合** |
+| 继电器 2 | 14 | 与温度通道 2 对应 |
+| 继电器 3 | 27 | 与温度通道 3 对应 |
+| 继电器 4 | 17 | 与温度通道 4 对应 |
+| 继电器 5 | 18 | 与温度通道 5 对应 |
+| 继电器 6 | 19 | 与温度通道 6 对应 |
+
+NTC 分压拓扑（**待原理图确认**）：
+
+```
+3V3 ── Rp(10k) ── ADC ── NTC ── GND
+ADC 端电压 V = VCC * R_ntc / (Rp + R_ntc)
+```
+
+NTC 型号 B395010K（R25 = 10kΩ，B = 3950K）。
+
+> **当前状态：温度传感器电路还没做**，引脚浮空，`temp_sensors.c` 里的 `TEMP_SENSOR_SIMULATE` 默认为 `1`，产生「基准值 + 缓慢漂移 + 抖动」的假温度。电路画好后把它改成 `0` 即切回真实采样，只需核对 Rp 实际阻值与 NTC 的 B 值。
+
+---
+
+## 3. 目录结构
+
+```
+multi_zone_thermo/
+├── main/                     入口：任务划分、OLED 绘制、巴法云协议解析、周期上报
+│   └── README.md
+├── components/               组件索引与依赖关系
+│   ├── README.md
+│   ├── temp_sensors/         6 路 NTC 采集（ADC1），含模拟模式与 NTC 换算
+│   ├── relay/                6 路继电器 GPIO 输出（高/低电平触发可配）
+│   ├── zone_ctrl/            温控状态机：温度、目标、模式、开关的唯一真源
+│   ├── wifi_prov/            WiFi 连接与配网（BLE + SoftAP 网页 + 断网兜底热点）
+│   │   └── captive_dns.c     captive portal 的 DNS 劫持
+│   ├── web_server/           HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal
+│   └── bemfa_mqtt/           巴法云 MQTT 客户端
+├── partitions.csv            分区表（app 3MB，BLE 协议栈装不进 1MB）
+├── sdkconfig                 实际生效的配置（团队共享，入库）
+├── sdkconfig.defaults        可复现的基线配置
+└── dependencies.lock         第三方组件版本锁定
+```
+
+**每个目录都有自己的 README**，写清楚该模块的职责、对外接口、依赖和踩过的坑：
+
+| 文档 | 内容 |
+|------|------|
+| [`components/README.md`](components/README.md) | 组件索引与依赖关系图 |
+| [`components/temp_sensors/README.md`](components/temp_sensors/README.md) | ADC1 通道表、模拟模式、NTC 换算 |
+| [`components/relay/README.md`](components/relay/README.md) | 继电器引脚表、有效电平 |
+| [`components/zone_ctrl/README.md`](components/zone_ctrl/README.md) | 温控判据、模式规则、唯一真源约定 |
+| [`components/wifi_prov/README.md`](components/wifi_prov/README.md) | 三条恢复路径、单射频约束、备用热点 |
+| [`components/web_server/README.md`](components/web_server/README.md) | 路由表、页面状态机、httpd 限制 |
+| [`components/bemfa_mqtt/README.md`](components/bemfa_mqtt/README.md) | 巴法云三条硬规矩、上下行格式 |
+| [`main/README.md`](main/README.md) | 初始化顺序、周期任务、OLED 版面、协议解析 |
+
+**数据流**：`temp_sensors` 读数 → `zone_ctrl` 判定并驱动 `relay` → `web_server` 与 `bemfa_mqtt` 只读 `zone_ctrl` 的状态。
+依赖方向单一（外层依赖内层），温度/目标/加热状态只有 `zone_ctrl` 一处存放，网页与 APP 不会各存一份而打架。
+
+---
+
+## 4. 编译与烧录
+
+ESP-IDF v6.1 装在 `~/esp/esp-idf`。
+
+```bash
+# 交互式终端
+idf idf.py -C multi_zone_thermo build
+idf idf.py -C multi_zone_thermo flash
+idf idf.py -C multi_zone_thermo monitor
+
+# 非交互 shell（Claude Code / 脚本）
+. ~/esp/esp-idf/export.sh >/dev/null 2>&1
+idf.py -C multi_zone_thermo build
+ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
+```
+
+- 板子插在 Windows 上，WSL 里看不到 USB，需要先 `usbipd` 透传（见 `.claude/plugins/esp32/` 的 `esp32:uart` 技能）。
+- 串口是独占资源：`monitor` 会占着端口，烧录前先 `tmux kill-session -t esp32-monitor`。
+- 改了 `sdkconfig` 后建议 `idf.py -C multi_zone_thermo fullclean` 再重编。
+- 烧录成功的判据是日志里的 **`Hash of data verified.`**。
+
+---
+
+## 5. 局域网网页
+
+设备联网后，浏览器打开 **http://<设备IP>/**（IP 也显示在 OLED 左上角，串口日志里能看到）。
+
+| 页面/接口 | 说明 |
+|------|------|
+| `/` | 仪表盘：6 个温室的实时温度与加热状态（加热中=红字，已达标=蓝字）、整机目标温度 |
+| 温室配置卡片 | 目标温度大字（只读显示）、模式 / 电源 / 状态三栏、整机开关、±1℃ 调温、模式圆钮（自动 / 制热 / 节能） |
+| `/wifi-setup` | 配网页面：扫描附近 WiFi、填密码、连接 |
+| `/api/status` | 状态 JSON（温度、加热状态、目标、模式、开关、IP、MQTT 状态、最后一次断线原因） |
+| `/api/scan` | 扫描附近热点（**一次只扫一轮**，反复刷新累积列表） |
+| `/api/target?value=25` | 设置整机目标温度（-10 ~ 60，只取整数） |
+| `/api/mode?mode=0\|3\|5` | 设置模式，只接受 0 自动 / 3 制热 / 5 节能 |
+| `/api/power?on=1\|0` | 整机开关，关掉时所有继电器立即断开 |
+| `/*` | captive portal 兜底：把手机的探测请求 302 到配网页 |
+
+前端每 **4 秒**轮询一次 `/api/status`。
+
+---
+
+## 6. 巴法云（Bemfa）对接
+
+| 项 | 值 |
+|------|------|
+| 服务器 | `mqtt.bemfa.com:9501`（TLS 用 9503） |
+| ClientID | 巴法云控制台的**私钥**（在 `main/bemfa_key.h`，不入库） |
+| 控制主题 | 010 温控器，主题名在 `CONFIG_MZT_BEMFA_TOPIC` |
+| 数据主题 | 6 个 004 传感器，主题名在 `CONFIG_MZT_BEMFA_TOPIC_CH1..CH6` |
+
+### 下行（APP → 设备）
+
+```
+on#模式#温度      开机 + 设模式 + 设目标温度
+off               关机
+```
+
+模式码：`0` 自动 `2` 制冷 `3` 制热 `4` 通风 `5` 节能。温度是**绝对值**（APP 的 ± 按钮改的就是这个字段）。
+
+### 上行（设备 → 云端）
+
+每 10 秒上报一次，格式 `#温度`（004 传感器类型要求开头的 `#`，否则 APP 显示 0℃）。
+
+### 巴法云的三条硬规矩
+
+1. **ClientID 必须是私钥**，用主题名会被 broker 拒（CONNACK 5 not authorised）。
+2. **上报必须用 QoS 0**：broker 对 QoS 1 的 PUBLISH 从不回 PUBACK，客户端会反复重发直到消息过期丢弃。
+3. **必须主动订阅主题**：巴法云靠订阅判定「设备在线」。
+
+---
+
+## 7. 配置项
+
+`main/Kconfig.projbuild`（`idf idf.py -C multi_zone_thermo menuconfig`）：
+
+| 配置 | 默认值 | 说明 |
+|------|--------|------|
+| `MZT_BEMFA_TOPIC` | `5h70D7en6010` | 010 温控器主题（控制 / 在线） |
+| `MZT_BEMFA_BROKER` | `mqtt.bemfa.com` | 服务器地址 |
+| `MZT_BEMFA_PORT` | `9501` | 端口，TLS 用 9503 |
+| `MZT_BEMFA_TOPIC_CH1..CH6` | 见 `sdkconfig` | 6 个温度通道各自的上报主题 |
+| `MZT_RELAY_GPIOS` | `13,14,27,17,18,19` | 继电器引脚，顺序与温度通道一致 |
+| `MZT_RELAY_ACTIVE_LOW` | `n` | 勾上 = 低电平吸合。本项目实测为**高电平触发** |
+
+私钥不进 `sdkconfig`（那是入库的共享配置），放 `main/bemfa_key.h`：
+
+```c
+#define BEMFA_CLIENT_ID "你的私钥"
+```
+
+文件已在 `.gitignore` 里，**绝不要提交**。
+
+---
+
+## 8. 已知限制与注意事项
+
+- **温度是模拟值**：NTC 电路未做，`TEMP_SENSOR_SIMULATE=1`。
+- **整机只有一个目标温度**：6 路共用，不是每路各自一个（与巴法云 010 温控器主题同语义）。
+- **继电器高电平触发**：模块换了（低电平触发）要在 menuconfig 里把 `MZT_RELAY_ACTIVE_LOW` 勾上。
+- **ESP32 经典款只有一颗射频**：AP 与 STA 共用，扫描 WiFi 时热点发不出信标，连着热点的客户端可能掉线 —— 所以扫描一次只扫一轮。
+- **GPIO 23 没有被用作继电器**：当前继电器只有 6 路（13/14/27/17/18/19），要加第 7 路还需第 7 路 NTC 与对应 GPIO。
+- **巴法云上行仍是一位小数**（`#24.7`），而 OLED 与网页显示整数。
+- **`PULLUP_OHMS`（分压上拉）按 10kΩ 假定**，待原理图确认。
+
+---
+
+## 9. 开发记录
+
+架构决策与踩坑记录在仓库根的 `memory/` 里：
+
+- `memory/decisions.md` —— 为什么是现在这个设计
+- `memory/gotchas.md` —— 踩过的坑与已知的「行不通的做法」

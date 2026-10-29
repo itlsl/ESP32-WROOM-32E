@@ -1,0 +1,41 @@
+# components —— 组件索引
+
+本目录下每个子目录是一个独立的 ESP-IDF 组件（自带 `CMakeLists.txt` 与 `include/`），互不共享状态，只通过头文件对外暴露接口。
+
+| 组件 | 一句话职责 | 详细文档 |
+|------|------|------|
+| [`temp_sensors/`](temp_sensors/) | 6 路 NTC 温度采集（ADC1），含模拟模式与 NTC 换算 | [README](temp_sensors/README.md) |
+| [`relay/`](relay/) | 6 路加热继电器 GPIO 输出，高/低电平触发可配 | [README](relay/README.md) |
+| [`zone_ctrl/`](zone_ctrl/) | 温控状态机：温度 / 目标 / 模式 / 开关的**唯一真源** | [README](zone_ctrl/README.md) |
+| [`wifi_prov/`](wifi_prov/) | WiFi 连接与配网（BLE + SoftAP 网页），含断网兜底热点 | [README](wifi_prov/README.md) |
+| [`web_server/`](web_server/) | HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal | [README](web_server/README.md) |
+| [`bemfa_mqtt/`](bemfa_mqtt/) | 巴法云 MQTT 接入（上报 + 收下行指令） | [README](bemfa_mqtt/README.md) |
+
+## 依赖关系
+
+```
+                    ┌──────────────┐
+                    │    main      │  入口：任务划分 / OLED / 巴法云协议
+                    └──────┬───────┘
+           ┌───────────┬───┴───────┬────────────┬─────────────┐
+           ▼           ▼           ▼            ▼             ▼
+      temp_sensors  relay     zone_ctrl    wifi_prov      bemfa_mqtt
+           │                       │           │
+           │                       ▼           │
+           │                     relay         │
+           │                                   ▼
+           └──────────────────────────────► web_server
+                            （只读 zone_ctrl 的状态）
+```
+
+- **依赖方向单一**：外层依赖内层，核心逻辑（`zone_ctrl`）不依赖任何框架组件。
+- **数据只存一份**：温度、目标温度、加热状态、模式、开关全部在 `zone_ctrl`；
+  `web_server` 与 `bemfa_mqtt` 只读它、下发时再调用它的 setter，不各存一份。
+- **副作用在边缘**：WiFi、MQTT、HTTP、GPIO 这些 I/O 都在外层组件里，
+  `zone_ctrl` 内部只做判定并调 `relay`。
+
+## 约定
+
+- 组件注册写在各自的 `CMakeLists.txt`（`idf_component_register`），不要塞进 `main/`。
+- 每个组件的 `include/` 里的头文件是它的**唯一对外契约**，公共函数都要有 doxygen 注释。
+- 组件之间只通过头文件互相调用，不跨目录 include 对方的 `.c`。
