@@ -1,7 +1,8 @@
 /*
  * temp_sensors —— 多路 NTC 温度采集实现
  *
- * 6 路 NTC 接在 ADC1 上（GPIO34/35/32/33/36/39，依次是温度通道 1~6）。
+ * 6 路 NTC 接在 ADC1 上（GPIO36/39/34/35/32/33，依次是温度通道 1~6，
+ * 与继电器 GPIO13/14/27/17/18/19 一一对应同一个温室）。
  * 用 ADC1 而不是 ADC2 是必须的：ADC2 与 WiFi 射频共用，WiFi 工作时读不了。
  */
 
@@ -38,16 +39,17 @@
 #define RAW_FULL_SCALE    4095
 #define MV_FULL_SCALE     3100
 
+/* 通道顺序 = 温室顺序：通道 1~6 依次对应继电器 GPIO13/14/27/17/18/19 的那 6 个温室 */
 static const adc_channel_t s_channels[TEMP_SENSOR_COUNT] = {
-    ADC_CHANNEL_6,   /* GPIO34 */
-    ADC_CHANNEL_7,   /* GPIO35 */
-    ADC_CHANNEL_4,   /* GPIO32 */
-    ADC_CHANNEL_5,   /* GPIO33 */
-    ADC_CHANNEL_0,   /* GPIO36 */
-    ADC_CHANNEL_3,   /* GPIO39 */
+    ADC_CHANNEL_0,   /* GPIO36 —— 温室1 */
+    ADC_CHANNEL_3,   /* GPIO39 —— 温室2 */
+    ADC_CHANNEL_6,   /* GPIO34 —— 温室3 */
+    ADC_CHANNEL_7,   /* GPIO35 —— 温室4 */
+    ADC_CHANNEL_4,   /* GPIO32 —— 温室5 */
+    ADC_CHANNEL_5,   /* GPIO33 —— 温室6 */
 };
 
-static const int s_gpios[TEMP_SENSOR_COUNT] = { 34, 35, 32, 33, 36, 39 };
+static const int s_gpios[TEMP_SENSOR_COUNT] = { 36, 39, 34, 35, 32, 33 };
 
 static adc_oneshot_unit_handle_t s_unit;
 static adc_cali_handle_t s_cali;
