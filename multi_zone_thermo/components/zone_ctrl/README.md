@@ -14,6 +14,9 @@
 - **上电即开机**：`zone_ctrl_init()` 后 `power = true`，低于目标温度的通道立刻吸合继电器。
   只有巴法云下发 `off` 时才关掉。
 - **目标温度只取整数**：网页与 APP 两条设置路径必须得到同一个值。
+- **目标温度不得超过 `s_max_target`**：`zone_ctrl_set_target()` 内部统一截断，
+  网页和 APP 都从这一个口进，上限因此对两边同时生效。
+- **上限本身限制在 0~100℃**（默认 40℃），调低到当前目标以下时目标一起降下来。
 
 ## 对外接口
 
@@ -21,8 +24,11 @@
 esp_err_t zone_ctrl_init(void);
 void     zone_ctrl_update(const float *temps, int n);  /* 灌温度 → 判定 → 驱动继电器 */
 
-void     zone_ctrl_set_target(float target);  /* 整机目标温度 */
+void     zone_ctrl_set_target(float target);  /* 整机目标温度（超过上限自动截断） */
 float    zone_ctrl_get_target(void);
+
+void     zone_ctrl_set_max_target(float max); /* 目标温度上限（设置页可调） */
+float    zone_ctrl_get_max_target(void);
 void     zone_ctrl_set_mode(int mode);
 int      zone_ctrl_get_mode(void);
 void     zone_ctrl_set_power(bool on);         /* 整机总开关 */
@@ -55,12 +61,14 @@ zone_manual_t zone_ctrl_get_manual(int zone);
 
 | 项 | 位置 | 掉电后 |
 |----|------|--------|
-| 目标温度 / 模式 / 总开关 | 静态变量 + **NVS**（命名空间 `mzt_ctrl`、键 `state`） | **恢复上次设定** |
+| 目标温度 / 目标温度上限 / 模式 / 总开关 | 静态变量 + **NVS**（命名空间 `mzt_ctrl`、键 `state`） | **恢复上次设定** |
 | 各路实测温度 / 加热状态 | 静态变量 | 重新采样 |
 | 各路手动接管状态 | 静态变量 | 回到自动（不落盘） |
 
-三个设定项在 setter 里**立刻落盘**（`nvs_set_blob` + `nvs_commit`），所以改完就断电也不会丢。
+四个设定项在 setter 里**立刻落盘**（`nvs_set_blob` + `nvs_commit`），所以改完就断电也不会丢。
 NVS 里读回来的值会做合法性校验（模式码、温度范围），不合法就丢弃并用默认值。
+`ctrl_store_t` 增加 `max_target` 字段后旧固件写下的 blob 长度不匹配，
+升级后第一次启动会读失败、回默认值（目标 25℃、上限 40℃），之后正常保存。
 
 ## 依赖
 

@@ -13,14 +13,15 @@
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/` | 按状态返回：配网页 / 连接中页 / 成功页 / 主面板 |
-| GET | `/settings` | 设置页（主面板齿轮按钮的落点），列出各功能入口 |
+| GET | `/settings` | 设置页（主面板齿轮按钮的落点）：最高温度上限 + 各功能入口 |
 | GET | `/debug` | 继电器调试页：进入时弹确认框（确定后关闭整机温控），每路一个开关按钮，无「恢复自动」 |
 | POST | `/wifi` | 提交 WiFi 凭据（`ssid`、`password`） |
 | GET | `/wifi-setup` | 「切换 WiFi」入口，返回配网页面 |
 | GET | `/wifi-cancel` | 放弃切换，302 跳回 `/settings`（配网页从设置页进来） |
-| GET | `/api/status` | JSON：页面状态、各温区温度与加热状态、目标温度、模式、开关、连接状态、SSID、IP、MQTT 状态、最后断线原因、每路手动接管状态 |
+| GET | `/api/status` | JSON：页面状态、各温区温度与加热状态、目标温度、目标温度上限（`maxt`）、模式、开关、连接状态、SSID、IP、MQTT 状态、最后断线原因、每路手动接管状态 |
 | GET | `/api/scan` | JSON：附近热点列表（`scanning` 为 true 表示还在扫） |
-| GET | `/api/target?value=25` | 设置整机目标温度（-10 ~ 60，只取整数） |
+| GET | `/api/target?value=25` | 设置整机目标温度（-10 ~ 上限，只取整数） |
+| GET | `/api/maxt?value=40` | 设置目标温度上限（0~100，只取整数），调低时目标一起降下来 |
 | GET | `/api/mode?mode=0\|3\|5` | 设置模式，只接受 0 自动 / 3 制热 / 5 节能 |
 | GET | `/api/power?on=1\|0` | 整机温控总开关 |
 | GET | `/api/relay?zone=1&state=0` | 手动接管某路继电器（调试用）：zone 1~6，state 0 自动 / 1 强制开 / 2 强制关；zone=0 表示全部路 |
@@ -66,7 +67,10 @@ float     web_server_get_target(void);
   而且服务端完全看不到（请求是正常发出的，只是页面是旧的）。所有页面统一走 `send_page()`。
 - **温室编号从 1 开始**：前端 `zones` 数组下标是 0-based，接口要 1-based，
   前端必须传 `i+1`。传 0 会直接 400（后端把 0 当成非法值）。
-- **关整机要二次确认**：整机一关，6 路加热全停，误触代价太大。
+- **主面板关整机不弹二次确认**，点了就生效（`/debug` 进页时另有一层确认挡板）。
+- **温度上限以 `zone_ctrl` 为准**：网页只负责把 `+` 置灰和拦截超出上限的请求，
+  `/api/target` 的上限也是现读 `zone_ctrl_get_max_target()`，不写死数字 ——
+  否则网页改高上限后又被写死的 60 挡住。巴法云下发走同一个 setter，同样被截断。
 - **每个 handler 都要打请求日志**（`log_req()`，带 Referer）：网页交互的问题只能靠这个定位。
   httpd 自带的请求日志是 DEBUG 级，而本项目 `CONFIG_LOG_MAXIMUM_LEVEL=3`（INFO），
   `esp_log_level_set()` 也救不回来 —— 编译期就被裁掉了，只能自己打。

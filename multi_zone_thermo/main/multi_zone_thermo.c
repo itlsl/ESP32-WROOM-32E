@@ -252,13 +252,24 @@ static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
 
     /* APP 的温度初值是 0（还没设过），0 不当作有效设定，避免把网页设的温度清掉 */
     if (target >= 1.0f) {
+        float max = zone_ctrl_get_max_target();
+        /* set_target 内部会截到上限：APP 拖到 100，设备也只按上限加热 */
         zone_ctrl_set_target(target);
-        ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标 %.0f℃", mode, target);
-        /* 云端刚下发的状态它自己当然知道，记下来就别再回传同一个值 */
+
+        if (target > max) {
+            ESP_LOGW(TAG, "巴法云下发 %.0f℃ 超过上限 %.0f℃，按上限执行并回写", target, max);
+            /* 记 APP 发来的原值（不是截断后的值）：下一轮同步会发现两边不一致，
+               主动发一条上限值，把 APP 上的显示纠正过来 */
+            s_cloud_target = target;
+        } else {
+            /* 云端刚下发的状态它自己当然知道，记下来就别再回传同一个值 */
+            s_cloud_target = zone_ctrl_get_target();
+        }
         s_cloud_mode = zone_ctrl_get_mode();
-        s_cloud_target = zone_ctrl_get_target();
         s_cloud_power = zone_ctrl_get_power();
         s_cloud_valid = true;
+        ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标 %.0f℃（上限 %.0f℃）",
+                 mode, zone_ctrl_get_target(), max);
     } else {
         ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标温度未设定（保留原值）", mode);
         /* 温度为 0 说明 APP 那边也没有设定值（多半是之前关机时被清空了）。

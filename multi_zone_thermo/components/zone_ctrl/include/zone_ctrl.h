@@ -28,6 +28,11 @@ extern "C" {
 #define ZONE_MODE_FAN    4
 #define ZONE_MODE_ECO    5
 
+/** 目标温度上限（设置页可调）的合法区间与默认值 */
+#define ZONE_MAX_TARGET_MIN_C      (0.0f)
+#define ZONE_MAX_TARGET_MAX_C      (100.0f)
+#define ZONE_MAX_TARGET_DEFAULT_C  (40.0f)
+
 /** 单路温控状态 */
 typedef struct {
     float current;   /**< 实测温度（℃） */
@@ -60,11 +65,26 @@ esp_err_t zone_ctrl_init(void);
  */
 void zone_ctrl_update(const float *temps, int n);
 
-/** 设置整机目标温度（网页与巴法云 APP 共用），只取整数；设置后立刻存入 NVS */
+/**
+ * 设置整机目标温度（网页与巴法云 APP 共用），只取整数；设置后立刻存入 NVS。
+ *
+ * 超过上限时自动截到上限 —— 网页与 APP 都从这一个口进，上限因此对两边都生效。
+ */
 void zone_ctrl_set_target(float target);
 
 /** 取整机目标温度 */
 float zone_ctrl_get_target(void);
+
+/**
+ * 设置目标温度上限（设置页可调），只取整数；设置后立刻存入 NVS。
+ *
+ * 上限本身限制在 ZONE_MAX_TARGET_MIN_C ~ ZONE_MAX_TARGET_MAX_C；
+ * 调低到当前目标温度以下时，目标温度会被一起拉下来。
+ */
+void zone_ctrl_set_max_target(float max);
+
+/** 取目标温度上限 */
+float zone_ctrl_get_max_target(void);
 
 /** 设置模式（巴法云 APP 下发用）；设置后立刻存入 NVS */
 void zone_ctrl_set_mode(int mode);

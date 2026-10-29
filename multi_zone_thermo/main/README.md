@@ -62,6 +62,10 @@ OLED → temp_sensors → zone_ctrl(含 relay) → WiFi → HTTP 服务
 - `on#<模式>#<温度>` → 开机 + 设模式 + 设目标温度。
 - **温度为 0 视为「未设定」**：APP 的温度初值是 0，直接采纳会把网页设的温度清零；
   这时强制补发一次当前状态纠正 APP 显示。
+- **温度超过上限时按上限执行并回写**：APP 的 `+` 没有上限概念，
+  `zone_ctrl_set_target()` 会截到设置页里的「最高温度」；此时把 `s_cloud_target`
+  记成 APP 发来的**原值**，下一轮 `sync_state_to_cloud()` 发现不一致，
+  主动发 `on#模式#上限值` 纠正 APP 显示。
 - 下行原文会打进日志（`巴法云下发: [原文]`）——APP 的报文格式只能靠抓包确认。
 
 模式码 `0` 自动 / `2` 制冷 / `3` 制热 / `4` 通风 / `5` 节能，
@@ -91,6 +95,7 @@ OLED → temp_sensors → zone_ctrl(含 relay) → WiFi → HTTP 服务
 | 项 | 位置 | 掉电后 |
 |----|------|--------|
 | 目标温度 | `zone_ctrl` 的 `s_target` + **NVS**（`mzt_ctrl`/`state`） | 恢复上次设定 |
+| 目标温度上限 | `zone_ctrl` 的 `s_max_target` + **NVS** | 恢复上次设定 |
 | 模式 | `zone_ctrl` 的 `s_mode` + **NVS** | 恢复上次设定 |
 | 总开关 | `zone_ctrl` 的 `s_power` + **NVS** | 恢复上次设定 |
 | 各路实测温度/加热状态 | `zone_ctrl` 的 `s_zone[6]` | 重新采样 |

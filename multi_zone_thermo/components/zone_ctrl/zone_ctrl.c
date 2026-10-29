@@ -5,7 +5,7 @@
  * 模式来自巴法云 010 温控器主题，设备只能加热，因此只有「自动」和「制热」
  * 允许加热，其余模式一律停止全部加热。
  *
- * 目标温度 / 模式 / 总开关是用户设定，会立刻写进 NVS（命名空间 mzt_ctrl），
+ * 目标温度 / 目标温度上限 / 模式 / 总开关是用户设定，会立刻写进 NVS（命名空间 mzt_ctrl），
  * 设备重启后自动恢复；实测温度与加热状态是运行时数据，不保存。
  */
 
@@ -29,12 +29,12 @@
 #define CTRL_NVS_NAMESPACE "mzt_ctrl"
 #define CTRL_NVS_KEY       "state"
 
-/* 目标温度的合法区间，网页与巴法云都用这个范围 */
+/* 目标温度的绝对下限；上限由用户设定的 s_max_target 决定（见 ZONE_MAX_TARGET_*） */
 #define TARGET_MIN_C  (-10.0f)
-#define TARGET_MAX_C  (60.0f)
 
 static zone_ctrl_state_t s_zone[ZONE_CTRL_COUNT];
 static float s_target = DEFAULT_TARGET_C;
+static float s_max_target = ZONE_MAX_TARGET_DEFAULT_C;
 static int s_mode = ZONE_MODE_AUTO;
 static bool s_power;
 
@@ -44,9 +44,10 @@ static zone_manual_t s_manual[ZONE_CTRL_COUNT];
 
 /** 存进 NVS 的整机状态 */
 typedef struct {
-    float target;   /**< 目标温度（℃） */
-    int   mode;     /**< 模式码 */
-    bool  power;    /**< 总开关 */
+    float target;      /**< 目标温度（℃） */
+    float max_target;  /**< 目标温度上限（℃） */
+    int   mode;        /**< 模式码 */
+    bool  power;       /**< 总开关 */
 } ctrl_store_t;
 
 /** 只有自动和制热允许加热，其余模式（制冷/节能/通风）停止全部加热 */
@@ -77,7 +78,8 @@ static void store_save(void)
         return;
     }
 
-    ctrl_store_t st = { .target = s_target, .mode = s_mode, .power = s_power };
+    ctrl_store_t st = { .target = s_target, .max_target = s_max_target,
+                        .mode = s_mode, .power = s_power };
     err = nvs_set_blob(h, CTRL_NVS_KEY, &st, sizeof(st));
     if (err == ESP_OK) {
         err = nvs_commit(h);
@@ -106,11 +108,15 @@ static bool store_load(ctrl_store_t *out)
     esp_err_t err = nvs_get_blob(h, CTRL_NVS_KEY, out, &len);
     nvs_close(h);
 
-    if (err != ESP_OK) {
+    /* 长度必须完全一致：旧固件的 blob 比现在的短，多出来的字段会是栈上的垃圾，
+       宁可按「没有历史记录」回默认值，也不能拿随机数当上限。 */
+    if (err != ESP_OK || len != sizeof(*out)) {
         return false;
     }
     /* NVS 里的数据可能来自旧版本固件，字段不合法就当没有，直接用默认值 */
-    if (!mode_is_valid(out->mode) || out->target < TARGET_MIN_C || out->target > TARGET_MAX_C) {
+    if (!mode_is_valid(out->mode) || out->target < TARGET_MIN_C ||
+        out->target > ZONE_MAX_TARGET_MAX_C ||
+        out->max_target < ZONE_MAX_TARGET_MIN_C || out->max_target > ZONE_MAX_TARGET_MAX_C) {
         ESP_LOGW(TAG, "NVS 里的状态不合法，忽略并使用默认值");
         return false;
     }
@@ -130,6 +136,7 @@ esp_err_t zone_ctrl_init(void)
 {
     memset(s_zone, 0, sizeof(s_zone));
     s_target = DEFAULT_TARGET_C;
+    s_max_target = ZONE_MAX_TARGET_DEFAULT_C;
     s_mode = ZONE_MODE_AUTO;
     s_power = true;
 
@@ -144,13 +151,18 @@ esp_err_t zone_ctrl_init(void)
     ctrl_store_t st;
     if (store_load(&st)) {
         s_target = st.target;
+        s_max_target = st.max_target;
+        /* 上限可能被调低过，目标温度不能留在上限之上 */
+        if (s_target > s_max_target) {
+            s_target = s_max_target;
+        }
         s_mode = st.mode;
         s_power = st.power;
-        ESP_LOGI(TAG, "恢复上次设定：目标 %.0f℃，模式 %d，%s",
-                 s_target, s_mode, s_power ? "开机" : "关机");
+        ESP_LOGI(TAG, "恢复上次设定：目标 %.0f℃，上限 %.0f℃，模式 %d，%s",
+                 s_target, s_max_target, s_mode, s_power ? "开机" : "关机");
     } else {
-        ESP_LOGI(TAG, "无历史设定，使用默认值：目标 %.0f℃，模式 %d，开机",
-                 s_target, s_mode);
+        ESP_LOGI(TAG, "无历史设定，使用默认值：目标 %.0f℃，上限 %.0f℃，模式 %d，开机",
+                 s_target, s_max_target, s_mode);
         store_save();
     }
 
@@ -211,7 +223,15 @@ void zone_ctrl_update(const float *temps, int n)
 void zone_ctrl_set_target(float target)
 {
     /* 预设温度只取整数，APP 与网页两条设置路径一致 */
-    s_target = lroundf(target);
+    float t = lroundf(target);
+    /* 超过用户设的上限就截到上限：网页点「+」和 APP 下发都走这里 */
+    if (t > s_max_target) {
+        t = s_max_target;
+    }
+    if (t < TARGET_MIN_C) {
+        t = TARGET_MIN_C;
+    }
+    s_target = t;
     /* 立刻落盘：掉电后还能恢复这次设定 */
     store_save();
 }
@@ -224,6 +244,41 @@ void zone_ctrl_set_target(float target)
 float zone_ctrl_get_target(void)
 {
     return s_target;
+}
+
+/**
+ * 设置目标温度上限。
+ *
+ * 上限本身限制在 ZONE_MAX_TARGET_MIN_C ~ ZONE_MAX_TARGET_MAX_C。
+ * 调低到当前目标温度以下时，把目标温度一起拉下来，避免出现「目标高于上限」的中间态。
+ *
+ * @param max 上限（℃）
+ */
+void zone_ctrl_set_max_target(float max)
+{
+    float m = lroundf(max);
+    if (m < ZONE_MAX_TARGET_MIN_C) {
+        m = ZONE_MAX_TARGET_MIN_C;
+    }
+    if (m > ZONE_MAX_TARGET_MAX_C) {
+        m = ZONE_MAX_TARGET_MAX_C;
+    }
+    s_max_target = m;
+
+    if (s_target > s_max_target) {
+        s_target = s_max_target;
+    }
+    store_save();
+}
+
+/**
+ * 取目标温度上限。
+ *
+ * @return 上限（℃）
+ */
+float zone_ctrl_get_max_target(void)
+{
+    return s_max_target;
 }
 
 /**

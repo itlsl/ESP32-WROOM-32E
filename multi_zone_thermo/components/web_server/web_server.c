@@ -376,6 +376,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "background:#f2f2f7;border-radius:16px;padding:2px 6px}"
     ".ctmp button{width:auto;background:none;color:#1d1d1f;font-size:26px;"
     "line-height:1;padding:8px 16px;border-radius:12px}"
+    ".ctmp button[disabled]{color:#c7c7cc}"
     ".ctmp span{font-size:15px;color:#86868b}"
     ".cmodes{display:flex;justify-content:space-around;margin-top:22px}"
     ".cm{text-align:center;font-size:13px;color:#86868b;cursor:pointer}"
@@ -419,7 +420,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "<div class=\"cbtns\">"
     "<button class=\"pw\" id=\"cpow\" onclick=\"tpower()\">⏻ 开关</button>"
     "<div class=\"ctmp\"><button onclick=\"tstep(-1)\">−</button>"
-    "<span>温度</span><button onclick=\"tstep(1)\">+</button></div>"
+    "<span>温度</span><button id=\"tup\" onclick=\"tstep(1)\">+</button></div>"
     "</div>"
     "<div class=\"cmodes\">"
     "<div class=\"cm\" id=\"m0\" onclick=\"setmode(0)\"><div class=\"ci\">◉</div>自动</div>"
@@ -442,14 +443,14 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('t2').className=(k==='c'?'on':'');"
     "document.getElementById('tg').style.display=(k==='c'?'none':'');}"
     "function setmode(m){fetch('/api/mode?mode='+m).then(load);}"
-    /* 关机要二次确认：整机一关，6 路加热全停，属于误触代价大的操作。
-       顺带也解决了「不知道是谁把温控关了」这类问题 —— 至少不会是误点一下就没了。 */
+    /* 主面板的整机开关直接生效，不弹二次确认（调试页那边有单独的确认挡板） */
     "function tpower(){"
     "if(cur.power===undefined)return;"   /* 状态还没拿到，别猜 */
-    "if(cur.power){"
-    "if(!confirm('确定要关闭整机温控吗？\\n关闭后 6 路加热全部停止。'))return;}"
     "fetch('/api/power?on='+(cur.power?0:1)).then(load);}"
-    "function tstep(d){fetch('/api/target?value='+(cur.target+d)).then(load);}"
+    /* 到上限就不再发请求：用户再怎么按「+」也加不上去 */
+    "function tstep(d){"
+    "if(d>0&&cur.target>=cur.maxt)return;"
+    "fetch('/api/target?value='+(cur.target+d)).then(load);}"
     "function rowd(i,n){return '<div class=\"z\"><div class=\"zn\">'+n+'</div>'+"
     "'<div style=\"flex:1\"><div class=\"zt\" id=\"d'+i+'\">--</div></div>'+"
     "'<div style=\"margin-left:auto\" id=\"s'+i+'\"></div></div>';}"
@@ -468,6 +469,9 @@ static const char *PAGE_DASHBOARD_HTML =
     "var tg=document.getElementById('tg');"
     "if(tg){tg.innerHTML='目标温度 <b>'+d.target.toFixed(0)+'</b> <em>℃</em>';}"
     "document.getElementById('ctg').textContent=d.target.toFixed(0);"
+    /* 到上限就把「+」置灰 */
+    "var tup=document.getElementById('tup');"
+    "if(tup){tup.disabled=(d.target>=d.maxt);}"
     "document.getElementById('cst').textContent=MODES[d.mode]||'自动';"
     "document.getElementById('cmo').textContent=MODES[d.mode]||'自动';"
     "document.getElementById('cpw').textContent=d.power?'开启':'关闭';"
@@ -507,12 +511,27 @@ static const char *PAGE_SETTINGS_HTML =
     ".et b{display:block;font-size:16px;font-weight:600}"
     ".et span{display:block;font-size:13px;color:#86868b;margin-top:3px}"
     ".ar{color:#c7c7cc;font-size:20px}"
+    ".mrow{display:flex;align-items:center;gap:12px;padding:16px}"
+    ".mrow .lb{flex:1;min-width:0}"
+    ".mrow .lb b{display:block;font-size:16px;font-weight:600}"
+    ".mrow .lb span{display:block;font-size:13px;color:#86868b;margin-top:3px}"
+    ".mrow .val{font-size:20px;font-weight:600;color:#0071e3;min-width:56px;"
+    "text-align:right}"
+    ".mrow button{width:40px;height:40px;flex:none;padding:0;font-size:22px;"
+    "line-height:1;background:#f2f2f7;color:#1d1d1f}"
+    ".mrow button[disabled]{color:#c7c7cc}"
     ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
     "text-decoration:none}"
     "</style></head><body><div class=\"wrap\">"
     "<a class=\"lk\" href=\"/\">← 返回主面板</a>"
     "<h1>设置</h1>"
     "<p class=\"sub\">multi_zone_thermo</p>"
+    "<div class=\"card\" style=\"margin-bottom:14px\"><div class=\"mrow\">"
+    "<div class=\"lb\"><b>最高温度</b><span>目标温度不能超过这个值（0~100℃）</span></div>"
+    "<button onclick=\"mstep(-1)\">−</button>"
+    "<span class=\"val\" id=\"mv\">--</span>"
+    "<button id=\"mup\" onclick=\"mstep(1)\">+</button>"
+    "</div></div>"
     "<div class=\"card\">"
     "<a class=\"ent\" href=\"/wifi-setup\">"
     "<div class=\"ei\">📶</div>"
@@ -523,6 +542,15 @@ static const char *PAGE_SETTINGS_HTML =
     "<div class=\"et\"><b>继电器调试</b><span>手动开关每个温室的加热继电器</span></div>"
     "<div class=\"ar\">›</div></a>"
     "</div>"
+    "<script>"
+    "var mx=0;"
+    "function sv(v){mx=v;document.getElementById('mv').textContent=v+'℃';"
+    "document.getElementById('mup').disabled=(v>=100);}"
+    "function load(){fetch('/api/status').then(function(r){return r.json();})"
+    ".then(function(d){sv(d.maxt);});}"
+    "function mstep(d){fetch('/api/maxt?value='+(mx+d)).then(load);}"
+    "load();"
+    "</script>"
     "</div></body></html>";
 
 /* -------------------------- 继电器调试页 -------------------------- */
@@ -836,7 +864,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     snprintf(json, sizeof(json),
              "{\"state\":\"%s\",\"zones\":[%s],\"mqtt\":%s,\"ip\":\"%s\","
              "\"connected\":%s,\"provisioned\":%s,\"ssid\":\"%s\","
-             "\"target\":%.0f,\"mode\":%d,\"power\":%s,"
+             "\"target\":%.0f,\"maxt\":%.0f,\"mode\":%d,\"power\":%s,"
              "\"error\":\"%s\"}",
              page_state_name(), zones,
              bemfa_mqtt_is_connected() ? "true" : "false", ip,
@@ -844,6 +872,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
              wifi_prov_is_provisioned() ? "true" : "false",
              ssid_esc,
              zone_ctrl_get_target(),
+             zone_ctrl_get_max_target(),
              zone_ctrl_get_mode(),
              zone_ctrl_get_power() ? "true" : "false",
              wifi_prov_reason_text(wifi_prov_get_last_reason()));
@@ -1000,21 +1029,47 @@ static float query_float(httpd_req_t *req, const char *key, float def)
 /**
  * GET /api/target?value=25 —— 设置整机目标温度（整机只有一个，不是每路一个）。
  *
- * 超出 -10~60℃ 直接拒绝，避免把非法值写进 zone_ctrl。
+ * 超出 -10℃ ~ 用户设的上限 直接拒绝，避免把非法值写进 zone_ctrl。
  */
 static esp_err_t target_get_handler(httpd_req_t *req)
 {
     log_req(req);
     float value = query_float(req, "value", zone_ctrl_get_target());
-    if (value < -10.0f || value > 60.0f) {
+    if (value < -10.0f || value > zone_ctrl_get_max_target()) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "目标温度超出范围");
         return ESP_OK;
     }
     zone_ctrl_set_target(value);
-    ESP_LOGI(TAG, "目标温度设为 %.0f℃", zone_ctrl_get_target());
+    ESP_LOGI(TAG, "目标温度设为 %.0f℃（上限 %.0f℃）",
+             zone_ctrl_get_target(), zone_ctrl_get_max_target());
 
     char json[64];
     snprintf(json, sizeof(json), "{\"target\":%.0f}", zone_ctrl_get_target());
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * GET /api/maxt?value=40 —— 设置目标温度上限（设置页的「最高温度」）。
+ *
+ * 合法区间 0~100℃。调低到当前目标温度以下时 zone_ctrl 会把目标一起拉下来。
+ */
+static esp_err_t maxt_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    float value = query_float(req, "value", zone_ctrl_get_max_target());
+    if (value < ZONE_MAX_TARGET_MIN_C || value > ZONE_MAX_TARGET_MAX_C) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "温度上限超出范围");
+        return ESP_OK;
+    }
+    zone_ctrl_set_max_target(value);
+    ESP_LOGI(TAG, "温度上限设为 %.0f℃（当前目标 %.0f℃）",
+             zone_ctrl_get_max_target(), zone_ctrl_get_target());
+
+    char json[64];
+    snprintf(json, sizeof(json), "{\"maxt\":%.0f,\"target\":%.0f}",
+             zone_ctrl_get_max_target(), zone_ctrl_get_target());
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, json);
     return ESP_OK;
@@ -1159,6 +1214,7 @@ esp_err_t web_server_start(void)
         { .uri = "/wifi-setup",  .method = HTTP_GET,  .handler = wifi_setup_handler },
         { .uri = "/wifi-cancel", .method = HTTP_GET,  .handler = wifi_cancel_handler },
         { .uri = "/api/status",  .method = HTTP_GET,  .handler = status_get_handler },
+        { .uri = "/api/maxt",    .method = HTTP_GET,  .handler = maxt_get_handler },
         { .uri = "/api/scan",    .method = HTTP_GET,  .handler = scan_get_handler },
         { .uri = "/api/target",  .method = HTTP_GET,  .handler = target_get_handler },
         { .uri = "/api/mode",    .method = HTTP_GET,  .handler = mode_get_handler },
