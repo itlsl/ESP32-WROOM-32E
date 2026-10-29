@@ -29,9 +29,27 @@ void     zone_ctrl_set_power(bool on);         /* 整机总开关 */
 bool     zone_ctrl_get_power(void);
 
 const zone_ctrl_state_t *zone_ctrl_get(int zone);  /* 某路的实测温度与加热状态 */
+
+void        zone_ctrl_set_manual(int zone, zone_manual_t mode);  /* 手动接管该路继电器 */
+zone_manual_t zone_ctrl_get_manual(int zone);
 ```
 
 `zone_ctrl_update` 每 2 秒调一次（见 `main` 的 `SENSOR_SAMPLE_INTERVAL_MS`）。
+
+## 手动接管（调试用）
+
+网页 `/debug` 页面可以逐路手动开关加热继电器，用来验证接线与继电器本身。
+
+| 状态 | 含义 |
+|------|------|
+| `ZONE_MANUAL_AUTO` | 跟随温控逻辑（默认） |
+| `ZONE_MANUAL_ON` | 强制吸合加热 |
+| `ZONE_MANUAL_OFF` | 强制断开 |
+
+- 接管期间该路**不受温度判定、模式、整机总开关**的控制（整机关机后仍保持吸合）。
+- 手动状态**不写 NVS**，重启后自动回到温控逻辑 —— 加热器不该被永久强制打开。
+- 状态放在本组件而不是 web 层：温控判定每 2 秒刷一次继电器，
+  手动状态放外面会被立刻覆盖掉。
 
 ## 配置存哪儿
 
@@ -39,6 +57,7 @@ const zone_ctrl_state_t *zone_ctrl_get(int zone);  /* 某路的实测温度与�
 |----|------|--------|
 | 目标温度 / 模式 / 总开关 | 静态变量 + **NVS**（命名空间 `mzt_ctrl`、键 `state`） | **恢复上次设定** |
 | 各路实测温度 / 加热状态 | 静态变量 | 重新采样 |
+| 各路手动接管状态 | 静态变量 | 回到自动（不落盘） |
 
 三个设定项在 setter 里**立刻落盘**（`nvs_set_blob` + `nvs_commit`），所以改完就断电也不会丢。
 NVS 里读回来的值会做合法性校验（模式码、温度范围），不合法就丢弃并用默认值。
@@ -53,6 +72,7 @@ NVS 只在 setter 与初始化时碰一次。
 - **加热状态由本组件判定，不由继电器回读**：`relay_get()` 只用于日志核对，
   判定依据永远是「实测温度 vs 目标温度」。
 - **`zone_ctrl_set_power(false)` 会立刻断开全部继电器**，不等下一次 `zone_ctrl_update`。
+  手动接管为「强制开」的路会保持吸合 —— 手动接管优先于整机开关。
 - **模式不认识的取值**：只按「自动 / 制热」放行加热，其余一律停止加热，
   非法值等同于不加热（安全默认）。
 - **NVS 必须在 `zone_ctrl_init()` 里自己初始化**：本组件跑在 `wifi_prov` 之前，

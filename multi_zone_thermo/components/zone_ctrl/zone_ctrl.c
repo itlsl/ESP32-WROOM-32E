@@ -38,6 +38,10 @@ static float s_target = DEFAULT_TARGET_C;
 static int s_mode = ZONE_MODE_AUTO;
 static bool s_power;
 
+/* 各路的手动接管状态（调试用）。不存 NVS：重启必须回到自动，
+   否则加热器可能被永久强制打开。 */
+static zone_manual_t s_manual[ZONE_CTRL_COUNT];
+
 /** 存进 NVS 的整机状态 */
 typedef struct {
     float target;   /**< 目标温度（℃） */
@@ -173,7 +177,12 @@ void zone_ctrl_update(const float *temps, int n)
             s_zone[i].current = temps[i];
         }
 
-        if (!allow) {
+        /* 手动接管优先：调试时直接操作继电器，不看温度、模式、整机开关 */
+        if (s_manual[i] == ZONE_MANUAL_ON) {
+            s_zone[i].heating = true;
+        } else if (s_manual[i] == ZONE_MANUAL_OFF) {
+            s_zone[i].heating = false;
+        } else if (!allow) {
             s_zone[i].heating = false;
         } else if (s_zone[i].current < s_target) {
             /* 低于目标温度就加热 */
@@ -250,6 +259,10 @@ void zone_ctrl_set_power(bool on)
     s_power = on;
     if (!on) {
         for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
+            /* 手动接管优先于整机开关：调试中强制开着的路保持吸合 */
+            if (s_manual[i] == ZONE_MANUAL_ON) {
+                continue;
+            }
             s_zone[i].heating = false;
             relay_set(i, false);
         }
@@ -279,4 +292,34 @@ const zone_ctrl_state_t *zone_ctrl_get(int zone)
         return NULL;
     }
     return &s_zone[zone];
+}
+
+void zone_ctrl_set_manual(int zone, zone_manual_t mode)
+{
+    if (zone < 0 || zone >= ZONE_CTRL_COUNT) {
+        return;
+    }
+    s_manual[zone] = mode;
+
+    /* 立即执行，不等下一次温控判定（那是 2 秒后的事）：
+       调试时点了按钮就要马上看到继电器动作。
+       交回自动时不动继电器 —— 该不该加热由温控逻辑说了算，
+       下一次判定（2 秒内）自然会给出正确结果。 */
+    if (mode != ZONE_MANUAL_AUTO) {
+        bool on = (mode == ZONE_MANUAL_ON);
+        s_zone[zone].heating = on;
+        relay_set(zone, on);
+    }
+
+    ESP_LOGI(TAG, "通道 %d 手动接管：%s", zone + 1,
+             mode == ZONE_MANUAL_ON ? "强制加热" :
+             mode == ZONE_MANUAL_OFF ? "强制断开" : "交回自动");
+}
+
+zone_manual_t zone_ctrl_get_manual(int zone)
+{
+    if (zone < 0 || zone >= ZONE_CTRL_COUNT) {
+        return ZONE_MANUAL_AUTO;
+    }
+    return s_manual[zone];
 }

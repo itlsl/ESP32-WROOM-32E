@@ -35,6 +35,18 @@ typedef struct {
 } zone_ctrl_state_t;
 
 /**
+ * 单路的手动接管状态（调试用）。
+ *
+ * 手动接管是「直接操作继电器」：不受温度判定、模式限制、整机总开关的约束，
+ * 调试时需要能单独点开任意一路，不受其它条件干扰。
+ */
+typedef enum {
+    ZONE_MANUAL_AUTO = 0,  /**< 跟随温控逻辑（默认） */
+    ZONE_MANUAL_ON,        /**< 强制吸合加热 */
+    ZONE_MANUAL_OFF,       /**< 强制断开 */
+} zone_manual_t;
+
+/**
  * 初始化：继电器全部置为断开，并从 NVS 恢复上次的目标温度/模式/总开关。
  *
  * 没有历史记录时用默认值：25℃、自动、开机。
@@ -68,6 +80,24 @@ bool zone_ctrl_get_power(void);
 
 /** 取某一路的状态 */
 const zone_ctrl_state_t *zone_ctrl_get(int zone);
+
+/**
+ * 设置某一路的手动接管状态（调试用）。
+ *
+ * 设置后立即生效（不等下一次温控判定）。
+ *
+ * @param zone 通道序号（0 ~ ZONE_CTRL_COUNT-1）
+ * @param mode 接管状态
+ */
+void zone_ctrl_set_manual(int zone, zone_manual_t mode);
+
+/**
+ * 取某一路的手动接管状态。
+ *
+ * @param zone 通道序号（0 ~ ZONE_CTRL_COUNT-1）
+ * @return 接管状态；序号越界返回 ZONE_MANUAL_AUTO
+ */
+zone_manual_t zone_ctrl_get_manual(int zone);
 
 #ifdef __cplusplus
 }

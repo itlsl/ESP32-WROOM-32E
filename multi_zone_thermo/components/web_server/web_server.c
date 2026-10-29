@@ -136,7 +136,7 @@ static const char *page_state_name(void)
 /* -------------------------- 配网页 -------------------------- */
 
 /* 列出附近热点的配网页。已连上路由器时这个页面兼作「切换 WiFi」入口，
-   顶部多一条返回主面板的链接；提交表单走 POST /wifi。 */
+   顶部多一条返回设置页的链接；提交表单走 POST /wifi。 */
 static const char *PAGE_PROVISION_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -178,7 +178,7 @@ static const char *PAGE_PROVISION_HTML =
     "</style></head><body><div class=\"wrap\">"
     "<div id=\"backtop\" style=\"display:none;margin-bottom:12px\">"
     "<a href=\"/wifi-cancel\" style=\"font-size:14px;color:#0071e3;text-decoration:none\">"
-    "← 返回主面板</a></div>"
+    "← 返回设置</a></div>"
     "<h1>配置网络</h1>"
     "<p class=\"sub\">请选择设备要连接的无线网络</p>"
     "<div class=\"warn\" id=\"warn\"></div>"
@@ -442,7 +442,13 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('t2').className=(k==='c'?'on':'');"
     "document.getElementById('tg').style.display=(k==='c'?'none':'');}"
     "function setmode(m){fetch('/api/mode?mode='+m).then(load);}"
-    "function tpower(){fetch('/api/power?on='+(cur.power?0:1)).then(load);}"
+    /* 关机要二次确认：整机一关，6 路加热全停，属于误触代价大的操作。
+       顺带也解决了「不知道是谁把温控关了」这类问题 —— 至少不会是误点一下就没了。 */
+    "function tpower(){"
+    "if(cur.power===undefined)return;"   /* 状态还没拿到，别猜 */
+    "if(cur.power){"
+    "if(!confirm('确定要关闭整机温控吗？\\n关闭后 6 路加热全部停止。'))return;}"
+    "fetch('/api/power?on='+(cur.power?0:1)).then(load);}"
     "function tstep(d){fetch('/api/target?value='+(cur.target+d)).then(load);}"
     "function rowd(i,n){return '<div class=\"z\"><div class=\"zn\">'+n+'</div>'+"
     "'<div style=\"flex:1\"><div class=\"zt\" id=\"d'+i+'\">--</div></div>'+"
@@ -481,7 +487,115 @@ static const char *PAGE_DASHBOARD_HTML =
     "if(d.state==='success'||d.state==='connecting'){location.href='/'+d.state;}"
     "});}"
     "load();setInterval(load,4000);"
-    "document.getElementById('sw').onclick=function(){location.href='/wifi-setup';};"
+    "document.getElementById('sw').onclick=function(){location.href='/settings';};"
+    "</script></body></html>";
+
+/* -------------------------- 设置页 -------------------------- */
+
+/* 齿轮按钮进来的设置页。放各个功能入口，将来加新功能只往这里加一张卡。 */
+static const char *PAGE_SETTINGS_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>设置 - multi_zone_thermo</title><style>" CSS_COMMON
+    ".ent{display:flex;align-items:center;gap:14px;padding:18px 16px;"
+    "border-bottom:1px solid #f0f0f0;text-decoration:none;color:inherit}"
+    ".ent:last-child{border-bottom:0}"
+    ".ei{width:42px;height:42px;border-radius:12px;flex:none;"
+    "display:flex;align-items:center;justify-content:center;font-size:21px;"
+    "background:#e8f2ff;color:#0071e3}"
+    ".et{flex:1;min-width:0}"
+    ".et b{display:block;font-size:16px;font-weight:600}"
+    ".et span{display:block;font-size:13px;color:#86868b;margin-top:3px}"
+    ".ar{color:#c7c7cc;font-size:20px}"
+    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
+    "text-decoration:none}"
+    "</style></head><body><div class=\"wrap\">"
+    "<a class=\"lk\" href=\"/\">← 返回主面板</a>"
+    "<h1>设置</h1>"
+    "<p class=\"sub\">multi_zone_thermo</p>"
+    "<div class=\"card\">"
+    "<a class=\"ent\" href=\"/wifi-setup\">"
+    "<div class=\"ei\">📶</div>"
+    "<div class=\"et\"><b>WiFi 配置</b><span>查看当前网络、切换到别的路由器</span></div>"
+    "<div class=\"ar\">›</div></a>"
+    "<a class=\"ent\" href=\"/debug\">"
+    "<div class=\"ei\">🔧</div>"
+    "<div class=\"et\"><b>继电器调试</b><span>手动开关每个温室的加热继电器</span></div>"
+    "<div class=\"ar\">›</div></a>"
+    "</div>"
+    "</div></body></html>";
+
+/* -------------------------- 继电器调试页 -------------------------- */
+
+/* 调试页：每个温室三个按钮（自动 / 开 / 关）。
+   「自动」把该路交回温控逻辑；「开」「关」强制驱动该路继电器。
+   手动接管不写 NVS，设备重启后自动回到温控逻辑。 */
+static const char *PAGE_DEBUG_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>继电器调试 - multi_zone_thermo</title><style>" CSS_COMMON
+    ".dr{padding:14px 16px;border-bottom:1px solid #f0f0f0}"
+    ".dr:last-child{border-bottom:0}"
+    ".dh{display:flex;align-items:baseline;gap:10px;margin-bottom:10px}"
+    ".dh b{font-size:16px;font-weight:600}"
+    ".dh span{font-size:13px;color:#86868b}"
+    ".st{font-size:12px;padding:2px 9px;border-radius:999px;margin-left:auto;"
+    "background:#e8e8ed;color:#6e6e73}"
+    ".st.on{background:#ffe5e5;color:#c0392b}"
+    ".bs{display:flex;gap:8px}"
+    ".bs button{flex:1;padding:12px 0;font-size:15px;background:#f2f2f7;color:#1d1d1f}"
+    ".bs button.on{background:#34c759;color:#fff}"
+    ".warn{margin-bottom:14px;padding:11px 14px;border-radius:10px;"
+    "background:#fff8e1;color:#8a6d00;font-size:13px;line-height:1.6}"
+    ".msk{position:fixed;left:0;top:0;right:0;bottom:0;z-index:99;"
+    "background:rgba(0,0,0,.45);display:flex;align-items:center;"
+    "justify-content:center;padding:24px}"
+    ".msk .bx{width:100%;max-width:360px;background:#fff;border-radius:16px;"
+    "padding:22px 20px}"
+    ".msk h2{font-size:18px;margin:0 0 10px}"
+    ".msk p{margin:0 0 18px;font-size:14px;color:#3a3a3c;line-height:1.7}"
+    ".msk button[disabled]{background:#c7c7cc}"
+    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
+    "text-decoration:none}"
+    "</style></head><body><div class=\"wrap\">"
+    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
+    "<h1>继电器调试</h1>"
+    "<p class=\"sub\">手动开关每个温室的加热继电器</p>"
+    "<div class=\"warn\">这是调试功能。手动接管期间该路不受温度判定、模式、"
+    "整机总开关的控制，整机关机后仍会保持吸合。设备重启后自动恢复温控控制，不会保存。</div>"
+    "<div class=\"card\"><div id=\"dbg\"></div></div>"
+    "</div>"
+    /* 进入调试前先挡一层：调试期间不能让温控逻辑也在动继电器 */
+    "<div class=\"msk\" id=\"msk\"><div class=\"bx\">"
+    "<h2>进入继电器调试</h2>"
+    "<p>接下来要手动操作继电器的通断。为避免温控逻辑同时改变继电器状态，"
+    "按下确定后会关闭整机温控（若本来就是关闭的则不做处理）。</p>"
+    "<button id=\"mskok\">确定</button>"
+    "</div></div><script>"
+    /* zone 从 1 开始（跟页面上的「温室N」一致），后端接口也是 1~6 */
+    "function act(i,s){fetch('/api/relay?zone='+(i+1)+'&state='+s).then(load);}"
+    "function row(i,z){"
+    "var m=z.manual||0;"
+    "var on=(m===1)||(m===0&&z.hot);"
+    "var tag=m===0?'':(m===1?' · 手动开':' · 手动关');"
+    "return '<div class=\"dr\"><div class=\"dh\"><b>'+z.name+'</b>'"
+    "+'<span>'+z.temp.toFixed(0)+'℃</span>'"
+    "+'<span class=\"st'+(z.hot?' on':'')+'\">'+(z.hot?'继电器吸合':'继电器断开')+tag+'</span></div>'"
+    "+'<div class=\"bs\">'"
+    "+'<button class=\"'+(on?'on':'')+'\" onclick=\"act('+i+','+(on?2:1)+')\">'+"
+    "(on?'已开启 · 点此关闭':'已关闭 · 点此开启')+'</button>'"
+    "+'</div></div>';}"
+    "function load(){fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "var h='';d.zones.forEach(function(z,i){h+=row(i,z);});"
+    "document.getElementById('dbg').innerHTML=h;});}"
+    /* 确定后才开始轮询：挡板没点掉，页面不会动继电器 */
+    "function begin(){document.getElementById('msk').style.display='none';"
+    "load();setInterval(load,3000);}"
+    "document.getElementById('mskok').onclick=function(){"
+    "var b=this;b.disabled=true;"
+    "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "if(d.power){return fetch('/api/power?on=0');}return null;"
+    "}).then(begin,function(){b.disabled=false;});};"
     "</script></body></html>";
 
 /**
@@ -540,10 +654,41 @@ static bool form_get(const char *buf, const char *key, char *out, size_t out_siz
 /* ------------------------------------------------------------------ */
 
 /**
+ * 记录一个请求：路径 + 来源页。
+ *
+ * 网页交互出问题时（「点了没反应」「莫名其妙被关掉」），服务端唯一的线索就是
+ * 收到了什么请求、从哪个页面发来的。httpd 自带的请求日志是 DEBUG 级，
+ * 而本项目的日志上限是 INFO，打不出来，所以自己记。
+ */
+static void log_req(httpd_req_t *req)
+{
+    char ref[64] = "";
+    httpd_req_get_hdr_value_str(req, "Referer", ref, sizeof(ref));
+    /* req->uri 里已经带着 query 串，不用再取一次 */
+    ESP_LOGI(TAG, "请求 %s（来自 %s）", req->uri, ref[0] ? ref : "未知");
+}
+
+/**
+ * 发送一个 HTML 页面。
+ *
+ * 必须带 no-store：固件一更新，浏览器手里还留着旧 HTML，
+ * 点按钮时执行的还是旧脚本（表现为「点了没反应」「跳到旧页面」）。
+ * 这类问题极难从代码上查出来 —— 页面是浏览器缓存的，服务端根本不知道。
+ */
+static esp_err_t send_page(httpd_req_t *req, const char *page)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
+    httpd_resp_sendstr(req, page);
+    return ESP_OK;
+}
+
+/**
  * GET / —— 按当前状态返回配网页、连接中页、成功页或主面板。
  */
 static esp_err_t root_get_handler(httpd_req_t *req)
 {
+    log_req(req);
     const char *page;
     switch (current_page()) {
     case PAGE_CONNECTING: page = PAGE_CONNECTING_HTML; break;
@@ -551,9 +696,25 @@ static esp_err_t root_get_handler(httpd_req_t *req)
     case PAGE_DASHBOARD:  page = PAGE_DASHBOARD_HTML;  break;
     default:              page = PAGE_PROVISION_HTML;  break;
     }
-    httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_sendstr(req, page);
-    return ESP_OK;
+    return send_page(req, page);
+}
+
+/**
+ * GET /settings —— 齿轮按钮进来的设置页，列出各功能入口。
+ */
+static esp_err_t settings_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    return send_page(req, PAGE_SETTINGS_HTML);
+}
+
+/**
+ * GET /debug —— 继电器调试页：手动开关每个温室的加热继电器。
+ */
+static esp_err_t debug_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    return send_page(req, PAGE_DEBUG_HTML);
 }
 
 /**
@@ -563,18 +724,19 @@ static esp_err_t root_get_handler(httpd_req_t *req)
  */
 static esp_err_t wifi_setup_handler(httpd_req_t *req)
 {
+    log_req(req);
     if (wifi_prov_is_connected()) {
         s_page = PAGE_PROVISION;
     }
-    httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_sendstr(req, PAGE_PROVISION_HTML);
-    return ESP_OK;
+    ESP_LOGI(TAG, "访问 %s", req->uri);
+    return send_page(req, PAGE_PROVISION_HTML);
 }
 
 /**
- * GET /wifi-cancel —— 放弃切换网络，302 跳回主面板。
+ * GET /wifi-cancel —— 放弃切换网络，302 跳回设置页。
  *
- * 未连上路由器时不改页面状态：此时跳回 / 拿到的仍是配网页。
+ * 配网页是从设置页进来的，返回就回设置页；同时把页面状态切回主面板，
+ * 这样再从设置页点「返回主面板」拿到的是仪表盘而不是配网页。
  */
 static esp_err_t wifi_cancel_handler(httpd_req_t *req)
 {
@@ -582,7 +744,7 @@ static esp_err_t wifi_cancel_handler(httpd_req_t *req)
         s_page = PAGE_DASHBOARD;
     }
     httpd_resp_set_status(req, "302 Found");
-    httpd_resp_set_hdr(req, "Location", "/");
+    httpd_resp_set_hdr(req, "Location", "/settings");
     httpd_resp_send(req, NULL, 0);
     return ESP_OK;
 }
@@ -651,9 +813,12 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         snprintf(tname, sizeof(tname), "温室%d", i + 1);
         char tesc[32];
         json_escape(tesc, sizeof(tesc), tname);
-        snprintf(one, sizeof(one), "%s{\"name\":\"%s\",\"temp\":%.0f,\"hot\":%s}",
+        /* manual：0 自动 / 1 强制开 / 2 强制关，调试页要显示接管状态 */
+        snprintf(one, sizeof(one),
+                 "%s{\"name\":\"%s\",\"temp\":%.0f,\"hot\":%s,\"manual\":%d}",
                  (i == 0) ? "" : ",", tesc, zstate->current,
-                 zstate->heating ? "true" : "false");
+                 zstate->heating ? "true" : "false",
+                 (int)zone_ctrl_get_manual(i));
         strncat(zones, one, sizeof(zones) - strlen(zones) - 1);
     }
 
@@ -839,6 +1004,7 @@ static float query_float(httpd_req_t *req, const char *key, float def)
  */
 static esp_err_t target_get_handler(httpd_req_t *req)
 {
+    log_req(req);
     float value = query_float(req, "value", zone_ctrl_get_target());
     if (value < -10.0f || value > 60.0f) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "目标温度超出范围");
@@ -862,6 +1028,7 @@ static esp_err_t target_get_handler(httpd_req_t *req)
  */
 static esp_err_t mode_get_handler(httpd_req_t *req)
 {
+    log_req(req);
     int mode = (int)query_float(req, "mode", zone_ctrl_get_mode());
     if (mode != ZONE_MODE_AUTO && mode != ZONE_MODE_HEAT && mode != ZONE_MODE_ECO) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "不支持的模式");
@@ -882,12 +1049,52 @@ static esp_err_t mode_get_handler(httpd_req_t *req)
  */
 static esp_err_t power_get_handler(httpd_req_t *req)
 {
+    log_req(req);
     int on = (int)query_float(req, "on", zone_ctrl_get_power() ? 1 : 0);
     zone_ctrl_set_power(on != 0);
     ESP_LOGI(TAG, "温控总开关 %s", on ? "开启" : "关闭");
 
     char json[32];
     snprintf(json, sizeof(json), "{\"power\":%s}", on ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * GET /api/relay?zone=1&state=0 —— 设置某一路的手动接管状态（调试用）。
+ *
+ * state：0 自动（交回温控逻辑）/ 1 强制开 / 2 强制关。
+ * zone 从 1 开始，与页面上「温室N」的编号一致；zone=0 表示全部路一起设。
+ *
+ * 手动接管不写 NVS，重启后自动恢复温控控制。
+ */
+static esp_err_t relay_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    int zone = (int)query_float(req, "zone", 0);
+    int state = (int)query_float(req, "state", 0);
+
+    if (zone < 0 || zone > ZONE_COUNT) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "温室编号超出范围");
+        return ESP_OK;
+    }
+    if (state < 0 || state > 2) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "状态只能是 0/1/2");
+        return ESP_OK;
+    }
+
+    if (zone == 0) {
+        for (int i = 0; i < ZONE_COUNT; i++) {
+            zone_ctrl_set_manual(i, (zone_manual_t)state);
+        }
+    } else {
+        zone_ctrl_set_manual(zone - 1, (zone_manual_t)state);
+    }
+    ESP_LOGI(TAG, "继电器接管 %s", state == 0 ? "交回自动" :
+             state == 1 ? "强制开" : "强制关");
+    char json[48];
+    snprintf(json, sizeof(json), "{\"zone\":%d,\"manual\":%d}", zone, state);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, json);
     return ESP_OK;
@@ -941,9 +1148,13 @@ esp_err_t web_server_start(void)
 
     /* 路由表：末两条通配路由负责 captive portal 劫持，
        因此 httpd 必须开启通配匹配（cfg.uri_match_fn）。
-       表条数必须小于等于 max_uri_handlers。 */
+       表条数必须小于等于 max_uri_handlers。
+       顺序有讲究：通配匹配是「按注册顺序取第一条命中的」，
+       所以具体路径必须排在通配路由（斜杠星号）前面，否则会被它抢走。 */
     static const httpd_uri_t routes[] = {
         { .uri = "/",            .method = HTTP_GET,  .handler = root_get_handler },
+        { .uri = "/settings",    .method = HTTP_GET,  .handler = settings_get_handler },
+        { .uri = "/debug",       .method = HTTP_GET,  .handler = debug_get_handler },
         { .uri = "/wifi",        .method = HTTP_POST, .handler = wifi_post_handler },
         { .uri = "/wifi-setup",  .method = HTTP_GET,  .handler = wifi_setup_handler },
         { .uri = "/wifi-cancel", .method = HTTP_GET,  .handler = wifi_cancel_handler },
@@ -952,6 +1163,7 @@ esp_err_t web_server_start(void)
         { .uri = "/api/target",  .method = HTTP_GET,  .handler = target_get_handler },
         { .uri = "/api/mode",    .method = HTTP_GET,  .handler = mode_get_handler },
         { .uri = "/api/power",   .method = HTTP_GET,  .handler = power_get_handler },
+        { .uri = "/api/relay",   .method = HTTP_GET,  .handler = relay_get_handler },
         { .uri = "/*",           .method = HTTP_GET,  .handler = captive_portal_handler },
         { .uri = "/*",           .method = HTTP_HEAD, .handler = captive_portal_handler },
     };
