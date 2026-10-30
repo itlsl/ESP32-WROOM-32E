@@ -388,11 +388,15 @@ static esp_err_t find_cloud_id(const sched_task_t *task, int32_t *id)
 /**
  * 把一条定时推到云端。
  *
- * @param task        定时内容
- * @param out_cloud_id 输出的云端 ID（认领不到时为 0）
+ * @param task         定时内容
+ * @param out_cloud_id 输出的云端 ID（没认领时为 0）
+ * @param claim_id     是否立刻再拉一次列表认领云端 ID。
+ *                     `addTime` 不回 ID，认领要额外发一次 HTTPS（约 5 秒），
+ *                     网页添加时要等这个结果，所以传 false —— 由紧随其后的
+ *                     后台同步去认领，网页不必干等。
  * @return ESP_OK 推送成功
  */
-static esp_err_t push_add(const sched_task_t *task, int32_t *out_cloud_id)
+static esp_err_t push_add(const sched_task_t *task, int32_t *out_cloud_id, bool claim_id)
 {
     char week[32];
     days_to_week(task->days, week, sizeof(week));
@@ -413,11 +417,16 @@ static esp_err_t push_add(const sched_task_t *task, int32_t *out_cloud_id)
     }
 
     int32_t id = 0;
-    if (find_cloud_id(task, &id) == ESP_OK) {
-        ESP_LOGI(TAG, "云端已添加定时 %02d:%02d:%02d → %s，ID %" PRId32,
-                 task->hour, task->minute, task->second, task->on ? "开机" : "关机", id);
+    if (claim_id) {
+        if (find_cloud_id(task, &id) == ESP_OK) {
+            ESP_LOGI(TAG, "云端已添加定时 %02d:%02d:%02d → %s，ID %" PRId32,
+                     task->hour, task->minute, task->second, task->on ? "开机" : "关机", id);
+        } else {
+            ESP_LOGW(TAG, "云端已添加定时，但没认领到 ID（下次同步会补上）");
+        }
     } else {
-        ESP_LOGW(TAG, "云端已添加定时，但没认领到 ID（下次同步会补上）");
+        ESP_LOGI(TAG, "云端已添加定时 %02d:%02d:%02d → %s，ID 待后台同步认领",
+                 task->hour, task->minute, task->second, task->on ? "开机" : "关机");
     }
     *out_cloud_id = id;
     return ESP_OK;
@@ -575,7 +584,7 @@ static esp_err_t sync_locked(void)
             continue;
         }
         int32_t id = 0;
-        if (push_add(&local[j], &id) == ESP_OK && id != 0) {
+        if (push_add(&local[j], &id, true) == ESP_OK && id != 0) {
             sched_task_t t = local[j];
             t.cloud_id = id;
             scheduler_update_task(j, &t);
@@ -634,7 +643,7 @@ static esp_err_t add_impl(const sched_task_t *task)
     if (!online()) {
         /* 外网不通：只记本地，等联网后由同步任务补推 */
         ESP_LOGW(TAG, "外网不通，先记在本地，等联网后补推");
-    } else if (push_add(&t, &id) != ESP_OK) {
+    } else if (push_add(&t, &id, false) != ESP_OK) {
         /* 云端推不上去：仍然落到本地，等网络好了由同步任务补推 */
         ESP_LOGW(TAG, "云端添加失败，先记在本地，等联网后补推");
     } else {
@@ -733,17 +742,20 @@ static esp_err_t submit(const op_req_t *req)
     op_req_t r = *req;
     r.resp_q = rq;
     if (xQueueSend(s_req_q, &r, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        /* 请求没送出去，队列没人接手，自己删 */
         vQueueDelete(rq);
         return ESP_FAIL;
     }
 
+    /* 入队成功后队列的所有权归同步任务：它回完结果自己删。
+       这里绝对不能删 —— 两边都删就是二次释放，会把堆元数据搞坏，
+       表现为 tlsf_free 断言后整片复位（实际踩过）。
+       即使下面超时返回，队列也由同步任务收尾，不会泄漏。 */
     op_resp_t resp;
     if (xQueueReceive(rq, &resp, pdMS_TO_TICKS(30000)) != pdTRUE) {
         /* 处理请求要发 HTTPS，30 秒还没回来说明网络有问题 */
-        vQueueDelete(rq);
         return ESP_FAIL;
     }
-    vQueueDelete(rq);
     return resp.err;
 }
 
@@ -810,6 +822,18 @@ static void sync_task(void *arg)
             }
             xQueueSend(req.resp_q, &resp, pdMS_TO_TICKS(1000));
             vQueueDelete(req.resp_q);
+
+            /* 网页刚加的定时还没认领云端 ID（addTime 不回 ID）。
+               趁网页已经拿到结果，立刻补一次同步把 ID 认领回来 ——
+               这次 HTTPS 在后台跑，网页不用等，所以不拖慢添加操作；
+               不补的话网页上会一直显示「未同步」直到下一轮周期同步（最长 60 秒）。 */
+            if (req.kind == OP_ADD && resp.err == ESP_OK && s_ready && online()) {
+                if (lock()) {
+                    sync_locked();
+                    unlock();
+                    last_sync = xTaskGetTickCount();
+                }
+            }
         }
 
         /* 周期同步：外网不通时不发请求 ——

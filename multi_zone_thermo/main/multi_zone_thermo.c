@@ -234,11 +234,10 @@ static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
 
     if (strcmp(payload, "off") == 0) {
         zone_ctrl_set_power(false);
-        /* 云端刚下发的状态它自己当然知道，记下来就别再回传同一个值 */
-        s_cloud_mode = zone_ctrl_get_mode();
-        s_cloud_target = zone_ctrl_get_target();
-        s_cloud_power = false;
-        s_cloud_valid = true;
+        /* 不能记成「云端已知」：光秃秃的 off 会把云端存的那条数据整条覆盖掉，
+           设定温度跟着变成 0（APP 上就显示目标 0℃）。
+           置无效，让主循环下一轮回传 off#模式#温度 把它补回来。 */
+        s_cloud_valid = false;
         ESP_LOGI(TAG, "巴法云下发: 全部停止加热");
         return;
     }
@@ -248,12 +247,11 @@ static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
        丢掉的话 APP 里的「打开设备」定时到点后设备根本不会开机。 */
     if (strcmp(payload, "on") == 0) {
         zone_ctrl_set_power(true);
-        s_cloud_mode = zone_ctrl_get_mode();
-        s_cloud_target = zone_ctrl_get_target();
-        s_cloud_power = true;
-        s_cloud_valid = true;
+        /* 同 off：光秃秃的 on 会把云端存的设定温度抹成 0，必须回传一条完整的。
+           置无效，让主循环下一轮补发 on#模式#温度。 */
+        s_cloud_valid = false;
         ESP_LOGI(TAG, "巴法云下发: 开（云端定时触发），模式 %d，目标 %.0f℃",
-                 s_cloud_mode, s_cloud_target);
+                 zone_ctrl_get_mode(), zone_ctrl_get_target());
         return;
     }
 
