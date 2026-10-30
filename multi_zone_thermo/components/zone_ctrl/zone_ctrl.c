@@ -28,6 +28,10 @@
 /* 持久化用的 NVS 位置：与 WiFi 凭据（mzt_wifi）分开，避免互相影响 */
 #define CTRL_NVS_NAMESPACE "mzt_ctrl"
 #define CTRL_NVS_KEY       "state"
+/* 启用掩码单独放一个键：塞进上面的 blob 会改结构体尺寸，
+   长度校验判旧数据非法，老设备一升级设定就全丢。独立键没这个问题，
+   没有这个键就当六路全启用。 */
+#define CTRL_NVS_KEY_ZONES "zones"
 
 /* 目标温度的绝对下限；上限由用户设定的 s_max_target 决定（见 ZONE_MAX_TARGET_*） */
 #define TARGET_MIN_C  (-10.0f)
@@ -37,6 +41,10 @@ static float s_target = DEFAULT_TARGET_C;
 static float s_max_target = ZONE_MAX_TARGET_DEFAULT_C;
 static int s_mode = ZONE_MODE_AUTO;
 static bool s_power;
+
+/* 启用的温室：bit0~bit5 对应通道 1~6，1 = 启用。
+   没保存过就是六路全启用（老设备升级上来的情况）。 */
+static uint32_t s_enabled = ZONE_ALL_MASK;
 
 /* 各路的手动接管状态（调试用）。不存 NVS：重启必须回到自动，
    否则加热器可能被永久强制打开。 */
@@ -124,6 +132,55 @@ static bool store_load(ctrl_store_t *out)
 }
 
 /**
+ * 把启用掩码写进 NVS。
+ *
+ * 与 store_save() 分开：改启用集合不该顺带重写整份整机状态，
+ * 两边也各自容错，一个键写失败不影响另一个。
+ */
+static void store_save_zones(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(CTRL_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "打开 NVS 失败: %s", esp_err_to_name(err));
+        return;
+    }
+
+    err = nvs_set_u8(h, CTRL_NVS_KEY_ZONES, (uint8_t)s_enabled);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "保存启用掩码失败: %s", esp_err_to_name(err));
+    }
+}
+
+/**
+ * 从 NVS 读回启用掩码。
+ *
+ * @return 掩码；没有记录（首次上电 / 从旧固件升上来）时返回六路全启用
+ */
+static uint32_t store_load_zones(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(CTRL_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        return ZONE_ALL_MASK;
+    }
+
+    uint8_t m = 0;
+    esp_err_t err = nvs_get_u8(h, CTRL_NVS_KEY_ZONES, &m);
+    nvs_close(h);
+
+    if (err != ESP_OK) {
+        return ZONE_ALL_MASK;
+    }
+    /* 掩码 0（一路都不启用）是合法配置，不能当成「没记录」 */
+    return (uint32_t)m & ZONE_ALL_MASK;
+}
+
+/**
  * 初始化温控状态机与继电器。
  *
  * 上电先从 NVS 恢复上次的目标温度/模式/开关（持久化，用户改过的设定不丢）；
@@ -139,6 +196,7 @@ esp_err_t zone_ctrl_init(void)
     s_max_target = ZONE_MAX_TARGET_DEFAULT_C;
     s_mode = ZONE_MODE_AUTO;
     s_power = true;
+    s_enabled = ZONE_ALL_MASK;
 
     /* NVS 可能还没初始化过（zone_ctrl 比 wifi_prov 先跑），这里先确保它可用。
        重复调用 nvs_flash_init 是安全的。 */
@@ -166,6 +224,10 @@ esp_err_t zone_ctrl_init(void)
         store_save();
     }
 
+    s_enabled = store_load_zones();
+    ESP_LOGI(TAG, "启用的温室掩码 0x%02x（%d 路）", (unsigned)s_enabled,
+             __builtin_popcount(s_enabled));
+
     ESP_ERROR_CHECK(relay_init());
     ESP_LOGI(TAG, "温控就绪：%d 路，低于目标温度即加热", ZONE_CTRL_COUNT);
     return ESP_OK;
@@ -187,6 +249,16 @@ void zone_ctrl_update(const float *temps, int n)
     for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
         if (i < m) {
             s_zone[i].current = temps[i];
+        }
+
+        /* 未启用的温室完全不参与温控：优先级比手动接管还高，
+           调试时强制开过的路也会在这里被断开。温度照常记下，
+           调试页还能看到读数。 */
+        if (!zone_ctrl_is_enabled(i)) {
+            s_manual[i] = ZONE_MANUAL_AUTO;
+            s_zone[i].heating = false;
+            relay_set(i, false);
+            continue;
         }
 
         /* 手动接管优先：调试时直接操作继电器，不看温度、模式、整机开关 */
@@ -367,9 +439,63 @@ const zone_ctrl_state_t *zone_ctrl_get(int zone)
     return &s_zone[zone];
 }
 
+/**
+ * 设置启用哪些温室。
+ *
+ * 刚被停用的路立刻断电并解除手动接管，不等下一次温控判定 ——
+ * 用户在网页上取消勾选，继电器要当场松开，不能靠 2 秒后的轮询。
+ *
+ * @param mask bit0~bit5 对应通道 1~6
+ */
+void zone_ctrl_set_enabled_mask(uint32_t mask)
+{
+    s_enabled = mask & ZONE_ALL_MASK;
+
+    for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
+        if (!zone_ctrl_is_enabled(i)) {
+            s_manual[i] = ZONE_MANUAL_AUTO;
+            s_zone[i].heating = false;
+            relay_set(i, false);
+        }
+    }
+
+    store_save_zones();
+    ESP_LOGI(TAG, "启用的温室改为 0x%02x（%d 路）", (unsigned)s_enabled,
+             __builtin_popcount(s_enabled));
+}
+
+/**
+ * 取启用掩码。
+ *
+ * @return bit0~bit5 对应通道 1~6，1 = 启用
+ */
+uint32_t zone_ctrl_get_enabled_mask(void)
+{
+    return s_enabled;
+}
+
+/**
+ * 某一路是否启用。
+ *
+ * @param zone 通道序号（0 ~ ZONE_CTRL_COUNT-1）
+ * @return true 表示启用；序号越界返回 false（当作不存在，调用方不必再判越界）
+ */
+bool zone_ctrl_is_enabled(int zone)
+{
+    if (zone < 0 || zone >= ZONE_CTRL_COUNT) {
+        return false;
+    }
+    return ((s_enabled >> zone) & 1u) != 0;
+}
+
 void zone_ctrl_set_manual(int zone, zone_manual_t mode)
 {
     if (zone < 0 || zone >= ZONE_CTRL_COUNT) {
+        return;
+    }
+    /* 未启用的温室在整机上等于不存在：不允许调试时把它点着 */
+    if (!zone_ctrl_is_enabled(zone)) {
+        ESP_LOGW(TAG, "通道 %d 未启用，忽略手动接管", zone + 1);
         return;
     }
     s_manual[zone] = mode;

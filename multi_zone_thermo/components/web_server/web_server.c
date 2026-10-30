@@ -400,6 +400,9 @@ static const char *PAGE_DASHBOARD_HTML =
     "background:linear-gradient(135deg,#eaf3ff,#d3e6ff);"
     "box-shadow:0 2px 5px rgba(0,113,227,.20)}" \
     ".meta{padding:14px 16px;font-size:13px;color:#86868b;line-height:1.9}" \
+    /* 一路温室都没启用时占住实时数据卡片的位置，引导用户去设置里勾选 */
+    ".empty{padding:36px 18px;text-align:center;font-size:14px;color:#86868b;line-height:2.1}" \
+    ".empty a{color:#0071e3;text-decoration:none}" \
     ".dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:#c7c7cc}" \
     ".dot.g{background:#34c759}" \
     ".head{display:flex;align-items:center;justify-content:space-between;gap:12px}" \
@@ -458,9 +461,12 @@ static const char *PAGE_DASHBOARD_HTML =
     "var cur={};"
     "var MODES={0:'自动',2:'制冷',3:'制热',4:'通风',5:'节能'};"
     "function tab(k){"
-    "document.getElementById('vd').className=(k==='d'?'':'hide');"
-    "document.getElementById('vc').className=(k==='c'?'':'hide');"
-    "document.getElementById('vt').className=(k==='c'?'':'hide');"
+    /* 只能切 hide，不能把 card 一起抹掉：className 是整体赋值，
+       写成 '' 会把卡片的白底/圆角/阴影一并去掉，
+       温室配置和定时设置入口就变成灰底上的裸文字，看着像不可点。 */
+    "document.getElementById('vd').className=k==='d'?'card':'card hide';"
+    "document.getElementById('vc').className=k==='c'?'card':'card hide';"
+    "document.getElementById('vt').className=k==='c'?'card':'card hide';"
     "document.getElementById('t1').className=(k==='d'?'on':'');"
     "document.getElementById('t2').className=(k==='c'?'on':'');"
     "document.getElementById('tg').style.display=(k==='c'?'none':'');}"
@@ -473,20 +479,21 @@ static const char *PAGE_DASHBOARD_HTML =
     "function tstep(d){"
     "if(d>0&&cur.target>=cur.maxt)return;"
     "fetch('/api/target?value='+(cur.target+d)).then(load);}"
-    "function rowd(i,n){return '<div class=\"z\"><div class=\"zn\">'+n+'</div>'+"
-    "'<div style=\"flex:1\"><div class=\"zt\" id=\"d'+i+'\">--</div></div>'+"
-    "'<div style=\"margin-left:auto\" id=\"s'+i+'\"></div></div>';}"
+    /* 只渲染启用的温室。每次轮询整块重画（最多 6 行、没有可交互控件），
+       用户在设置里改了启用集合，刷新后行数自动跟着变。 */
+    "function rows(list){var h='';"
+    "list.forEach(function(z){if(!z.en)return;"
+    "h+='<div class=\"z\"><div class=\"zn\">'+z.name+'</div>'+"
+    "'<div style=\"flex:1\"><div class=\"zt'+(z.hot?' hot':'')+'\">'+"
+    "(z.temp<-50?'--':z.temp.toFixed(0)+'℃')+'</div></div>'+"
+    "'<div style=\"margin-left:auto\">'+(z.hot?"
+    "'<span class=\"zh\">加热中</span>':'<span class=\"zb\">已达标</span>')+'</div></div>';});"
+    "if(!h){h='<div class=\"empty\">还没有启用任何温室<br>'+"
+    "'<a href=\"/settings\">去设置里勾选要使用的温室</a></div>';}"
+    "return h;}"
     "function load(){fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
     "cur=d;"
-    "d.zones.forEach(function(z,i){"
-    "if(!document.getElementById('d'+i)){"
-    "document.getElementById('zones').insertAdjacentHTML('beforeend',rowd(i,z.name));"
-    "}"
-    "var e=document.getElementById('d'+i);if(e){e.textContent=(z.temp<-50?'--':z.temp.toFixed(0)+'℃');"
-    "e.className='zt'+(z.hot?' hot':'');}"
-    "var s=document.getElementById('s'+i);"
-    "if(s){s.innerHTML=z.hot?'<span class=\"zh\">加热中</span>':'<span class=\"zb\">已达标</span>';}"
-    "});"
+    "document.getElementById('zones').innerHTML=rows(d.zones);"
     "var hot=d.zones.some(function(z){return z.hot;});"
     "var tg=document.getElementById('tg');"
     "if(tg){tg.innerHTML='目标温度 <b>'+d.target.toFixed(0)+'</b> <em>℃</em>';}"
@@ -561,6 +568,10 @@ static const char *PAGE_SETTINGS_HTML =
     "<div class=\"ei\">📶</div>"
     "<div class=\"et\"><b>WiFi 配置</b><span>查看当前网络、切换到别的路由器</span></div>"
     "<div class=\"ar\">›</div></a>"
+    "<a class=\"ent\" href=\"/zones\">"
+    "<div class=\"ei\">🌱</div>"
+    "<div class=\"et\"><b>启用的温室</b><span>只使用实际接线的温室，未启用的不显示、不加热</span></div>"
+    "<div class=\"ar\">›</div></a>"
     "<a class=\"ent\" href=\"/debug\">"
     "<div class=\"ei\">🔧</div>"
     "<div class=\"et\"><b>继电器调试</b><span>手动开关每个温室的加热继电器</span></div>"
@@ -576,6 +587,59 @@ static const char *PAGE_SETTINGS_HTML =
     "load();"
     "</script>"
     "</div></body></html>";
+
+/* -------------------------- 启用的温室页 -------------------------- */
+
+/* 设备预留 6 路，但用户手上不一定接满。只勾上实际接了加热器的温室，
+   其余的当作不存在：不显示、不加热、不上报。
+   点一下立即生效（与主面板的开关/模式一致），没有「保存」按钮。 */
+static const char *PAGE_ZONES_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>启用的温室 - multi_zone_thermo</title><style>" CSS_COMMON
+    ".zr{display:flex;align-items:center;gap:14px;padding:16px;"
+    "border-bottom:1px solid #f0f0f0}"
+    ".zr:last-child{border-bottom:0}"
+    ".zr .zi{flex:1;font-size:16px;font-weight:600}"
+    ".zr .zt2{font-size:17px;color:#0071e3;font-weight:600}"
+    /* iOS 风格开关：原生 checkbox 改外观，不用额外的控件脚本 */
+    ".sw{appearance:none;-webkit-appearance:none;flex:none;width:51px;height:31px;"
+    "border-radius:999px;background:#e5e5ea;position:relative;margin:0;"
+    "transition:background .2s;cursor:pointer}"
+    ".sw:checked{background:#34c759}"
+    ".sw::after{content:'';position:absolute;top:2px;left:2px;width:27px;height:27px;"
+    "border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.2);"
+    "transition:left .2s}"
+    ".sw:checked::after{left:22px}"
+    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
+    "text-decoration:none}"
+    ".hint{font-size:13px;color:#86868b;line-height:1.8;padding:0 4px}"
+    "</style></head><body><div class=\"wrap\">"
+    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
+    "<h1>启用的温室</h1>"
+    "<p class=\"sub\">只勾选实际接了加热器的温室</p>"
+    "<div class=\"card\" id=\"list\"></div>"
+    "<p class=\"hint\">点一下就生效：取消勾选的温室会立刻断电，"
+    "实时数据、屏幕轮播和云端上报都不再显示它。一个都不勾时，整机不加热。</p>"
+    "<script>"
+    "var zones=[];"
+    "function render(){var h='';"
+    "zones.forEach(function(z,i){"
+    "h+='<label class=\"zr\"><div class=\"zi\">'+z.name+'</div>'+"
+    "'<div class=\"zt2\">'+(z.temp<-50?'--':z.temp.toFixed(0)+'℃')+'</div>'+"
+    "'<input type=\"checkbox\" class=\"sw\" '+(z.en?'checked':'')+'"
+    " onchange=\"tog('+i+')\"></label>';});"
+    "document.getElementById('list').innerHTML=h;}"
+    /* 勾选状态以用户这次点出来的为准，先本地翻转再整体提交掩码 */
+    "function tog(i){zones[i].en=!zones[i].en;var m=0;"
+    "zones.forEach(function(z,j){if(z.en)m|=(1<<j);});"
+    "fetch('/api/zones?mask='+m).then(function(r){return r.json();})"
+    ".then(function(d){if(!d.ok)alert(d.msg||'保存失败');load();})"
+    ".catch(function(){alert('请求超时，请重试');load();});}"
+    "function load(){fetch('/api/status').then(function(r){return r.json();})"
+    ".then(function(d){zones=d.zones;render();});}"
+    "load();"
+    "</script></div></body></html>";
 
 /* -------------------------- 继电器调试页 -------------------------- */
 
@@ -627,6 +691,11 @@ static const char *PAGE_DEBUG_HTML =
     /* zone 从 1 开始（跟页面上的「温室N」一致），后端接口也是 1~6 */
     "function act(i,s){fetch('/api/relay?zone='+(i+1)+'&state='+s).then(load);}"
     "function row(i,z){"
+    /* 未启用的温室不给操作按钮：点了也会被后端拒绝，不如直接说清楚 */
+    "if(!z.en)return '<div class=\"dr\"><div class=\"dh\"><b>'+z.name+'</b>'"
+    "+'<span class=\"st\">未启用</span></div>'"
+    "+'<div style=\"font-size:13px;color:#86868b;line-height:1.7\">"
+    "该温室未启用，不参与加热。要调试请先到「设置 → 启用的温室」勾选。</div></div>';"
     "var m=z.manual||0;"
     "var on=(m===1)||(m===0&&z.hot);"
     "var tag=m===0?'':(m===1?' · 手动开':' · 手动关');"
@@ -916,6 +985,15 @@ static esp_err_t debug_get_handler(httpd_req_t *req)
 }
 
 /**
+ * GET /zones ——「启用的温室」页：勾选实际接了加热器的温室。
+ */
+static esp_err_t zones_page_handler(httpd_req_t *req)
+{
+    log_req(req);
+    return send_page(req, PAGE_ZONES_HTML);
+}
+
+/**
  * GET /wifi-setup ——「切换 WiFi」入口：把页面切到配网页面，选好新网络后提交即可改连。
  *
  * 只有已连上路由器时才改状态，否则保持当前的连接中/成功页。
@@ -1011,12 +1089,15 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         snprintf(tname, sizeof(tname), "温室%d", i + 1);
         char tesc[32];
         json_escape(tesc, sizeof(tesc), tname);
-        /* manual：0 自动 / 1 强制开 / 2 强制关，调试页要显示接管状态 */
+        /* manual：0 自动 / 1 强制开 / 2 强制关，调试页要显示接管状态
+           en：该温室是否启用。数组照旧返回全部 6 条 —— 调试页要能操作每一路，
+           主面板自己在渲染时按 en 过滤，不在后端裁剪拼好的 JSON 片段。 */
         snprintf(one, sizeof(one),
-                 "%s{\"name\":\"%s\",\"temp\":%.0f,\"hot\":%s,\"manual\":%d}",
+                 "%s{\"name\":\"%s\",\"temp\":%.0f,\"hot\":%s,\"manual\":%d,\"en\":%s}",
                  (i == 0) ? "" : ",", tesc, zstate->current,
                  zstate->heating ? "true" : "false",
-                 (int)zone_ctrl_get_manual(i));
+                 (int)zone_ctrl_get_manual(i),
+                 zone_ctrl_is_enabled(i) ? "true" : "false");
         strncat(zones, one, sizeof(zones) - strlen(zones) - 1);
     }
 
@@ -1320,6 +1401,36 @@ static esp_err_t power_get_handler(httpd_req_t *req)
 }
 
 /**
+ * GET /api/zones?mask=63 —— 设置启用哪些温室。
+ *
+ * mask 是位掩码：bit0 = 温室1 …… bit5 = 温室6，取值 0 ~ 63。
+ * 0 是合法值（一个都不启用，整机不加热），页面会引导用户去设置里勾选。
+ */
+static esp_err_t zones_set_handler(httpd_req_t *req)
+{
+    log_req(req);
+    int mask = query_int(req, "mask", -1);
+
+    /* 用 JSON 回错误而不是 httpd_resp_send_err：页面统一按 JSON 解析，
+       回 HTML 错误页会让前端走到 catch 分支，提示变成「请求超时」。 */
+    if (mask < 0 || mask > (int)ZONE_ALL_MASK) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"温室掩码超出范围（0~63）\"}");
+        return ESP_OK;
+    }
+
+    zone_ctrl_set_enabled_mask((uint32_t)mask);
+    ESP_LOGI(TAG, "启用的温室掩码设为 0x%02x", mask);
+
+    char json[64];
+    snprintf(json, sizeof(json), "{\"ok\":true,\"mask\":%d}", mask);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
  * GET /api/relay?zone=1&state=0 —— 设置某一路的手动接管状态（调试用）。
  *
  * state：0 自动（交回温控逻辑）/ 1 强制开 / 2 强制关。
@@ -1339,6 +1450,17 @@ static esp_err_t relay_get_handler(httpd_req_t *req)
     }
     if (state < 0 || state > 2) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "状态只能是 0/1/2");
+        return ESP_OK;
+    }
+
+    /* 未启用的温室在整机上等于不存在，调试也不许把它点着。
+       要调试接线，先去「启用的温室」里勾上。
+       必须在这里拦，不能只靠 zone_ctrl_set_manual 内部忽略 ——
+       否则接口照样回 200 manual=1，页面和实际状态对不上。 */
+    if (zone != 0 && !zone_ctrl_is_enabled(zone - 1)) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"该温室未启用\"}");
         return ESP_OK;
     }
 
@@ -1534,7 +1656,7 @@ esp_err_t web_server_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     /* 通配匹配：captive portal 靠它接住所有没注册的路径 */
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 24;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
+    cfg.max_uri_handlers = 26;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
     cfg.stack_size = 6144;   /* handler 里要拼 1KB 以上的 JSON 缓冲，比默认栈大 */
     /* 并发连接数收到 4：lwIP 的 socket 数有限（见 sdkconfig 的 LWIP_MAX_SOCKETS），
        httpd 占太多会让 MQTT / captive DNS 没 socket 用，新连接直接被拒。
@@ -1556,6 +1678,7 @@ esp_err_t web_server_start(void)
         { .uri = "/",            .method = HTTP_GET,  .handler = root_get_handler },
         { .uri = "/settings",    .method = HTTP_GET,  .handler = settings_get_handler },
         { .uri = "/debug",       .method = HTTP_GET,  .handler = debug_get_handler },
+        { .uri = "/zones",       .method = HTTP_GET,  .handler = zones_page_handler },
         { .uri = "/timer",       .method = HTTP_GET,  .handler = timer_page_handler },
         { .uri = "/wifi",        .method = HTTP_POST, .handler = wifi_post_handler },
         { .uri = "/wifi-setup",  .method = HTTP_GET,  .handler = wifi_setup_handler },
@@ -1567,6 +1690,7 @@ esp_err_t web_server_start(void)
         { .uri = "/api/mode",    .method = HTTP_GET,  .handler = mode_get_handler },
         { .uri = "/api/power",   .method = HTTP_GET,  .handler = power_get_handler },
         { .uri = "/api/relay",   .method = HTTP_GET,  .handler = relay_get_handler },
+        { .uri = "/api/zones",   .method = HTTP_GET,  .handler = zones_set_handler },
         { .uri = "/api/timer",   .method = HTTP_GET,  .handler = timer_list_handler },
         { .uri = "/api/timer/add",    .method = HTTP_GET, .handler = timer_add_handler },
         { .uri = "/api/timer/del",    .method = HTTP_GET, .handler = timer_del_handler },

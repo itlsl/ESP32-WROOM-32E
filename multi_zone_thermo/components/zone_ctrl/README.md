@@ -20,6 +20,8 @@
 - **目标温度不得超过 `s_max_target`**：`zone_ctrl_set_target()` 内部统一截断，
   网页和 APP 都从这一个口进，上限因此对两边同时生效。
 - **上限本身限制在 0~100℃**（默认 40℃），调低到当前目标以下时目标一起降下来。
+- **未启用的温室等于不存在**：继电器强制断开，手动接管被解除，也不参与巴法云上报、
+  屏幕轮播和主面板显示。温度照常采样（`/debug` 页仍能看到读数），只是不动作。
 
 ## 对外接口
 
@@ -39,9 +41,15 @@ bool     zone_ctrl_get_power(void);
 
 const zone_ctrl_state_t *zone_ctrl_get(int zone);  /* 某路的实测温度与加热状态 */
 
+void     zone_ctrl_set_enabled_mask(uint32_t mask);  /* 启用哪些温室（设置页用） */
+uint32_t zone_ctrl_get_enabled_mask(void);
+bool     zone_ctrl_is_enabled(int zone);
+
 void        zone_ctrl_set_manual(int zone, zone_manual_t mode);  /* 手动接管该路继电器 */
 zone_manual_t zone_ctrl_get_manual(int zone);
 ```
+
+`mask` 是位掩码：bit0~bit5 对应温室 1~6，`ZONE_ALL_MASK` = 六路全启用，`0` = 一个都不用。
 
 `zone_ctrl_update` 每 2 秒调一次（见 `main` 的 `SENSOR_SAMPLE_INTERVAL_MS`）。
 
@@ -68,6 +76,7 @@ zone_manual_t zone_ctrl_get_manual(int zone);
 | 项 | 位置 | 掉电后 |
 |----|------|--------|
 | 目标温度 / 目标温度上限 / 模式 / 总开关 | 静态变量 + **NVS**（命名空间 `mzt_ctrl`、键 `state`） | **恢复上次设定** |
+| 启用的温室掩码 | 静态变量 + **NVS**（同命名空间、键 `zones`，u8） | **恢复上次勾选** |
 | 各路实测温度 / 加热状态 | 静态变量 | 重新采样 |
 | 各路手动接管状态 | 静态变量 | 回到自动（不落盘） |
 
@@ -75,6 +84,10 @@ zone_manual_t zone_ctrl_get_manual(int zone);
 NVS 里读回来的值会做合法性校验（模式码、温度范围），不合法就丢弃并用默认值。
 `ctrl_store_t` 增加 `max_target` 字段后旧固件写下的 blob 长度不匹配，
 升级后第一次启动会读失败、回默认值（目标 25℃、上限 40℃），之后正常保存。
+
+**启用掩码故意单独放一个键，不塞进 `ctrl_store_t`**：加字段会改 blob 尺寸，
+长度校验判旧数据非法，老设备一升级用户的温度/模式/开关设定就全丢了。
+独立键没有这个问题 —— 没有 `zones` 键就当六路全启用。
 
 ## 依赖
 
@@ -85,6 +98,9 @@ NVS 只在 setter 与初始化时碰一次。
 
 - **加热状态由本组件判定，不由继电器回读**：`relay_get()` 只用于日志核对，
   判定依据永远是「实测温度 vs 目标温度」。
+- **「未启用」的判断排在手动接管之前**：停用一路时，即使调试期强制开着，
+  `zone_ctrl_set_enabled_mask()` 也会当场断电，`zone_ctrl_update()` 每轮再兜一次。
+  `zone_ctrl_set_manual()` 对未启用的路直接忽略并打日志，不允许调试时点着它。
 - **`zone_ctrl_set_power(false)` 会立刻断开全部继电器**，不等下一次 `zone_ctrl_update`。
   手动接管为「强制开」的路会保持吸合 —— 手动接管优先于整机开关。
 - **`zone_ctrl_set_power(true)` 在「关→开」跳变时清掉手动接管**：这是退出调试的唯一

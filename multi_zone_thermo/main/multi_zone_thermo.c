@@ -432,6 +432,23 @@ static void draw_text_fit(u8g2_t *g, int x, int y, int max_px, const char *text,
 }
 
 /**
+ * 从 from 之后找下一个启用的温室（轮播用），只在启用的路里绕圈。
+ *
+ * @param from 当前显示的温室序号，-1 表示还没有（一路都没启用时也是它）
+ * @return 下一个启用的序号；一路都没启用返回 -1
+ */
+static int next_enabled_zone(int from)
+{
+    for (int k = 1; k <= ZONE_CTRL_COUNT; k++) {
+        int i = (from + k) % ZONE_CTRL_COUNT;
+        if (zone_ctrl_is_enabled(i)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/**
  * 重画整屏 OLED。
  *
  * 画面取自 zone_ctrl：当前显示的温区、该路实测温度与加热状态。
@@ -500,15 +517,20 @@ static void oled_draw(void)
                     u8g2_font_6x10_tf, false);
 
     /* ---- 区域 4：实际温度（大字，靠右下角）+ 温区号 + 加热指示 ---- */
-    snprintf(line, sizeof(line), "Z%d", idx + 1);
     u8g2_SetFont(&s_u8g2, u8g2_font_ncenB10_tf);
-    u8g2_DrawStr(&s_u8g2, OLED_COL1_END + 3, OLED_LABEL4_Y, line);
-    if (z && z->heating) {
-        u8g2_DrawDisc(&s_u8g2, OLED_COL1_END + 27, OLED_LABEL4_Y - 7, 3, U8G2_DRAW_ALL);
+    if (idx >= 0) {
+        snprintf(line, sizeof(line), "Z%d", idx + 1);
+        u8g2_DrawStr(&s_u8g2, OLED_COL1_END + 3, OLED_LABEL4_Y, line);
+        if (z && z->heating) {
+            u8g2_DrawDisc(&s_u8g2, OLED_COL1_END + 27, OLED_LABEL4_Y - 7, 3, U8G2_DRAW_ALL);
+        }
+    } else {
+        /* 一路温室都没启用：没有温区可显示，温度位留 -- */
+        u8g2_DrawStr(&s_u8g2, OLED_COL1_END + 3, OLED_LABEL4_Y, "--");
     }
 
     /* 定格值：这 5 秒内不随实时采样变化，方便用户看清 */
-    if (s_disp_temp < ZONE_TEMP_INVALID) {
+    if (idx < 0 || s_disp_temp < ZONE_TEMP_INVALID) {
         snprintf(line, sizeof(line), "--");     /* 读数无效，不显示温度 */
     } else {
         snprintf(line, sizeof(line), "%.0f", s_disp_temp);
@@ -529,9 +551,13 @@ static void oled_draw(void)
                      OLED_ROW5_TEXT_Y, "HTTP");
     }
 
-    /* ---- 区域 7：六路加热状态，黑底反白 = 正在加热 ---- */
+    /* ---- 区域 7：各路加热状态，黑底反白 = 正在加热 ----
+       只画启用的温室，位置仍按原编号固定，编号和接线不会错位 */
     u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
     for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
+        if (!zone_ctrl_is_enabled(i)) {
+            continue;
+        }
         const zone_ctrl_state_t *zi = zone_ctrl_get(i);
         int bx = OLED_COL1_END + 2 + i * 14;
         u8g2_DrawBox(&s_u8g2, bx, 53, 11, 9);
@@ -652,8 +678,8 @@ void app_main(void)
     /* 先采一次，屏幕一开机就有温度可显示 */
     n_temps = temp_sensors_read(temps, TEMP_SENSOR_COUNT);
     zone_ctrl_update(temps, n_temps);
-    s_disp_zone = 0;
-    s_disp_temp = zone_ctrl_get(0)->current;
+    s_disp_zone = next_enabled_zone(-1);
+    s_disp_temp = (s_disp_zone >= 0) ? zone_ctrl_get(s_disp_zone)->current : ZONE_TEMP_INVALID;
     last_sample = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
     while (1) {
@@ -666,14 +692,17 @@ void app_main(void)
             zone_ctrl_update(temps, n_temps);
         }
 
-        /* 温区轮播：每 5 秒切到下一路，并把该路的实测温度定格下来，
-         * 接下来的 5 秒里屏幕显示这个定值不再变动，方便用户看清数字。 */
+        /* 温区轮播：每 5 秒切到下一个「启用」的温室，并把该路的实测温度定格下来，
+         * 接下来的 5 秒里屏幕显示这个定值不再变动，方便用户看清数字。
+         * 在设置里取消勾选当前这一路时，这里下一轮自然会跳到别的启用路。 */
         if (now - last_zone >= OLED_ZONE_ROTATE_MS) {
             last_zone = now;
-            s_disp_zone = (s_disp_zone + 1) % ZONE_CTRL_COUNT;
+            s_disp_zone = next_enabled_zone(s_disp_zone);
             const zone_ctrl_state_t *zz = zone_ctrl_get(s_disp_zone);
-            s_disp_temp = zz ? zz->current : 0.0f;
-            ESP_LOGI(TAG, "屏幕轮播到温区 %d，定格温度 %.1f℃", s_disp_zone + 1, s_disp_temp);
+            s_disp_temp = zz ? zz->current : ZONE_TEMP_INVALID;
+            if (s_disp_zone >= 0) {
+                ESP_LOGI(TAG, "屏幕轮播到温区 %d，定格温度 %.1f℃", s_disp_zone + 1, s_disp_temp);
+            }
         }
 
         oled_draw();
@@ -694,8 +723,13 @@ void app_main(void)
             last_mqtt = now;
 
             if (bemfa_mqtt_is_connected()) {
-                /* 6 路传感器主题：#温度（004 传感器类型的数据格式） */
+                /* 6 路传感器主题：#温度（004 传感器类型的数据格式）。
+                   未启用的温室不上报：云端那条主题会停在最后一次的数值，
+                   巴法云 004 格式没有「无效」语义，没法清空。 */
                 for (int i = 0; i < n_temps; i++) {
+                    if (!zone_ctrl_is_enabled(i)) {
+                        continue;
+                    }
                     if (temps[i] < ZONE_TEMP_INVALID) {
                         continue;   /* 读数无效，不往云端发 -99 */
                     }

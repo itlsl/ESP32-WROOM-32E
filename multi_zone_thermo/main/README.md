@@ -30,8 +30,8 @@ OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP �
 |------|------|------|
 | 采样 + 温控判定 | 2 秒 | `SENSOR_SAMPLE_INTERVAL_MS` |
 | OLED 重画 | 1 秒 | `OLED_REFRESH_INTERVAL_MS` |
-| 温区轮播（切到下一路并定格其温度） | 5 秒 | `OLED_ZONE_ROTATE_MS` |
-| 巴法云上报 6 路温度 | 10 秒 | `MQTT_REPORT_INTERVAL_MS` |
+| 温区轮播（切到下一个**启用**的路并定格其温度） | 5 秒 | `OLED_ZONE_ROTATE_MS` |
+| 巴法云上报**启用**的各路温度 | 10 秒 | `MQTT_REPORT_INTERVAL_MS` |
 
 主循环本身不是 FreeRTOS 任务，`app_main` 就是一个永不返回的循环 + `vTaskDelay`。
 
@@ -50,8 +50,10 @@ OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP �
 └────────┴───────┴──────────────────────┘
 ```
 
-- 实测温度**每 5 秒轮播到下一路并定格**，5 秒内屏幕不变，方便看清数字。
-- 底行的方块黑底反白 = 该路正在加热。
+- 实测温度**每 5 秒轮播到下一个启用的温室并定格**，5 秒内屏幕不变，方便看清数字。
+  只在启用的路里绕圈，停用的直接跳过（`next_enabled_zone()`）。
+- 底行的方块黑底反白 = 该路正在加热；**只画启用的路**，位置仍按原编号固定，编号与接线不错位。
+- 一路都没启用时：温区号与温度位都显示 `--`，底行不画方块，`zone_ctrl` 不吸合任何继电器。
 - u8g2 内置字体没有 `°` 字形，用小圆圈 + 字母 C 代替。
 
 ## 巴法云下行协议
@@ -107,10 +109,14 @@ OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP �
 | 目标温度上限 | `zone_ctrl` 的 `s_max_target` + **NVS** | 恢复上次设定 |
 | 模式 | `zone_ctrl` 的 `s_mode` + **NVS** | 恢复上次设定 |
 | 总开关 | `zone_ctrl` 的 `s_power` + **NVS** | 恢复上次设定 |
+| 启用的温室掩码 | `zone_ctrl` 的 `s_enabled` + **NVS**（`mzt_ctrl`/`zones`） | 恢复上次勾选 |
 | 各路实测温度/加热状态 | `zone_ctrl` 的 `s_zone[6]` | 重新采样 |
 
 实测温度为 `-99`（`TEMP_SENSOR_INVALID`）表示读数无效 —— 传感器没接好或采样失败。
 无效值不参与加热判定（该路不吸合继电器），也不往巴法云上报，屏幕显示 `--`。
+
+未启用的温室同样不往巴法云上报。**云端那条主题会停在最后一次的数值**：
+巴法云 004 传感器格式只有 `#温度`，没有「无效」语义，没法把它清空。
 | 定时任务 | `scheduler` 的 `s_tasks[8]` + **NVS**（`mzt_sched`/`tasks`） | 恢复上次设定 |
 | WiFi 凭据 | **NVS**（`mzt_wifi`/`cred`，在 `wifi_prov` 里） | 保留 |
 

@@ -21,6 +21,9 @@ extern "C" {
 /** 加热路数 */
 #define ZONE_CTRL_COUNT 6
 
+/** 六路全启用时的掩码（bit0 = 通道 1） */
+#define ZONE_ALL_MASK  ((1u << ZONE_CTRL_COUNT) - 1)
+
 /** 低于此温度视为读数无效（不可能出现的低温）：无效时该路不加热，屏幕显示为 "--" */
 #define ZONE_TEMP_INVALID  (-50.0f)
 
@@ -103,6 +106,32 @@ bool zone_ctrl_get_power(void);
 
 /** 取某一路的状态 */
 const zone_ctrl_state_t *zone_ctrl_get(int zone);
+
+/**
+ * 设置启用哪些温室（网页「启用的温室」页面用），设置后立刻存入 NVS。
+ *
+ * 未启用的路完全不参与温控：继电器强制断开，手动接管被解除 ——
+ * 也就是整机上「这块加热器不存在」。温度照常采样（调试页仍能看到读数），
+ * 但不上报巴法云、不进屏幕轮播、不在主面板显示。
+ *
+ * @param mask bit0~bit5 对应通道 1~6，1 = 启用；超出 ZONE_ALL_MASK 的位被忽略
+ */
+void zone_ctrl_set_enabled_mask(uint32_t mask);
+
+/**
+ * 取启用掩码。
+ *
+ * @return bit0~bit5 对应通道 1~6，1 = 启用
+ */
+uint32_t zone_ctrl_get_enabled_mask(void);
+
+/**
+ * 某一路是否启用。
+ *
+ * @param zone 通道序号（0 ~ ZONE_CTRL_COUNT-1）
+ * @return true 表示启用；序号越界返回 false
+ */
+bool zone_ctrl_is_enabled(int zone);
 
 /**
  * 设置某一路的手动接管状态（调试用）。
