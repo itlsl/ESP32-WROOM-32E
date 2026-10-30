@@ -5,13 +5,13 @@
  * 通道：6 路 ADC1 单端采样，GPIO 34 / 35 / 32 / 33 / 36 / 39
  *       （全在 ADC1，与 WiFi 共存不冲突；ADC2 在 WiFi 开启时不可用）
  *
- * 分压拓扑（**待原理图确认**）：
+ * 分压拓扑：
  *   3V3 ── Rp(10k) ── ADC ── NTC ── GND
  *   ADC 端电压 V = VCC * R_ntc / (Rp + R_ntc)
  *
- * 目前开发板上还没画这个电路，采样点是浮空的，因此默认走模拟模式
- * （见 temp_sensors.c 里的 TEMP_SENSOR_SIMULATE）。电路画好后把它改成 0
- * 即可切回真实采样，只需要核对 Rp 的实际阻值和 NTC 的 B 值。
+ * 目前只有温室1（GPIO36）接了真实传感器，其余通道引脚悬空。
+ * 走真实采样的通道由 temp_sensors.c 里的 `SENSOR_REAL_MASK` 逐位开启，
+ * 没开启的通道返回模拟值，避免悬空噪声参与加热判定。
  */
 
 #pragma once
@@ -24,6 +24,13 @@ extern "C" {
 
 /** 温度通道数 */
 #define TEMP_SENSOR_COUNT 6
+
+/** 无效读数：采样失败或换算越界（不可能出现的低温） */
+#define TEMP_SENSOR_INVALID  (-99.0f)
+
+/** 合理温度区间（℃）：超出视为读数错误（引脚悬空、开路、短路等） */
+#define TEMP_SENSOR_MIN_VALID_C  (-50.0f)
+#define TEMP_SENSOR_MAX_VALID_C  (100.0f)
 
 /**
  * 初始化 ADC1 单元、通道与校准句柄。

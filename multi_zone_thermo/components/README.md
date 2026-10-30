@@ -4,7 +4,7 @@
 
 | 组件 | 一句话职责 | 详细文档 |
 |------|------|------|
-| [`temp_sensors/`](temp_sensors/) | 6 路 NTC 温度采集（ADC1），含模拟模式与 NTC 换算 | [README](temp_sensors/README.md) |
+| [`temp_sensors/`](temp_sensors/) | 6 路 NTC 温度采集（ADC1），逐路切换真实采样/模拟值 | [README](temp_sensors/README.md) |
 | [`relay/`](relay/) | 6 路加热继电器 GPIO 输出，高/低电平触发可配 | [README](relay/README.md) |
 | [`zone_ctrl/`](zone_ctrl/) | 温控状态机：温度 / 目标 / 模式 / 开关的**唯一真源** | [README](zone_ctrl/README.md) |
 | [`scheduler/`](scheduler/) | 定时任务（到点开关整机）+ SNTP 网络对时 | [README](scheduler/README.md) |

@@ -108,6 +108,9 @@ OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP �
 | 模式 | `zone_ctrl` 的 `s_mode` + **NVS** | 恢复上次设定 |
 | 总开关 | `zone_ctrl` 的 `s_power` + **NVS** | 恢复上次设定 |
 | 各路实测温度/加热状态 | `zone_ctrl` 的 `s_zone[6]` | 重新采样 |
+
+实测温度为 `-99`（`TEMP_SENSOR_INVALID`）表示读数无效 —— 传感器没接好或采样失败。
+无效值不参与加热判定（该路不吸合继电器），也不往巴法云上报，屏幕显示 `--`。
 | 定时任务 | `scheduler` 的 `s_tasks[8]` + **NVS**（`mzt_sched`/`tasks`） | 恢复上次设定 |
 | WiFi 凭据 | **NVS**（`mzt_wifi`/`cred`，在 `wifi_prov` 里） | 保留 |
 

@@ -21,6 +21,9 @@ extern "C" {
 /** 加热路数 */
 #define ZONE_CTRL_COUNT 6
 
+/** 低于此温度视为读数无效（不可能出现的低温）：无效时该路不加热，屏幕显示为 "--" */
+#define ZONE_TEMP_INVALID  (-50.0f)
+
 /** 巴法云 010 的模式码 */
 #define ZONE_MODE_AUTO   0
 #define ZONE_MODE_COLD   2

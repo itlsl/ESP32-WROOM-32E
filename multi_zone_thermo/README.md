@@ -53,11 +53,16 @@ NTC 分压拓扑（**待原理图确认**）：
 ```
 3V3 ── Rp(10k) ── ADC ── NTC ── GND
 ADC 端电压 V = VCC * R_ntc / (Rp + R_ntc)
+反解：R_ntc = Rp / (VCC/V - 1)      ← 是「除」，写反了温度会反着走
 ```
 
 NTC 型号 B395010K（R25 = 10kΩ，B = 3950K）。
 
-> **当前状态：温度传感器电路还没做**，引脚浮空，`temp_sensors.c` 里的 `TEMP_SENSOR_SIMULATE` 默认为 `1`，产生「基准值 + 缓慢漂移 + 抖动」的假温度。电路画好后把它改成 `0` 即切回真实采样，只需核对 Rp 实际阻值与 NTC 的 B 值。
+> **当前状态：6 路全部走真实采样。温室1（GPIO36）已接 NTC，读数正常（室温 23~24℃）；
+> 温室2~6 引脚还悬空，读到的是 50~100℃ 的噪声，没有意义。**
+> 走哪条路径由 `temp_sensors.c` 里的 `SENSOR_REAL_MASK` 逐位决定（当前 `0x3F`，6 路全开），
+> 每接好一路就保持对应位为 1。悬空通道若走真实采样，读数是噪声，会被温控误判成低温去加热。
+> 上拉电阻 Rp 暂按 10kΩ 假定，实测后要回来校准。
 
 ---
 
@@ -69,7 +74,7 @@ multi_zone_thermo/
 │   └── README.md
 ├── components/               组件索引与依赖关系
 │   ├── README.md
-│   ├── temp_sensors/         6 路 NTC 采集（ADC1），含模拟模式与 NTC 换算
+│   ├── temp_sensors/         6 路 NTC 采集（ADC1），逐路切换真实采样/模拟值
 │   ├── relay/                6 路继电器 GPIO 输出（高/低电平触发可配）
 │   ├── zone_ctrl/            温控状态机：温度、目标、模式、开关的唯一真源
 │   ├── scheduler/            定时任务（到点开关整机）+ SNTP 网络对时
@@ -88,7 +93,7 @@ multi_zone_thermo/
 | 文档 | 内容 |
 |------|------|
 | [`components/README.md`](components/README.md) | 组件索引与依赖关系图 |
-| [`components/temp_sensors/README.md`](components/temp_sensors/README.md) | ADC1 通道表、模拟模式、NTC 换算 |
+| [`components/temp_sensors/README.md`](components/temp_sensors/README.md) | ADC1 通道表、真实/模拟路径切换、NTC 换算 |
 | [`components/relay/README.md`](components/relay/README.md) | 继电器引脚表、有效电平 |
 | [`components/zone_ctrl/README.md`](components/zone_ctrl/README.md) | 温控判据、模式规则、唯一真源约定 |
 | [`components/scheduler/README.md`](components/scheduler/README.md) | 定时任务模型、SNTP 对时、触发判定 |
@@ -270,7 +275,9 @@ APP 的 `+` 没有上限概念，可能拖到 100℃。设备侧统一在 `zone_
 
 ## 8. 已知限制与注意事项
 
-- **温度是模拟值**：NTC 电路未做，`TEMP_SENSOR_SIMULATE=1`。
+- **只有温室1 是真实温度**：温室2~6 的 NTC 还没接，读到的是 50~100℃ 的噪声值，
+  显示为 `--` 或乱跳的数字。**接线期间请保持整机总开关关闭**，避免某路噪声读到低温而误加热。
+- **上拉电阻按 10kΩ 假定**：`PULLUP_OHMS` 待实测校准，阻值不对温度会整体偏差。
 - **整机只有一个目标温度**：6 路共用，不是每路各自一个（与巴法云 010 温控器主题同语义）。
 - **目标温度上限默认 40℃**：设置页可调 0~100℃，网页「+」到上限即置灰；
   巴法云 APP 拖过上限时设备按上限执行，并回写一条报文把 APP 显示纠正回上限。

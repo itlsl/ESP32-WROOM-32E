@@ -196,6 +196,10 @@ void zone_ctrl_update(const float *temps, int n)
             s_zone[i].heating = false;
         } else if (!allow) {
             s_zone[i].heating = false;
+        } else if (s_zone[i].current < ZONE_TEMP_INVALID) {
+            /* 读数无效（传感器没接好、采样失败）：宁可不加热，
+               也不能拿一个错误温度去动作继电器 */
+            s_zone[i].heating = false;
         } else if (s_zone[i].current < s_target) {
             /* 低于目标温度就加热 */
             s_zone[i].heating = true;

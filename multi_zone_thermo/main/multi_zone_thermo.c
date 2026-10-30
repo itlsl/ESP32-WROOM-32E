@@ -10,8 +10,9 @@
  *   - 配网：BLE（官方 protocomm）+ SoftAP 网页，两条路径并存
  *   - 远程：HTTP 服务（局域网）+ MQTT（巴法云）
  *
- * 温度传感器电路还没做出来，temp_sensors 目前走模拟模式（TEMP_SENSOR_SIMULATE=1）：
- * 生成「基准值 + 分钟级漂移 + ±0.5℃ 抖动」的假温度，链路（采样→判定→上报→画屏）本身是真的。
+ * 温度采集：温室1（GPIO36）已接真实 NTC，走真实采样；
+ * 温室2~6 引脚还悬空，走模拟值（temp_sensors 里的 SENSOR_REAL_MASK 逐路开启）。
+ * 悬空通道若走真实采样，读数是噪声，会被温控误判成低温去加热，所以没接线的路一律走模拟。
  *
  * 温控判据：实测温度 < 目标温度即吸合继电器加热，≥ 目标温度一律断开（无回差）。
  * 整机只有一个目标温度，默认 25℃。
@@ -478,7 +479,11 @@ static void oled_draw(void)
     }
 
     /* 定格值：这 5 秒内不随实时采样变化，方便用户看清 */
-    snprintf(line, sizeof(line), "%.0f", s_disp_temp);
+    if (s_disp_temp < ZONE_TEMP_INVALID) {
+        snprintf(line, sizeof(line), "--");     /* 读数无效，不显示温度 */
+    } else {
+        snprintf(line, sizeof(line), "%.0f", s_disp_temp);
+    }
     draw_temp_value(&s_u8g2, OLED_COL1_END + 1, 127 - OLED_COL1_END - 2, OLED_VALUE_Y, line,
                     s_big_fonts, (int)(sizeof(s_big_fonts) / sizeof(s_big_fonts[0])),
                     u8g2_font_ncenB14_tf, true);
@@ -646,6 +651,9 @@ void app_main(void)
             if (bemfa_mqtt_is_connected()) {
                 /* 6 路传感器主题：#温度（004 传感器类型的数据格式） */
                 for (int i = 0; i < n_temps; i++) {
+                    if (temps[i] < ZONE_TEMP_INVALID) {
+                        continue;   /* 读数无效，不往云端发 -99 */
+                    }
                     char payload[32];
                     snprintf(payload, sizeof(payload), "#%.1f", temps[i]);
                     esp_err_t err = bemfa_mqtt_publish_to(s_channel_topics[i], payload);
