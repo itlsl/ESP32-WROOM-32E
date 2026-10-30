@@ -9,3 +9,4 @@ dependencies:
     version: a549a13b13b5fd568111557c1dd7ca3d06fbe21a
   espressif/network_provisioning: '*'
   espressif/mqtt: '*'
+  espressif/cjson: '*'

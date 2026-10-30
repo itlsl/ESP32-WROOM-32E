@@ -11,6 +11,7 @@
 | [`wifi_prov/`](wifi_prov/) | WiFi 连接与配网（BLE + SoftAP 网页），含断网兜底热点 | [README](wifi_prov/README.md) |
 | [`web_server/`](web_server/) | HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal | [README](web_server/README.md) |
 | [`bemfa_mqtt/`](bemfa_mqtt/) | 巴法云 MQTT 接入（上报 + 收下行指令） | [README](bemfa_mqtt/README.md) |
+| [`bemfa_timer/`](bemfa_timer/) | 巴法云定时表同步（网页与 APP 两端定时一致） | [README](bemfa_timer/README.md) |
 
 ## 依赖关系
 
@@ -30,6 +31,9 @@
            │                       │
            └───────────────────────┼───────────► web_server
                             （只读 zone_ctrl 的状态）
+                                   │
+                                   └──► bemfa_timer ──► scheduler
+                                        （云端定时表 ↔ 本地任务表）
 ```
 
 - **依赖方向单一**：外层依赖内层，核心逻辑（`zone_ctrl`）不依赖任何框架组件。
@@ -39,6 +43,8 @@
   `zone_ctrl` 内部只做判定并调 `relay`。
 - **`scheduler` 依赖 `zone_ctrl`**：定时到点时调 `zone_ctrl_set_power()` 开关整机，
   不自己碰继电器 —— 手动接管状态也在 `zone_ctrl` 里，绕过它会被温控判定覆盖掉。
+- **`bemfa_timer` 夹在 `web_server` 与 `scheduler` 之间**：网页的定时增删改都走它，
+  由它先改云端再改本地 `scheduler` 的任务表，保证网页与巴法云 APP 两端的定时一致。
 
 ## 约定
 

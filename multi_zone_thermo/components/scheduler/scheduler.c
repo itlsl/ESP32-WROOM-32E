@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "esp_netif_sntp.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -43,6 +44,25 @@ typedef struct {
 
 static sched_task_t s_tasks[SCHED_MAX_TASKS];
 static int s_task_count;
+
+/* 任务表锁：网页处理器与云端同步任务会同时改这张表 */
+static SemaphoreHandle_t s_lock;
+
+/** 锁住任务表 */
+static void lock(void)
+{
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+    }
+}
+
+/** 释放任务表锁 */
+static void unlock(void)
+{
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
+}
 
 /* 每条任务上次触发的时刻（time_t 秒），用于防止同一秒重复触发 */
 static time_t s_last_run[SCHED_MAX_TASKS];
@@ -156,6 +176,14 @@ static void check_tasks(time_t now)
         return;
     }
 
+    /* 先在锁内挑出到点的任务，再在锁外执行：
+       zone_ctrl_set_power() 会写 NVS，放在锁里会把网页处理器堵住。 */
+    sched_task_t due[SCHED_MAX_TASKS];
+    int idx[SCHED_MAX_TASKS];
+    int n = 0;
+
+    lock();
+
     /* tm_wday: 0=周日 … 6=周六，与 SCHED_DAY_* 的位序一致 */
     uint8_t today_bit = (uint8_t)(1u << tm.tm_wday);
 
@@ -175,10 +203,17 @@ static void check_tasks(time_t now)
             continue;
         }
         s_last_run[i] = now;
+        due[n] = *t;
+        idx[n] = i;
+        n++;
+    }
 
-        ESP_LOGI(TAG, "定时任务 %d 触发：%02d:%02d:%02d → %s", i,
-                 t->hour, t->minute, t->second, t->on ? "开机" : "关机");
-        zone_ctrl_set_power(t->on);
+    unlock();
+
+    for (int i = 0; i < n; i++) {
+        ESP_LOGI(TAG, "定时任务 %d 触发：%02d:%02d:%02d → %s", idx[i],
+                 due[i].hour, due[i].minute, due[i].second, due[i].on ? "开机" : "关机");
+        zone_ctrl_set_power(due[i].on);
     }
 }
 
@@ -201,6 +236,14 @@ static void sched_task(void *arg)
 
 esp_err_t scheduler_init(void)
 {
+    if (s_lock == NULL) {
+        s_lock = xSemaphoreCreateMutex();
+        if (s_lock == NULL) {
+            ESP_LOGE(TAG, "任务表锁创建失败");
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
     memset(s_tasks, 0, sizeof(s_tasks));
     memset(s_last_run, 0, sizeof(s_last_run));
     s_task_count = 0;
@@ -293,11 +336,13 @@ int scheduler_get_tasks(sched_task_t *out, int max)
     if (out == NULL || max <= 0) {
         return 0;
     }
+    lock();
     int n = s_task_count;
     if (n > max) {
         n = max;
     }
     memcpy(out, s_tasks, (size_t)n * sizeof(sched_task_t));
+    unlock();
     return n;
 }
 
@@ -312,7 +357,10 @@ esp_err_t scheduler_add_task(const sched_task_t *task)
     if (task->days == 0 || (task->days & ~SCHED_DAILY) != 0) {
         return ESP_ERR_INVALID_ARG;
     }
+
+    lock();
     if (s_task_count >= SCHED_MAX_TASKS) {
+        unlock();
         return ESP_ERR_NO_MEM;
     }
 
@@ -320,6 +368,7 @@ esp_err_t scheduler_add_task(const sched_task_t *task)
     s_last_run[s_task_count] = 0;
     s_task_count++;
     store_save();
+    unlock();
 
     ESP_LOGI(TAG, "新增定时任务 %d：%02d:%02d:%02d → %s", s_task_count - 1,
              task->hour, task->minute, task->second, task->on ? "开机" : "关机");
@@ -328,7 +377,9 @@ esp_err_t scheduler_add_task(const sched_task_t *task)
 
 esp_err_t scheduler_remove_task(int index)
 {
+    lock();
     if (index < 0 || index >= s_task_count) {
+        unlock();
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -340,6 +391,7 @@ esp_err_t scheduler_remove_task(int index)
     memset(&s_tasks[s_task_count], 0, sizeof(s_tasks[s_task_count]));
     s_last_run[s_task_count] = 0;
     store_save();
+    unlock();
 
     ESP_LOGI(TAG, "删除定时任务 %d，剩余 %d 条", index, s_task_count);
     return ESP_OK;
@@ -347,10 +399,36 @@ esp_err_t scheduler_remove_task(int index)
 
 esp_err_t scheduler_set_enabled(int index, bool enabled)
 {
+    lock();
     if (index < 0 || index >= s_task_count) {
+        unlock();
         return ESP_ERR_INVALID_ARG;
     }
     s_tasks[index].enabled = enabled;
     store_save();
+    unlock();
+    return ESP_OK;
+}
+
+esp_err_t scheduler_update_task(int index, const sched_task_t *task)
+{
+    if (task == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (task->hour > 23 || task->minute > 59 || task->second > 59) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (task->days == 0 || (task->days & ~SCHED_DAILY) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    lock();
+    if (index < 0 || index >= s_task_count) {
+        unlock();
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_tasks[index] = *task;
+    store_save();
+    unlock();
     return ESP_OK;
 }

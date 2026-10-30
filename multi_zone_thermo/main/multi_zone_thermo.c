@@ -37,6 +37,7 @@
 #include "wifi_prov.h"
 #include "web_server.h"
 #include "bemfa_mqtt.h"
+#include "bemfa_timer.h"
 #include "bemfa_key.h"   /* 巴法云私钥，本地私有文件，不入 git */
 #include "temp_sensors.h"
 #include "zone_ctrl.h"
@@ -173,6 +174,9 @@ static float s_cloud_target;
 static bool  s_cloud_power;
 static bool  s_cloud_valid;
 
+/* 定时同步任务是否已启动（等巴法云连上再起） */
+static bool  s_timer_sync_started;
+
 /**
  * 把整机状态（开关 / 模式 / 目标温度）同步到巴法云 010 温控器主题。
  *
@@ -239,6 +243,20 @@ static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
         return;
     }
 
+    /* 云端定时到点下发的就是纯 "on"（2 字节，不带模式与温度）：
+       按当前设定开机即可，别当成无法识别的报文丢掉 ——
+       丢掉的话 APP 里的「打开设备」定时到点后设备根本不会开机。 */
+    if (strcmp(payload, "on") == 0) {
+        zone_ctrl_set_power(true);
+        s_cloud_mode = zone_ctrl_get_mode();
+        s_cloud_target = zone_ctrl_get_target();
+        s_cloud_power = true;
+        s_cloud_valid = true;
+        ESP_LOGI(TAG, "巴法云下发: 开（云端定时触发），模式 %d，目标 %.0f℃",
+                 s_cloud_mode, s_cloud_target);
+        return;
+    }
+
     if (strncmp(payload, "on#", 3) != 0) {
         ESP_LOGW(TAG, "巴法云下发: 无法识别的报文 [%s]", payload);
         return;
@@ -278,6 +296,19 @@ static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
            强制补发一次当前状态，把 APP 上的显示纠正回来。 */
         s_cloud_valid = false;
     }
+}
+
+/**
+ * 外网是否可用：巴法云连上了就说明 DNS 与路由都通了。
+ *
+ * 定时同步只在这种时候才发 HTTP 请求 ——
+ * 连接中途失败会踩 lwIP 的 select 信号量坑（esp-idf issue #242 / #14957）。
+ *
+ * @return true 外网可用
+ */
+static bool cloud_online(void)
+{
+    return bemfa_mqtt_is_connected();
 }
 
 /* ---------------- OLED 绘制 ---------------- */
@@ -595,6 +626,15 @@ void app_main(void)
     /* 巴法云下发的指令（010 温控器主题）走这里 */
     bemfa_mqtt_set_command_handler(on_bemfa_command, NULL);
 
+    /* 巴法云定时同步：web 端与 APP 端的定时表要一致。
+       私钥只在这里注入一次，组件内部不接触凭据。
+       同步任务要等网络起来才能启动 —— lwIP 没初始化时发 HTTP 会直接断言重启；
+       「外网可用」的判断借巴法云的连接状态：连上了才说明 DNS 与路由都通了。 */
+    if (strlen(CONFIG_MZT_BEMFA_TOPIC) > 0) {
+        bemfa_timer_set_credentials(BEMFA_CLIENT_ID, CONFIG_MZT_BEMFA_TOPIC);
+        bemfa_timer_set_online_check(cloud_online);
+    }
+
     /* --- WiFi 与配网 --- */
     ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL));
 
@@ -644,6 +684,13 @@ void app_main(void)
            APP 里的显示跟着变；反之 APP 改的值网页本来就直接读 zone_ctrl，
            显示自然同步。状态没变时这里不做任何网络动作。 */
         sync_state_to_cloud();
+
+        /* 定时同步任务等巴法云连上再起：那时 DNS 与外网都确认可用，
+           发 HTTPS 请求不会踩连接中途失败的坑 */
+        if (!s_timer_sync_started && cloud_online()) {
+            s_timer_sync_started = true;
+            bemfa_timer_start();
+        }
 
         if (now - last_mqtt >= MQTT_REPORT_INTERVAL_MS) {
             last_mqtt = now;

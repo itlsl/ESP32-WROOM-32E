@@ -16,7 +16,7 @@
 | 多路加热 | 6 路继电器（GPIO13/14/27/17/18/19，高电平触发），按「实测 < 目标 → 吸合」判定 |
 | OLED 显示 | SSD1306 128×64，实时显示 WiFi 名、IP、目标温度、当前温区实测温度与加热状态 |
 | 局域网网页 | 仪表盘 + 温控卡片 + 定时设置 + WiFi 切换，端口 80 |
-| 定时开关 | 到点自动开关整机温控（每天或指定星期），时间取自网络 SNTP 对时 |
+| 定时开关 | 到点自动开关整机温控（每天或指定星期），时间取自网络 SNTP 对时；**网页与巴法云 APP 两端的定时表双向同步** |
 | 云端控制 | 巴法云 MQTT：手机 APP 可改模式 / 目标温度 / 开关机，6 路温度分别上报 |
 | 自恢复 | 断网自动退避重连；连续断网 30 秒自动开备用热点供重新填凭据 |
 
@@ -81,7 +81,8 @@ multi_zone_thermo/
 │   ├── wifi_prov/            WiFi 连接与配网（BLE + SoftAP 网页 + 断网兜底热点）
 │   │   └── captive_dns.c     captive portal 的 DNS 劫持
 │   ├── web_server/           HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal
-│   └── bemfa_mqtt/           巴法云 MQTT 客户端
+│   ├── bemfa_mqtt/           巴法云 MQTT 客户端
+│   └── bemfa_timer/          巴法云定时表同步（网页 ↔ APP）
 ├── partitions.csv            分区表（app 3MB，BLE 协议栈装不进 1MB）
 ├── sdkconfig                 实际生效的配置（团队共享，入库）
 ├── sdkconfig.defaults        可复现的基线配置
@@ -100,6 +101,7 @@ multi_zone_thermo/
 | [`components/wifi_prov/README.md`](components/wifi_prov/README.md) | 三条恢复路径、单射频约束、备用热点 |
 | [`components/web_server/README.md`](components/web_server/README.md) | 路由表、页面状态机、httpd 限制 |
 | [`components/bemfa_mqtt/README.md`](components/bemfa_mqtt/README.md) | 巴法云三条硬规矩、上下行格式 |
+| [`components/bemfa_timer/README.md`](components/bemfa_timer/README.md) | 定时同步为什么走 HTTP、同步规则、踩过的坑 |
 | [`main/README.md`](main/README.md) | 初始化顺序、周期任务、OLED 版面、协议解析 |
 
 **数据流**：`temp_sensors` 读数 → `zone_ctrl` 判定并驱动 `relay` → `web_server` 与 `bemfa_mqtt` 只读 `zone_ctrl` 的状态。
@@ -150,9 +152,9 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 | `/api/power?on=1\|0` | 整机开关，关掉时所有继电器立即断开 |
 | `/api/relay?zone=1&state=0` | 手动接管某路继电器（调试用）：zone 1~6，state 0 自动 / 1 强制开 / 2 强制关；zone=0 表示全部路 |
 | `/api/timer` | 定时任务列表 + 设备当前时间 + 是否已校时 |
-| `/api/timer/add?on=1&hour=8&min=30&sec=0&days=127` | 添加定时：on 1 开机 / 0 关机，days 是星期位掩码（127=每天） |
-| `/api/timer/del?index=0` | 删除一条定时 |
-| `/api/timer/toggle?index=0&en=1` | 启用 / 停用一条定时 |
+| `/api/timer/add?on=1&hour=8&min=30&sec=0&days=127` | 添加定时：on 1 开机 / 0 关机，days 是星期位掩码（127=每天）。**同时推送到巴法云 APP** |
+| `/api/timer/del?index=0` | 删除一条定时（云端与本地一起删） |
+| `/api/timer/toggle?index=0&en=1` | 启用 / 停用一条定时（云端与本地一起改） |
 | `/*` | captive portal 兜底：把手机的探测请求 302 到配网页 |
 
 ### 继电器调试（手动接管）
@@ -187,6 +189,20 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 - **时间**：时 / 分 / 秒三级，精度 1 秒（检查周期 1 秒，最大误差 1 秒）。
 - 最多 8 条，可临时停用、可删除，掉电保存。
 - 页面上有「**1 分钟后测试**」按钮，用设备自己的时间算，方便当场验证。
+
+**网页与巴法云 APP 的定时表双向同步**（见 [`components/bemfa_timer/`](components/bemfa_timer/README.md)）：
+
+| 操作 | 结果 | 延迟 |
+|------|------|------|
+| 网页加定时 | APP 定时列表出现 | 即时（推云端成功即可见） |
+| 网页删 / 启停定时 | APP 同步变化 | 即时 |
+| APP 加 / 删定时 | 网页同步变化 | ≤ 60 秒（设备轮询云端） |
+
+- 定时表存在**巴法云云端**，APP 直接读写那张表；MQTT 只负责到点下发 `on` / `off`。
+  所以同步走的是巴法云的**定时 HTTP 接口**，不是 MQTT。
+- 网页加定时时如果外网不通，会先记在本地（列表里标「未同步」），联网后自动补推。
+- 删改定时要求云端先成功，云端失败则整个操作失败 —— 避免两边分叉。
+- 断网时定时**照样按本地表执行**，联网后自动与云端对齐。
 
 **设备时间来自网络对时（SNTP，北京时间）**：联网后自动校时，
 没对上时间之前定时任务不会执行，页面顶部会显示「尚未校时」。

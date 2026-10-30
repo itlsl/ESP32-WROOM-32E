@@ -43,6 +43,7 @@ typedef struct {
     uint8_t second;   /**< 触发时刻的秒（0~59） */
     uint8_t days;     /**< 星期位掩码，SCHED_DAILY 表示每天 */
     bool    enabled;  /**< 是否启用 */
+    int32_t cloud_id; /**< 巴法云定时 ID；0 = 还没推上云端 */
 } sched_task_t;
 
 /**
@@ -107,6 +108,18 @@ esp_err_t scheduler_remove_task(int index);
  * @return ESP_OK 成功；ESP_ERR_INVALID_ARG 序号越界
  */
 esp_err_t scheduler_set_enabled(int index, bool enabled);
+
+/**
+ * 按序号覆盖一条定时任务。
+ *
+ * 同步巴法云定时表时用：云端改了什么，本地整条跟着改
+ * （包括 cloud_id —— 那是云端给这条任务的唯一编号）。
+ *
+ * @param index 任务序号
+ * @param task  新的任务内容
+ * @return ESP_OK 成功；ESP_ERR_INVALID_ARG 序号越界或内容不合法
+ */
+esp_err_t scheduler_update_task(int index, const sched_task_t *task);
 
 #ifdef __cplusplus
 }

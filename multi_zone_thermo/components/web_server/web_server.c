@@ -30,6 +30,7 @@
 #include "wifi_prov.h"
 #include "web_server.h"
 #include "bemfa_mqtt.h"
+#include "bemfa_timer.h"
 #include "scheduler.h"
 #include "zone_ctrl.h"
 
@@ -750,7 +751,7 @@ static const char *PAGE_TIMER_HTML =
     "var on=!!t.on;"
     "return '<div class=\"ti'+(t.en?'':' off')+'\"><div class=\"info\"><b>'+"
     "pad(t.h)+':'+pad(t.m)+':'+pad(t.s)+'</b><span>'+"
-    "(on?'打开设备':'关闭设备')+' · '+dtext(t.days)+'</span></div>'"
+    "(on?'打开设备':'关闭设备')+' · '+dtext(t.days)+(t.cloud?'':' · 未同步')+'</span></div>'"
     "+'<button class=\"sw'+(t.en?' on':'')+'\" onclick=\"tog('+t.i+','+(t.en?0:1)+')\">'+"
     "(t.en?'已启用':'已停用')+'</button>'"
     "+'<button class=\"del\" onclick=\"del('+t.i+')\">删除</button></div>';}"
@@ -780,8 +781,10 @@ static const char *PAGE_TIMER_HTML =
     ".then(function(r){return r.json();}).then(function(d){"
     "if(d.ok){alert('已添加测试定时：'+pad(h)+':'+pad(m)+':'+pad(c)+' 将执行');load();}"
     "else{alert(d.msg||'添加失败');}});}"
-    "function del(i){fetch('/api/timer/del?index='+i).then(load);}"
-    "function tog(i,en){fetch('/api/timer/toggle?index='+i+'&en='+en).then(load);}"
+    "function del(i){fetch('/api/timer/del?index='+i).then(function(r){return r.json();})"
+    ".then(function(d){if(d.ok){load();}else{alert(d.msg||'删除失败');}});}"
+    "function tog(i,en){fetch('/api/timer/toggle?index='+i+'&en='+en).then(function(r){return r.json();})"
+    ".then(function(d){if(d.ok){load();}else{alert(d.msg||'操作失败');}});}"
     "init();load();setInterval(load,5000);"
     "</script></body></html>";
 
@@ -1382,10 +1385,11 @@ static esp_err_t timer_list_handler(httpd_req_t *req)
     for (int i = 0; i < n; i++) {
         off += snprintf(json + off, sizeof(json) - off,
                         "%s{\"i\":%d,\"on\":%d,\"h\":%u,\"m\":%u,\"s\":%u,"
-                        "\"days\":%u,\"en\":%d}",
+                        "\"days\":%u,\"en\":%d,\"cloud\":%d}",
                         i ? "," : "", i, tasks[i].on ? 1 : 0,
                         tasks[i].hour, tasks[i].minute, tasks[i].second,
-                        tasks[i].days, tasks[i].enabled ? 1 : 0);
+                        tasks[i].days, tasks[i].enabled ? 1 : 0,
+                        tasks[i].cloud_id != 0 ? 1 : 0);
     }
     snprintf(json + off, sizeof(json) - off, "]}");
 
@@ -1398,6 +1402,9 @@ static esp_err_t timer_list_handler(httpd_req_t *req)
  * GET /api/timer/add —— 添加一条定时任务。
  *
  * 参数：on（1 开机 / 0 关机）、hour、min、sec、days（星期位掩码）。
+ *
+ * 定时是 web 端与巴法云 APP 端共用的：新增时同时写进云端的定时表，
+ * APP 上立刻就能看到（云端推不上去时先记本地，联网后由同步任务补推）。
  */
 static esp_err_t timer_add_handler(httpd_req_t *req)
 {
@@ -1410,9 +1417,10 @@ static esp_err_t timer_add_handler(httpd_req_t *req)
         .second = (uint8_t)query_int(req, "sec", 0),
         .days = (uint8_t)query_int(req, "days", SCHED_DAILY),
         .enabled = true,
+        .cloud_id = 0,
     };
 
-    esp_err_t err = scheduler_add_task(&t);
+    esp_err_t err = bemfa_timer_add(&t);
     if (err != ESP_OK) {
         char json[96];
         snprintf(json, sizeof(json),
@@ -1434,15 +1442,21 @@ static esp_err_t timer_add_handler(httpd_req_t *req)
 
 /**
  * GET /api/timer/del?index=0 —— 删除一条定时任务。
+ *
+ * 云端与本地一起删：云端删不掉就不删本地，保持两边一致。
  */
 static esp_err_t timer_del_handler(httpd_req_t *req)
 {
     log_req(req);
 
     int index = query_int(req, "index", -1);
-    esp_err_t err = scheduler_remove_task(index);
+    esp_err_t err = bemfa_timer_remove(index);
     if (err != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "序号越界");
+        char json[96];
+        snprintf(json, sizeof(json), "{\"ok\":false,\"msg\":\"%s\"}",
+                 err == ESP_ERR_INVALID_ARG ? "序号越界" : "云端删除失败，稍后重试");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, json);
         return ESP_OK;
     }
 
@@ -1462,9 +1476,13 @@ static esp_err_t timer_toggle_handler(httpd_req_t *req)
 
     int index = query_int(req, "index", -1);
     int en = query_int(req, "en", 1);
-    esp_err_t err = scheduler_set_enabled(index, en != 0);
+    esp_err_t err = bemfa_timer_set_enabled(index, en != 0);
     if (err != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "序号越界");
+        char json[96];
+        snprintf(json, sizeof(json), "{\"ok\":false,\"msg\":\"%s\"}",
+                 err == ESP_ERR_INVALID_ARG ? "序号越界" : "云端操作失败，稍后重试");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, json);
         return ESP_OK;
     }
 

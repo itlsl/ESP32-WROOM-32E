@@ -14,6 +14,7 @@
 | `hour` / `minute` / `second` | 触发时刻（0~23 / 0~59 / 0~59） |
 | `days` | 星期位掩码：bit0=周日 … bit6=周六，`SCHED_DAILY`(0x7F)=每天 |
 | `enabled` | 是否启用 |
+| `cloud_id` | 巴法云那边这条任务的 ID；**0 = 还没推上云端**，同步时受保护不会被删 |
 
 最多 8 条（`SCHED_MAX_TASKS`），超出返回 `ESP_ERR_NO_MEM`。
 
@@ -34,7 +35,12 @@ int       scheduler_get_tasks(sched_task_t *out, int max);
 esp_err_t scheduler_add_task(const sched_task_t *task);
 esp_err_t scheduler_remove_task(int index);
 esp_err_t scheduler_set_enabled(int index, bool enabled);
+esp_err_t scheduler_update_task(int index, const sched_task_t *task);  /* 整条覆盖（同步用） */
 ```
+
+网页的 `/api/timer/*` **不直接调本组件的增删改**，而是走 `bemfa_timer` ——
+它负责先把改动推到巴法云，云端成功后才落到本地任务表，保证网页与 APP 两端一致。
+本组件的增删改接口是给 `bemfa_timer` 与同步逻辑用的。
 
 ## 触发判定
 
@@ -77,6 +83,12 @@ blob 长度与结构体大小不一致（旧固件写下的）同样按「没有
 - **定时到点关机后不会自己开机**：要恢复加热得去主面板、APP 或定时任务里重新打开
   （与巴法云 APP 的行为一致）。
 - **定时的开关会写 NVS**：整机开关本来就是持久化设定，定时触发后重启仍保持关机状态。
+- **任务表有互斥锁**：网页处理器（经 `bemfa_timer`）与每秒检查任务会同时访问任务表，
+  `scheduler_get_tasks` / `add` / `remove` / `set_enabled` / `update` 全部加锁。
+  `check_tasks` 先在锁内挑出到点的任务，再在锁外执行 ——
+  `zone_ctrl_set_power()` 要写 NVS，放在锁里会把网页处理器堵住。
+- **`cloud_id` 是同步的锚点**：云端定时有 ID、本地没有，而 `addTime` 推完不回 ID，
+  只能推完再拉一次列表按内容认领。没有 `cloud_id` 的任务会在下一轮同步补推。
 
 ## 相关文件
 
