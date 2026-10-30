@@ -24,8 +24,9 @@
 
 /* 哪些通道走真实 NTC 采样：bit0=温室1(GPIO36)、bit1=温室2(GPIO39)……
    未接线的通道引脚悬空，真实读数只是噪声，改走模拟值；
-   每接好一路就把对应的位置 1。 */
-#define SENSOR_REAL_MASK   0x3F
+   每接好一路就把对应的位置 1。
+   当前板子还没做好，没有接入实物传感器，6 路全走模拟值。 */
+#define SENSOR_REAL_MASK   0x00
 
 /* 无效读数的告警限流：采样周期 2 秒，不限流会刷屏 */
 #define INVALID_LOG_EVERY   30
@@ -164,8 +165,11 @@ esp_err_t temp_sensors_init(void)
         }
     }
 
-    ESP_LOGI(TAG, "温度采集就绪：%d 路 ADC1，真实采样 %d 路（温室 %s），其余走模拟",
-             TEMP_SENSOR_COUNT, real_cnt, real_list);
+    ESP_LOGI(TAG, "温度采集就绪：%d 路 ADC1，真实采样 %d 路%s%s，其余走模拟",
+             TEMP_SENSOR_COUNT, real_cnt,
+             real_cnt ? "（温室 " : "",
+             real_cnt ? real_list : "",
+             real_cnt ? "）" : "");
     return ESP_OK;
 }
 

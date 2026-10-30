@@ -386,6 +386,18 @@ static const char *PAGE_DASHBOARD_HTML =
     "font-size:22px;margin:0 auto 6px}"
     ".cm.on{color:#0071e3;font-weight:600}"
     ".cm.on .ci{background:#a9c0e6;color:#fff}" \
+    /* 定时设置入口：与设置页「最高温度」那一行同款（.mrow） */
+    ".mrow{display:flex;align-items:center;gap:12px;padding:16px}" \
+    ".mrow .lb{flex:1;min-width:0}" \
+    ".mrow .lb b{display:block;font-size:16px;font-weight:600}" \
+    ".mrow .lb span{display:block;font-size:13px;color:#86868b;margin-top:3px}" \
+    ".mrow .ar{color:#c7c7cc;font-size:20px}" \
+    ".tlink{text-decoration:none;color:inherit}" \
+    ".tlink:active{background:#f2f2f7}" \
+    ".tlink .ti{width:36px;height:36px;border-radius:11px;flex:none;display:flex;"
+    "align-items:center;justify-content:center;font-size:18px;"
+    "background:linear-gradient(135deg,#eaf3ff,#d3e6ff);"
+    "box-shadow:0 2px 5px rgba(0,113,227,.20)}" \
     ".meta{padding:14px 16px;font-size:13px;color:#86868b;line-height:1.9}" \
     ".dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:#c7c7cc}" \
     ".dot.g{background:#34c759}" \
@@ -428,17 +440,14 @@ static const char *PAGE_DASHBOARD_HTML =
     "<div class=\"cm\" id=\"m3\" onclick=\"setmode(3)\"><div class=\"ci\">☀</div>制热</div>"
     "<div class=\"cm\" id=\"m5\" onclick=\"setmode(5)\"><div class=\"ci\">◐</div>节能</div>"
     "</div>"
-    "</div></div>"
-    /* 定时设置入口：放在温室配置卡片下面 */
-    "<div class=\"card\" style=\"margin-top:14px\">"
-    "<a href=\"/timer\" style=\"display:flex;align-items:center;gap:12px;"
-    "padding:16px;text-decoration:none;color:inherit\">"
-    "<span style=\"font-size:22px\">⏰</span>"
-    "<span style=\"flex:1;min-width:0\">"
-    "<b style=\"display:block;font-size:16px;font-weight:600\">定时设置</b>"
-    "<span style=\"display:block;font-size:13px;color:#86868b;margin-top:3px\">"
-    "到点自动开关整机温控</span></span>"
-    "<span style=\"color:#c7c7cc;font-size:20px\">›</span></a></div>"
+    "</div>"
+    "</div>"
+    /* 定时设置入口：独立成一张卡，只在「温室配置」页签里出现 */
+    "<div class=\"card hide\" id=\"vt\" style=\"margin-top:14px\">"
+    "<a class=\"mrow tlink\" href=\"/timer\">"
+    "<div class=\"ti\">⏰</div>"
+    "<div class=\"lb\"><b>定时设置</b><span>到点自动开关整机温控</span></div>"
+    "<div class=\"ar\">›</div></a></div>"
     "<div class=\"card\" style=\"margin-top:14px\"><div class=\"meta\">"
     "<div><span class=\"dot g\" id=\"dw\"></span>WiFi <span id=\"mw\">--</span></div>"
     "<div><span class=\"dot\" id=\"dm\"></span>MQTT <span id=\"mm\">--</span></div>"
@@ -450,6 +459,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "function tab(k){"
     "document.getElementById('vd').className=(k==='d'?'':'hide');"
     "document.getElementById('vc').className=(k==='c'?'':'hide');"
+    "document.getElementById('vt').className=(k==='c'?'':'hide');"
     "document.getElementById('t1').className=(k==='d'?'on':'');"
     "document.getElementById('t2').className=(k==='c'?'on':'');"
     "document.getElementById('tg').style.display=(k==='c'?'none':'');}"
@@ -502,6 +512,8 @@ static const char *PAGE_DASHBOARD_HTML =
     "if(d.state==='success'||d.state==='connecting'){location.href='/'+d.state;}"
     "});}"
     "load();setInterval(load,4000);"
+    /* 带 ?tab=c 进来时直接切到「温室配置」页签（定时设置页的返回链接用得上） */
+    "if(/[?&]tab=c/.test(location.search)){tab('c');}"
     "document.getElementById('sw').onclick=function(){location.href='/settings';};"
     "</script></body></html>";
 
@@ -544,10 +556,6 @@ static const char *PAGE_SETTINGS_HTML =
     "<button id=\"mup\" onclick=\"mstep(1)\">+</button>"
     "</div></div>"
     "<div class=\"card\">"
-    "<a class=\"ent\" href=\"/timer\">"
-    "<div class=\"ei\">⏰</div>"
-    "<div class=\"et\"><b>定时设置</b><span>到点自动开关整机温控</span></div>"
-    "<div class=\"ar\">›</div></a>"
     "<a class=\"ent\" href=\"/wifi-setup\">"
     "<div class=\"ei\">📶</div>"
     "<div class=\"et\"><b>WiFi 配置</b><span>查看当前网络、切换到别的路由器</span></div>"
@@ -685,7 +693,7 @@ static const char *PAGE_TIMER_HTML =
     ".warn{margin-bottom:14px;padding:11px 14px;border-radius:10px;"
     "background:#fff8e1;color:#8a6d00;font-size:13px;line-height:1.6}"
     "</style></head><body><div class=\"wrap\">"
-    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
+    "<a class=\"lk\" href=\"/?tab=c\">← 返回主面板</a>"
     "<h1>定时设置</h1>"
     "<p class=\"sub\">到点自动开关整机温控</p>"
     "<div class=\"card\" style=\"margin-bottom:14px\"><div class=\"ti\">"
