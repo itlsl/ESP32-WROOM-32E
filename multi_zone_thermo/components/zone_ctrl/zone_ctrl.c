@@ -311,11 +311,16 @@ int zone_ctrl_get_mode(void)
  *
  * 关闭时立即断开全部继电器；重新打开后由下一次温控判定决定是否加热。
  *
+ * 「关 → 开」跳变时顺手清掉手动接管：重新打开整机温控就等于交回温控控制，
+ * 否则调试期强制开着的那些路会一直按手动状态走，温度到了也不停。
+ *
  * @param on true 开机，false 关机
  */
 void zone_ctrl_set_power(bool on)
 {
+    bool was_on = s_power;
     s_power = on;
+
     if (!on) {
         for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
             /* 手动接管优先于整机开关：调试中强制开着的路保持吸合 */
@@ -325,7 +330,16 @@ void zone_ctrl_set_power(bool on)
             s_zone[i].heating = false;
             relay_set(i, false);
         }
+    } else if (!was_on) {
+        for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
+            if (s_manual[i] != ZONE_MANUAL_AUTO) {
+                s_manual[i] = ZONE_MANUAL_AUTO;
+                ESP_LOGI(TAG, "通道 %d 手动接管已解除，交回温控", i + 1);
+            }
+        }
+        /* 继电器不在这动：该加热哪一路由下一次温控判定说了算（2 秒内） */
     }
+
     store_save();
 }
 
