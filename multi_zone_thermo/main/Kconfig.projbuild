@@ -1,73 +1,43 @@
 menu "multi_zone_thermo"
 
-config MZT_BEMFA_TOPIC
-    string "巴法云设备主题（控制/在线）"
-    default "5h70D7en6010"
+menu "阿里云物联网平台接入"
+
+config MZT_ALIYUN_BROKER
+    string "阿里云 broker 地址"
+    default "iot-06z00ib7yk3zhca.mqtt.iothub.aliyuncs.com"
     help
-        巴法云（cloud.bemfa.com）控制台里这个设备的主题名。
+        阿里云物联网平台的 MQTT 接入地址，在实例的「接入准备」页面可以看到。
 
-        这条主题是设备的「控制通道」：APP 里的 010 温控器卡片对应它，
-        设备订阅它来接收云端下发的开关机 / 模式 / 目标温度指令，
-        同时巴法云靠「设备有订阅」来判定它在线。
-
-        主题名不是凭据，可以入库。留空则完全不启用 MQTT（设备只走局域网网页）。
-
-config MZT_BEMFA_BROKER
-    string "巴法云服务器地址"
-    default "mqtt.bemfa.com"
-    help
-        巴法云的 MQTT 服务器地址。一般不用改。
-
-config MZT_BEMFA_PORT
-    int "巴法云端口"
-    default 9501
+config MZT_ALIYUN_PORT
+    int "阿里云端口"
+    default 1883
     range 1 65535
     help
-        普通端口 9501；要用 TLS 加密连接改成 9503。
+        明文直连用 1883，TLS 直连用 8883。
+        阿里云在 1883 上也接受 TLS（securemode=2），这种组合要把下面两个开关都按 TLS 配。
 
-comment "温度通道上报主题（每个 NTC 通道一个巴法云主题）"
-
-config MZT_BEMFA_TOPIC_CH1
-    string "温度通道 1 主题"
-    default "WFXu6O7me004"
+config MZT_ALIYUN_USE_TLS
+    int "使用 TLS 加密连接（1=是，0=否）"
+    default 0
+    range 0 1
     help
-        GPIO34 上那颗 NTC 的上报主题。
+        填 1 后用 mqtts:// 连接并校验服务器证书。
+        填 0 则明文传输，设备密钥算出的签名会裸奔在网络上。
 
-        6 路通道各自对应巴法云里的一个「传感器」设备（主题名末三位是设备类型码，
-        004 = 传感器），在 APP 里各占一张卡片。
-        通道顺序：GPIO 34 / 35 / 32 / 33 / 36 / 39。
+        这里用 int 而不是 bool：bool 关掉时 sdkconfig.h 里不会生成宏，
+        代码里就没法直接引用它。
 
-config MZT_BEMFA_TOPIC_CH2
-    string "温度通道 2 主题"
-    default "867pwbulz004"
+config MZT_ALIYUN_SECUREMODE
+    int "阿里云直连模式"
+    default 3
+    range 2 3
     help
-        GPIO35 上那颗 NTC 的上报主题。
+        2 = TLS 直连，3 = 明文 TCP 直连。
 
-config MZT_BEMFA_TOPIC_CH3
-    string "温度通道 3 主题"
-    default "RTi3xIv7Q004"
-    help
-        GPIO32 上那颗 NTC 的上报主题。
+        这个值会写进 clientId 并参与签名，必须与实际连接方式一致，
+        否则 broker 会拒绝连接（CONNACK 4）。
 
-config MZT_BEMFA_TOPIC_CH4
-    string "温度通道 4 主题"
-    default "vAESbhJPB004"
-    help
-        GPIO33 上那颗 NTC 的上报主题。
-
-config MZT_BEMFA_TOPIC_CH5
-    string "温度通道 5 主题"
-    default "UIh7CCWMs004"
-    help
-        GPIO36 上那颗 NTC 的上报主题。
-
-config MZT_BEMFA_TOPIC_CH6
-    string "温度通道 6 主题"
-    default "8rl7IHTal004"
-    help
-        GPIO39 上那颗 NTC 的上报主题。
-
-comment "加热继电器与温控"
+endmenu
 
 config MZT_RELAY_GPIOS
     string "继电器 GPIO（逗号分隔，6 路）"

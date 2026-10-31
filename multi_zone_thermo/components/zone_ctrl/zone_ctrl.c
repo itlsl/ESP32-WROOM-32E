@@ -2,7 +2,7 @@
  * zone_ctrl —— 多路温控状态机实现
  *
  * 全机共用一个目标温度：实测低于目标就吸合继电器，达到或高于目标就断开。
- * 模式来自巴法云 010 温控器主题，设备只能加热，因此只有「自动」和「制热」
+ * 模式来自阿里云物模型的 mode 属性，设备只能加热，因此只有「自动」和「制热」
  * 允许加热，其余模式一律停止全部加热。
  *
  * 目标温度 / 目标温度上限 / 模式 / 总开关是用户设定，会立刻写进 NVS（命名空间 mzt_ctrl），
@@ -292,7 +292,7 @@ void zone_ctrl_update(const float *temps, int n)
 /**
  * 设置整机目标温度。
  *
- * 只取整数：网页与巴法云 APP 两条设置路径必须得到同一个值。
+ * 只取整数：网页与云端 App 两条设置路径必须得到同一个值。
  *
  * @param target 目标温度（℃）
  */
@@ -360,7 +360,7 @@ float zone_ctrl_get_max_target(void)
 /**
  * 设置运行模式。
  *
- * @param mode 巴法云模式码（0 自动 / 2 制冷 / 3 制热 / 4 通风 / 5 节能）
+ * @param mode 模式码（0 自动 / 2 制冷 / 3 制热 / 4 通风 / 5 节能）
  */
 void zone_ctrl_set_mode(int mode)
 {
@@ -371,7 +371,7 @@ void zone_ctrl_set_mode(int mode)
 /**
  * 取当前模式。
  *
- * @return 巴法云模式码
+ * @return 模式码
  */
 int zone_ctrl_get_mode(void)
 {

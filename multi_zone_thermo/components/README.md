@@ -10,44 +10,50 @@
 | [`scheduler/`](scheduler/) | 定时任务（到点开关整机）+ SNTP 网络对时 | [README](scheduler/README.md) |
 | [`wifi_prov/`](wifi_prov/) | WiFi 连接与配网（BLE + SoftAP 网页），含断网兜底热点 | [README](wifi_prov/README.md) |
 | [`web_server/`](web_server/) | HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal | [README](web_server/README.md) |
-| [`bemfa_mqtt/`](bemfa_mqtt/) | 巴法云 MQTT 接入（上报 + 收下行指令） | [README](bemfa_mqtt/README.md) |
-| [`bemfa_timer/`](bemfa_timer/) | 巴法云定时表同步（网页与 APP 两端定时一致） | [README](bemfa_timer/README.md) |
+| [`aliyun_mqtt/`](aliyun_mqtt/) | 阿里云 MQTT 接入：签名、连接、凭据 NVS 存取 | [README](aliyun_mqtt/README.md) |
+| [`aliyun_thing/`](aliyun_thing/) | 物模型映射：`zone_ctrl` / `scheduler` ⇄ ALINK JSON | [README](aliyun_thing/README.md) |
 
 ## 依赖关系
 
 ```
                     ┌──────────────┐
-                    │    main      │  入口：任务划分 / OLED / 巴法云协议
+                    │    main      │  入口：任务划分 / OLED / 周期上报
                     └──────┬───────┘
-           ┌───────────┬───┴───────┬────────────┬─────────────┐
-           ▼           ▼           ▼            ▼             ▼
-      temp_sensors  relay     zone_ctrl    wifi_prov      bemfa_mqtt
-           │                       │           │
-           │                       ▼           │
-           │                     relay         │
-           │                       ▲           │
+           ┌───────────┬───┴───────┬────────────┬──────────────┐
+           ▼           ▼           ▼            ▼              ▼
+      temp_sensors  relay     zone_ctrl    wifi_prov      aliyun_thing
+           │                       │           │              │
+           │                       ▼           │              ▼
+           │                     relay         │         aliyun_mqtt
+           │                       ▲           │         （签名/NVS/连接）
            │                       │           ▼
            │                  scheduler ◄─────┘（联网后 SNTP 对时）
+           │                       ▲
+           │                       │（定时表整体替换）
            │                       │
            └───────────────────────┼───────────► web_server
                             （只读 zone_ctrl 的状态）
                                    │
-                                   └──► bemfa_timer ──► scheduler
-                                        （云端定时表 ↔ 本地任务表）
+                                   └──► aliyun_thing ──► scheduler
+                                        （云端 schedule 属性 ↔ 本地任务表）
 ```
 
 - **依赖方向单一**：外层依赖内层，核心逻辑（`zone_ctrl`）不依赖任何框架组件。
 - **数据只存一份**：温度、目标温度、加热状态、模式、开关全部在 `zone_ctrl`；
-  `web_server` 与 `bemfa_mqtt` 只读它、下发时再调用它的 setter，不各存一份。
+  `web_server` 与 `aliyun_thing` 只读它、下发时再调用它的 setter，不各存一份。
 - **副作用在边缘**：WiFi、MQTT、HTTP、GPIO 这些 I/O 都在外层组件里，
   `zone_ctrl` 内部只做判定并调 `relay`。
 - **`scheduler` 依赖 `zone_ctrl`**：定时到点时调 `zone_ctrl_set_power()` 开关整机，
   不自己碰继电器 —— 手动接管状态也在 `zone_ctrl` 里，绕过它会被温控判定覆盖掉。
-- **`bemfa_timer` 夹在 `web_server` 与 `scheduler` 之间**：网页的定时增删改都走它，
-  由它先改云端再改本地 `scheduler` 的任务表，保证网页与巴法云 APP 两端的定时一致。
+- **`aliyun_thing` 是缓冲层**：`aliyun_mqtt` 只管连接与收发字节，不认识业务字段；
+  它把 `zone_ctrl` / `scheduler` 翻译成 ALINK JSON，再把下发的属性写回去。
+  这样换云平台只需替换 `aliyun_*` 两个组件，业务层不动。
+- **定时表整体替换**：云端下发的是完整的 `schedule` 数组，`aliyun_thing` 调
+  `scheduler_replace_all()` 一次性覆盖；一条不合法就整批拒绝。
 
 ## 约定
 
 - 组件注册写在各自的 `CMakeLists.txt`（`idf_component_register`），不要塞进 `main/`。
 - 每个组件的 `include/` 里的头文件是它的**唯一对外契约**，公共函数都要有 doxygen 注释。
 - 组件之间只通过头文件互相调用，不跨目录 include 对方的 `.c`。
+- **组件不反向依赖 `main/`**：编译期常量（如三元组）由 `main` 读取后通过参数传入组件。

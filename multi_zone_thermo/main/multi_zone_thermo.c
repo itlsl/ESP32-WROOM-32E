@@ -8,7 +8,7 @@
  *
  * 网络：
  *   - 配网：BLE（官方 protocomm）+ SoftAP 网页，两条路径并存
- *   - 远程：HTTP 服务（局域网）+ MQTT（巴法云）
+ *   - 远程：HTTP 服务（局域网）+ MQTT（阿里云）
  *
  * 温度采集：板子还没做好，6 路当前都走模拟值
  * （temp_sensors 里的 SENSOR_REAL_MASK 逐路开启，接好一路就把对应位置 1）。
@@ -18,7 +18,7 @@
  * 整机只有一个目标温度，默认 25℃。
  *
  * 任务划分：app_main 只负责建资源与跑主循环，不阻塞；
- * 采样 + 温控判定 2 秒一次，巴法云上报 10 秒一次，OLED 每秒重画、每 5 秒轮播一个温区。
+ * 采样 + 温控判定 2 秒一次，阿里云上报 5 秒一次，OLED 每秒重画、每 5 秒轮播一个温区。
  */
 
 #include <stdio.h>
@@ -36,9 +36,9 @@
 
 #include "wifi_prov.h"
 #include "web_server.h"
-#include "bemfa_mqtt.h"
-#include "bemfa_timer.h"
-#include "bemfa_key.h"   /* 巴法云私钥，本地私有文件，不入 git */
+#include "aliyun_mqtt.h"
+#include "aliyun_thing.h"
+#include "aliyun_key.h"   /* 编译期三元组（不入 git），NVS 没有时用它灌一次 */
 #include "temp_sensors.h"
 #include "zone_ctrl.h"
 #include "scheduler.h"
@@ -55,7 +55,7 @@
 
 /* ---------------- 业务参数 ---------------- */
 #define SENSOR_SAMPLE_INTERVAL_MS 2000  /* 采样 + 温控判定，2 秒足够快且省电 */
-#define MQTT_REPORT_INTERVAL_MS  10000  /* 巴法云上报，10 秒一次避免触发平台限频 */
+#define MQTT_REPORT_INTERVAL_MS  5000   /* 阿里云上报，5 秒一次；云端对单设备上报有频率限制 */
 #define OLED_REFRESH_INTERVAL_MS 1000   /* 屏幕重画周期，1 秒让轮播与数字看起来连续 */
 
 static i2c_master_bus_handle_t s_i2c_bus;
@@ -63,19 +63,12 @@ static i2c_master_dev_handle_t s_oled_dev;
 static u8g2_t s_u8g2;
 static bool s_web_started;   /* HTTP 服务是否已起来，屏幕底行用它决定显不显示 HTTP */
 
+/* 阿里云接入是否已启动（等 SNTP 对上时间后才启动，见主循环） */
+static bool s_aliyun_started;
+
 /* OLED 当前显示的温区，以及轮播时定格下来的实测温度 */
 static int s_disp_zone;
 static float s_disp_temp;
-
-/* 每个温度通道对应的巴法云上报主题，顺序与 ADC 通道一致 */
-static const char *const s_channel_topics[TEMP_SENSOR_COUNT] = {
-    CONFIG_MZT_BEMFA_TOPIC_CH1,
-    CONFIG_MZT_BEMFA_TOPIC_CH2,
-    CONFIG_MZT_BEMFA_TOPIC_CH3,
-    CONFIG_MZT_BEMFA_TOPIC_CH4,
-    CONFIG_MZT_BEMFA_TOPIC_CH5,
-    CONFIG_MZT_BEMFA_TOPIC_CH6,
-};
 
 /* ---------------- u8g2 的 I2C 回调 ---------------- */
 
@@ -162,151 +155,6 @@ static uint8_t u8x8_gpio_delay_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, vo
         return 0;
     }
     return 1;
-}
-
-/* ---------------- 巴法云下行处理 ---------------- */
-
-/* 「云端已知的整机状态」：与 zone_ctrl 里的实际状态不一致时补发一次。
-   单独记一份而不是每次都上报，是为了避免收到 APP 指令后又把同一个值回传回去，
-   形成「下发 → 上报 → 云端再下发」的回声。 */
-static int   s_cloud_mode;
-static float s_cloud_target;
-static bool  s_cloud_power;
-static bool  s_cloud_valid;
-
-/* 定时同步任务是否已启动（等巴法云连上再起） */
-static bool  s_timer_sync_started;
-
-/**
- * 把整机状态（开关 / 模式 / 目标温度）同步到巴法云 010 温控器主题。
- *
- * 报文用的是 APP 自己下发的那一套「on#模式#温度」/「off」——
- * 这是巴法云解析器本来就认识的格式，开关、模式、目标温度三项一次带全。
- * （早先试过的 t1=设定温度 会把云端保存的数据整体覆盖掉，缺了开关和模式，
- *   APP 上的温控器就显示成「关闭」了。）
- *
- * @return true 表示云端已经是最新状态（无需再发或已发成功）
- */
-static bool sync_state_to_cloud(void)
-{
-    int mode = zone_ctrl_get_mode();
-    float target = zone_ctrl_get_target();
-    bool power = zone_ctrl_get_power();
-
-    if (s_cloud_valid &&
-        mode == s_cloud_mode && target == s_cloud_target && power == s_cloud_power) {
-        return true;
-    }
-    if (!bemfa_mqtt_is_connected()) {
-        /* 没连上就不记，云端保持旧值；等连上后下一轮会自动补发 */
-        return false;
-    }
-
-    /* 关机也带上模式与目标温度：巴法云是整条数据覆盖存的，
-       只发 off 会把云端里的设定温度一起抹掉，APP 上就变成 0。
-       格式与开机对称（off#模式#温度），云端解析器认得。 */
-    char payload[32];
-    snprintf(payload, sizeof(payload), "%s#%d#%.0f", power ? "on" : "off", mode, target);
-
-    if (bemfa_mqtt_publish_to(CONFIG_MZT_BEMFA_TOPIC, payload) != ESP_OK) {
-        return false;
-    }
-
-    s_cloud_mode = mode;
-    s_cloud_target = target;
-    s_cloud_power = power;
-    s_cloud_valid = true;
-    ESP_LOGI(TAG, "整机状态已同步到巴法云: %s", payload);
-    return true;
-}
-
-/**
- * 解析巴法云 010 温控器主题下发的报文。
- * 协议（实测抓包，与空调 005 同构）：on#模式#温度 / off
- *   模式：0 自动 2 制冷 3 制热 4 通风 5 节能
- *   温度：绝对值，APP 的 ± 按钮改的就是它
- */
-static void on_bemfa_command(const char *topic, const char *payload, void *ctx)
-{
-    /* 打印原文：APP 的报文格式（比如关机到底发 off 还是 off#模式#温度）
-       只有看到原文才能确定，猜错一次就得重新烧一遍 */
-    ESP_LOGI(TAG, "巴法云下发: [%s]", payload);
-
-    if (strcmp(payload, "off") == 0) {
-        zone_ctrl_set_power(false);
-        /* 不能记成「云端已知」：光秃秃的 off 会把云端存的那条数据整条覆盖掉，
-           设定温度跟着变成 0（APP 上就显示目标 0℃）。
-           置无效，让主循环下一轮回传 off#模式#温度 把它补回来。 */
-        s_cloud_valid = false;
-        ESP_LOGI(TAG, "巴法云下发: 全部停止加热");
-        return;
-    }
-
-    /* 云端定时到点下发的就是纯 "on"（2 字节，不带模式与温度）：
-       按当前设定开机即可，别当成无法识别的报文丢掉 ——
-       丢掉的话 APP 里的「打开设备」定时到点后设备根本不会开机。 */
-    if (strcmp(payload, "on") == 0) {
-        zone_ctrl_set_power(true);
-        /* 同 off：光秃秃的 on 会把云端存的设定温度抹成 0，必须回传一条完整的。
-           置无效，让主循环下一轮补发 on#模式#温度。 */
-        s_cloud_valid = false;
-        ESP_LOGI(TAG, "巴法云下发: 开（云端定时触发），模式 %d，目标 %.0f℃",
-                 zone_ctrl_get_mode(), zone_ctrl_get_target());
-        return;
-    }
-
-    if (strncmp(payload, "on#", 3) != 0) {
-        ESP_LOGW(TAG, "巴法云下发: 无法识别的报文 [%s]", payload);
-        return;
-    }
-
-    const char *p = payload + 3;
-    int mode = atoi(p);
-    const char *hash = strchr(p, '#');
-    float target = (hash != NULL) ? atof(hash + 1) : 0.0f;
-
-    zone_ctrl_set_power(true);
-    zone_ctrl_set_mode(mode);
-
-    /* APP 的温度初值是 0（还没设过），0 不当作有效设定，避免把网页设的温度清掉 */
-    if (target >= 1.0f) {
-        float max = zone_ctrl_get_max_target();
-        /* set_target 内部会截到上限：APP 拖到 100，设备也只按上限加热 */
-        zone_ctrl_set_target(target);
-
-        if (target > max) {
-            ESP_LOGW(TAG, "巴法云下发 %.0f℃ 超过上限 %.0f℃，按上限执行并回写", target, max);
-            /* 记 APP 发来的原值（不是截断后的值）：下一轮同步会发现两边不一致，
-               主动发一条上限值，把 APP 上的显示纠正过来 */
-            s_cloud_target = target;
-        } else {
-            /* 云端刚下发的状态它自己当然知道，记下来就别再回传同一个值 */
-            s_cloud_target = zone_ctrl_get_target();
-        }
-        s_cloud_mode = zone_ctrl_get_mode();
-        s_cloud_power = zone_ctrl_get_power();
-        s_cloud_valid = true;
-        ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标 %.0f℃（上限 %.0f℃）",
-                 mode, zone_ctrl_get_target(), max);
-    } else {
-        ESP_LOGI(TAG, "巴法云下发: 开，模式 %d，目标温度未设定（保留原值）", mode);
-        /* 温度为 0 说明 APP 那边也没有设定值（多半是之前关机时被清空了）。
-           强制补发一次当前状态，把 APP 上的显示纠正回来。 */
-        s_cloud_valid = false;
-    }
-}
-
-/**
- * 外网是否可用：巴法云连上了就说明 DNS 与路由都通了。
- *
- * 定时同步只在这种时候才发 HTTP 请求 ——
- * 连接中途失败会踩 lwIP 的 select 信号量坑（esp-idf issue #242 / #14957）。
- *
- * @return true 外网可用
- */
-static bool cloud_online(void)
-{
-    return bemfa_mqtt_is_connected();
 }
 
 /* ---------------- OLED 绘制 ---------------- */
@@ -541,7 +389,7 @@ static void oled_draw(void)
 
     /* ---- 区域 5 / 6：MQTT / HTTP（没就绪就留空） ---- */
     u8g2_SetFont(&s_u8g2, u8g2_font_4x6_tf);
-    if (bemfa_mqtt_is_connected()) {
+    if (aliyun_mqtt_is_connected()) {
         w = u8g2_GetStrWidth(&s_u8g2, "MQTT");
         u8g2_DrawStr(&s_u8g2, 1 + (OLED_COL2_END - w) / 2, OLED_ROW5_TEXT_Y, "MQTT");
     }
@@ -576,7 +424,7 @@ static void oled_draw(void)
 /* ---------------- 联网后启动各服务 ---------------- */
 
 /**
- * WiFi 连接状态回调：掉线时让网页退回配网页，连上时启动巴法云 MQTT。
+ * WiFi 连接状态回调：掉线时让网页退回配网页，连上时启动阿里云 MQTT。
  *
  * @param connected true 表示已拿到 IP
  */
@@ -594,18 +442,6 @@ static void on_wifi_state(bool connected, void *ctx)
 
     /* 让 Web 页面从「连接中」切到「连接成功」，3 秒后自动进主面板 */
     web_server_notify_connected();
-
-    if (strlen(CONFIG_MZT_BEMFA_TOPIC) > 0) {
-        bemfa_config_t cfg = {
-            .topic = CONFIG_MZT_BEMFA_TOPIC,
-            .client_id = BEMFA_CLIENT_ID,
-            .broker = CONFIG_MZT_BEMFA_BROKER,
-            .port = CONFIG_MZT_BEMFA_PORT,
-            .data_topics = s_channel_topics,
-            .data_topic_count = TEMP_SENSOR_COUNT,
-        };
-        bemfa_mqtt_start(&cfg);
-    }
 }
 
 /* ---------------- 入口 ---------------- */
@@ -647,17 +483,9 @@ void app_main(void)
     /* --- 定时任务（时间来源是联网后的 SNTP 对时） --- */
     ESP_ERROR_CHECK(scheduler_init());
 
-    /* 巴法云下发的指令（010 温控器主题）走这里 */
-    bemfa_mqtt_set_command_handler(on_bemfa_command, NULL);
-
-    /* 巴法云定时同步：web 端与 APP 端的定时表要一致。
-       私钥只在这里注入一次，组件内部不接触凭据。
-       同步任务要等网络起来才能启动 —— lwIP 没初始化时发 HTTP 会直接断言重启；
-       「外网可用」的判断借巴法云的连接状态：连上了才说明 DNS 与路由都通了。 */
-    if (strlen(CONFIG_MZT_BEMFA_TOPIC) > 0) {
-        bemfa_timer_set_credentials(BEMFA_CLIENT_ID, CONFIG_MZT_BEMFA_TOPIC);
-        bemfa_timer_set_online_check(cloud_online);
-    }
+    /* 物模型映射：把云端下发的属性写回 zone_ctrl / scheduler，
+       并把设备状态打包成 ALINK JSON 上报 */
+    ESP_ERROR_CHECK(aliyun_thing_init());
 
     /* --- WiFi 与配网 --- */
     ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL));
@@ -707,44 +535,51 @@ void app_main(void)
 
         oled_draw();
 
-        /* 整机状态回传巴法云：网页改了目标温度/开关/模式后，1 秒内把新状态推给云端，
-           APP 里的显示跟着变；反之 APP 改的值网页本来就直接读 zone_ctrl，
-           显示自然同步。状态没变时这里不做任何网络动作。 */
-        sync_state_to_cloud();
+        /* 云端接入等 SNTP 对上时间再启动：签名里的时间戳取的是系统时间，
+           没对上时是 1970 年，阿里云会判定设备时间异常直接拒连接。
+           三元组的来源：NVS（web 设置页录入）优先；
+           NVS 没有时回退到编译期常量（main/aliyun_key.h，不入 git），
+           并把这份编译期值灌进 NVS，之后 web 改了就覆盖 NVS。 */
+        if (!s_aliyun_started && scheduler_time_valid()) {
+            s_aliyun_started = true;
 
-        /* 定时同步任务等巴法云连上再起：那时 DNS 与外网都确认可用，
-           发 HTTPS 请求不会踩连接中途失败的坑 */
-        if (!s_timer_sync_started && cloud_online()) {
-            s_timer_sync_started = true;
-            bemfa_timer_start();
+            aliyun_credentials_t cred;
+            if (aliyun_credentials_load(&cred) != ESP_OK) {
+                /* NVS 没有有效三元组，用编译期常量灌一次 */
+                memset(&cred, 0, sizeof(cred));
+                snprintf(cred.product_key, sizeof(cred.product_key), "%s", ALIYUN_PRODUCT_KEY);
+                snprintf(cred.device_name, sizeof(cred.device_name), "%s", ALIYUN_DEVICE_NAME);
+                snprintf(cred.device_secret, sizeof(cred.device_secret), "%s", ALIYUN_DEVICE_SECRET);
+                if (aliyun_credentials_valid(&cred)) {
+                    aliyun_credentials_save(&cred);
+                    ESP_LOGI(TAG, "已把编译期三元组写入 NVS：%s/%s",
+                             cred.product_key, cred.device_name);
+                } else {
+                    ESP_LOGW(TAG, "未配置阿里云三元组（NVS 与编译期均无效），可在设置页填写");
+                }
+            }
+
+            aliyun_mqtt_config_t cfg = {
+                .host = CONFIG_MZT_ALIYUN_BROKER,
+                .port = CONFIG_MZT_ALIYUN_PORT,
+                .use_tls = CONFIG_MZT_ALIYUN_USE_TLS != 0,
+                .securemode = CONFIG_MZT_ALIYUN_SECUREMODE,
+            };
+            aliyun_mqtt_start(&cfg);
+            ESP_LOGI(TAG, "网络时间已就绪，启动阿里云接入");
         }
 
+        /* 维持云端连接：断开了就重建客户端并重新签名
+           （签名带时间戳，重连时必须重算） */
+        aliyun_mqtt_ensure_connected();
+
+        /* 周期上报：把整机状态与 6 路温度打成一条 ALINK JSON 发出去。
+           网页改了目标温度/开关/模式后，最多 5 秒内云端就能看到新值。 */
         if (now - last_mqtt >= MQTT_REPORT_INTERVAL_MS) {
             last_mqtt = now;
-
-            if (bemfa_mqtt_is_connected()) {
-                /* 6 路传感器主题：#温度（004 传感器类型的数据格式）。
-                   未启用的温室不上报：云端那条主题会停在最后一次的数值，
-                   巴法云 004 格式没有「无效」语义，没法清空。 */
-                for (int i = 0; i < n_temps; i++) {
-                    if (!zone_ctrl_is_enabled(i)) {
-                        continue;
-                    }
-                    if (temps[i] < ZONE_TEMP_INVALID) {
-                        continue;   /* 读数无效，不往云端发 -99 */
-                    }
-                    char payload[32];
-                    snprintf(payload, sizeof(payload), "#%.1f", temps[i]);
-                    esp_err_t err = bemfa_mqtt_publish_to(s_channel_topics[i], payload);
-                    if (err != ESP_OK) {
-                        ESP_LOGE(TAG, "通道 %d 上报失败: %s", i + 1, esp_err_to_name(err));
-                    } else {
-                        ESP_LOGI(TAG, "通道 %d (%s) 上报 %s",
-                                 i + 1, s_channel_topics[i], payload);
-                    }
-                }
-                /* 温控器主题（010）：整机状态的回传放在下面的主循环里做，
-                   不用等这 10 秒的上报周期。 */
+            esp_err_t err = aliyun_thing_report();
+            if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+                ESP_LOGE(TAG, "阿里云上报失败: %s", esp_err_to_name(err));
             }
         }
 

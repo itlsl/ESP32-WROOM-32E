@@ -1,6 +1,6 @@
 # multi_zone_thermo —— 多路温控固件
 
-6 路 NTC 温度采集 + 6 路加热继电器 + OLED 本地显示 + 局域网网页面板 + 巴法云（Bemfa）MQTT 远程控制。
+6 路 NTC 温度采集 + 6 路加热继电器 + OLED 本地显示 + 局域网网页面板 + 阿里云物联网平台 MQTT 远程控制。
 
 - 芯片：ESP32-WROOM-32E（经典款，单射频，AP 与 STA 共用）
 - 框架：ESP-IDF v6.1 / C / FreeRTOS
@@ -16,13 +16,13 @@
 | 多路加热 | 6 路继电器（GPIO13/14/27/17/18/19，高电平触发），按「实测 < 目标 → 吸合」判定 |
 | OLED 显示 | SSD1306 128×64，实时显示 WiFi 名、IP、目标温度、当前温区实测温度与加热状态 |
 | 局域网网页 | 仪表盘 + 温控卡片 + 定时设置 + WiFi 切换，端口 80 |
-| 定时开关 | 到点自动开关整机温控（每天或指定星期），时间取自网络 SNTP 对时；**网页与巴法云 APP 两端的定时表双向同步** |
-| 云端控制 | 巴法云 MQTT：手机 APP 可改模式 / 目标温度 / 开关机，6 路温度分别上报 |
+| 定时开关 | 到点自动开关整机温控（每天或指定星期），时间取自网络 SNTP 对时；**网页与云端两端的定时表双向同步** |
+| 云端控制 | 阿里云物联网平台：手机 APP 可改模式 / 目标温度 / 开关机 / 手动接管某路继电器，6 路温度与加热状态一并上报 |
 | 自恢复 | 断网自动退避重连；连续断网 30 秒自动开备用热点供重新填凭据 |
 
 温控判据：**当前温度 < 目标温度 → 继电器吸合加热；≥ 目标温度 → 断开**（无回差）。
 
-模式来自巴法云 010 温控器主题：`0` 自动 / `2` 制冷 / `3` 制热 / `4` 通风 / `5` 节能。
+模式来自阿里云物模型的 `mode` 属性：`0` 自动 / `2` 制冷 / `3` 制热 / `4` 通风 / `5` 节能。
 设备**只能加热**，所以只有「自动」和「制热」允许加热，其余模式一律停止全部加热。
 
 ---
@@ -70,7 +70,7 @@ NTC 型号 B395010K（R25 = 10kΩ，B = 3950K）。
 
 ```
 multi_zone_thermo/
-├── main/                     入口：任务划分、OLED 绘制、巴法云协议解析、周期上报
+├── main/                     入口：任务划分、OLED 绘制、周期上报
 │   └── README.md
 ├── components/               组件索引与依赖关系
 │   ├── README.md
@@ -81,8 +81,8 @@ multi_zone_thermo/
 │   ├── wifi_prov/            WiFi 连接与配网（BLE + SoftAP 网页 + 断网兜底热点）
 │   │   └── captive_dns.c     captive portal 的 DNS 劫持
 │   ├── web_server/           HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal
-│   ├── bemfa_mqtt/           巴法云 MQTT 客户端
-│   └── bemfa_timer/          巴法云定时表同步（网页 ↔ APP）
+│   ├── aliyun_mqtt/          阿里云 MQTT 接入：签名、连接、凭据 NVS 存取
+│   └── aliyun_thing/         物模型映射：zone_ctrl / scheduler ⇄ ALINK JSON
 ├── partitions.csv            分区表（app 3MB，BLE 协议栈装不进 1MB）
 ├── sdkconfig                 实际生效的配置（团队共享，入库）
 ├── sdkconfig.defaults        可复现的基线配置
@@ -100,11 +100,11 @@ multi_zone_thermo/
 | [`components/scheduler/README.md`](components/scheduler/README.md) | 定时任务模型、SNTP 对时、触发判定 |
 | [`components/wifi_prov/README.md`](components/wifi_prov/README.md) | 三条恢复路径、单射频约束、备用热点 |
 | [`components/web_server/README.md`](components/web_server/README.md) | 路由表、页面状态机、httpd 限制 |
-| [`components/bemfa_mqtt/README.md`](components/bemfa_mqtt/README.md) | 巴法云三条硬规矩、上下行格式 |
-| [`components/bemfa_timer/README.md`](components/bemfa_timer/README.md) | 定时同步为什么走 HTTP、同步规则、踩过的坑 |
+| [`components/aliyun_mqtt/README.md`](components/aliyun_mqtt/README.md) | 阿里云签名规则、连接生命周期、凭据存储 |
+| [`components/aliyun_thing/README.md`](components/aliyun_thing/README.md) | 物模型属性表、下发处理、上报打包 |
 | [`main/README.md`](main/README.md) | 初始化顺序、周期任务、OLED 版面、协议解析 |
 
-**数据流**：`temp_sensors` 读数 → `zone_ctrl` 判定并驱动 `relay` → `web_server` 与 `bemfa_mqtt` 只读 `zone_ctrl` 的状态。
+**数据流**：`temp_sensors` 读数 → `zone_ctrl` 判定并驱动 `relay` → `web_server` 与 `aliyun_thing` 只读 `zone_ctrl` 的状态。
 依赖方向单一（外层依赖内层），温度/目标/加热状态只有 `zone_ctrl` 一处存放，网页与 APP 不会各存一份而打架。
 
 ---
@@ -146,15 +146,17 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 | `/wifi-setup` | 配网页面：扫描附近 WiFi、填密码、连接 |
 | `/api/status` | 状态 JSON（温度、加热状态、目标、模式、开关、IP、MQTT 状态、最后一次断线原因、每路手动接管状态） |
 | `/api/scan` | 扫描附近热点（**一次只扫一轮**，反复刷新累积列表） |
-| `/api/target?value=25` | 设置整机目标温度（-10 ~ 用户设的上限，只取整数），1 秒内同步到巴法云 APP |
+| `/api/target?value=25` | 设置整机目标温度（-10 ~ 用户设的上限，只取整数），5 秒内上报到云端 |
 | `/api/maxt?value=40` | 设置目标温度上限（0 ~ 100，只取整数），调低时目标温度一起降下来 |
 | `/api/mode?mode=0\|3\|5` | 设置模式，只接受 0 自动 / 3 制热 / 5 节能 |
 | `/api/power?on=1\|0` | 整机开关，关掉时所有继电器立即断开 |
 | `/api/relay?zone=1&state=0` | 手动接管某路继电器（调试用）：zone 1~6，state 0 自动 / 1 强制开 / 2 强制关；zone=0 表示全部路 |
 | `/api/timer` | 定时任务列表 + 设备当前时间 + 是否已校时 |
-| `/api/timer/add?on=1&hour=8&min=30&sec=0&days=127` | 添加定时：on 1 开机 / 0 关机，days 是星期位掩码（127=每天）。**同时推送到巴法云 APP** |
-| `/api/timer/del?index=0` | 删除一条定时（云端与本地一起删） |
-| `/api/timer/toggle?index=0&en=1` | 启用 / 停用一条定时（云端与本地一起改） |
+| `/api/timer/add?on=1&hour=8&min=30&sec=0&days=127` | 添加定时：on 1 开机 / 0 关机，days 是星期位掩码（127=每天）。**下一轮周期上报带到云端** |
+| `/api/timer/del?index=0` | 删除一条定时 |
+| `/api/timer/toggle?index=0&en=1` | 启用 / 停用一条定时 |
+| `/aliyun` | 阿里云接入页：填 ProductKey / DeviceName / DeviceSecret，存进 NVS |
+| `/api/aliyun` | GET 读当前配置（**不回显密钥**）／ POST 保存并重连 |
 | `/*` | captive portal 兜底：把手机的探测请求 302 到配网页 |
 
 ### 继电器调试（手动接管）
@@ -181,8 +183,7 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 ### 定时设置
 
 `/timer` 页面（入口在主面板「温室配置」页签内，实时数据页与设置页都不放入口）
-可以到点自动开关整机温控，
-语义与巴法云 APP 的「定时设置」一致。
+可以到点自动开关整机温控。
 
 - **定时内容**：打开设备 / 关闭设备（整机开关，不是单路继电器）。
 - **重复设置**：每天，或自定义指定星期（位掩码，bit0=周日）。
@@ -190,80 +191,132 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 - 最多 8 条，可临时停用、可删除，掉电保存。
 - 页面上有「**1 分钟后测试**」按钮，用设备自己的时间算，方便当场验证。
 
-**网页与巴法云 APP 的定时表双向同步**（见 [`components/bemfa_timer/`](components/bemfa_timer/README.md)）：
+**网页与云端的定时表双向同步**（定时表是物模型里的 `schedule` 数组属性）：
 
 | 操作 | 结果 | 延迟 |
 |------|------|------|
-| 网页加定时 | APP 定时列表出现 | 即时（推云端成功即可见） |
-| 网页删 / 启停定时 | APP 同步变化 | 即时 |
-| APP 加 / 删定时 | 网页同步变化 | ≤ 60 秒（设备轮询云端） |
+| 网页加 / 删 / 启停定时 | 云端定时表同步变化 | ≤ 5 秒（下一轮周期上报） |
+| 云端改定时表 | 设备整体覆盖本地表并回读 | 即时（属性下发） |
 
-- 定时表存在**巴法云云端**，APP 直接读写那张表；MQTT 只负责到点下发 `on` / `off`。
-  所以同步走的是巴法云的**定时 HTTP 接口**，不是 MQTT。
-- 网页加定时时如果外网不通，会先记在本地（列表里标「未同步」），联网后自动补推。
-- 删改定时要求云端先成功，云端失败则整个操作失败 —— 避免两边分叉。
+- 云端下发的是**一整张表**，不是逐条增量，设备用 `scheduler_replace_all()` 一次性覆盖。
 - 断网时定时**照样按本地表执行**，联网后自动与云端对齐。
 
 **设备时间来自网络对时（SNTP，北京时间）**：联网后自动校时，
 没对上时间之前定时任务不会执行，页面顶部会显示「尚未校时」。
-定时触发后整机状态会在 1 秒内同步到巴法云，APP 上的开关跟着变。
+云端接入也等校时完成才启动 —— 签名里的时间戳取的是系统时间。
 
 ---
 
-## 6. 巴法云（Bemfa）对接
+## 6. 阿里云物联网平台接入
 
 | 项 | 值 |
 |------|------|
-| 服务器 | `mqtt.bemfa.com:9501`（TLS 用 9503） |
-| ClientID | 巴法云控制台的**私钥**（在 `main/bemfa_key.h`，不入库） |
-| 控制主题 | 010 温控器，主题名在 `CONFIG_MZT_BEMFA_TOPIC` |
-| 数据主题 | 6 个 004 传感器，主题名在 `CONFIG_MZT_BEMFA_TOPIC_CH1..CH6` |
+| 服务器 | `iot-06z00ib7yk3zhca.mqtt.iothub.aliyuncs.com:1883` |
+| 设备身份 | ProductKey / DeviceName / DeviceSecret 三元组 |
+| clientId | `<pk>.<dn>\|securemode=3,signmethod=hmacsha256,timestamp=<毫秒>\|` |
+| username | `<dn>&<pk>` |
+| password | `HMAC-SHA256(deviceSecret, 签名原文)` 的小写 hex |
+| 上报 topic | `/sys/<pk>/<dn>/thing/event/property/post` |
+| 订阅 topic | `/sys/<pk>/<dn>/thing/#`（通配，兼容不同版本的下行路径） |
 
-### 下行（APP → 设备）
+### 三元组从哪来
+
+**两层来源，NVS 优先：**
+
+| 来源 | 用途 | 入库？ |
+|------|------|--------|
+| `main/aliyun_key.h`（编译期常量） | 单台开发板直接编译进去，开机即连 | ❌ 已 gitignore |
+| 设备网页 → 设置 → 阿里云接入（NVS，namespace `mzt_aliyun`） | 量产时每台设备录入自己的三元组 | ❌ 只存在设备闪存 |
+
+启动逻辑：先读 NVS，没有有效三元组时回退到 `aliyun_key.h`，并把编译期值灌进 NVS。
+之后网页改了就覆盖 NVS（所以改了 `aliyun_key.h` 要重新烧录且清一次 NVS 才生效）。
+
+`main/aliyun_key.h.template` 是入库的模板，复制成 `aliyun_key.h` 后填真实值。
+设备密钥是敏感信息，别截图转发。设置页不回显已保存的密钥，密钥留空表示沿用旧值。
+
+### 签名规则
+
+签名原文按**参数名字母序**把「参数名 + 参数值」拼起来：
 
 ```
-on#模式#温度      开机 + 设模式 + 设目标温度
-off               关机
+clientId<productKey>.<deviceName>  deviceName<deviceName>  productKey<productKey>  timestamp<毫秒时间戳>
 ```
 
-模式码：`0` 自动 `2` 制冷 `3` 制热 `4` 通风 `5` 节能。温度是**绝对值**（APP 的 ± 按钮改的就是这个字段）。
+`password = HMAC-SHA256(deviceSecret, 签名原文)` 的小写 hex。
 
-APP 的 `+` 没有上限概念，可能拖到 100℃。设备侧统一在 `zone_ctrl_set_target()` 截到
-设置页里的「最高温度」：超出时按上限加热，并把 APP 发来的原值记进 `s_cloud_target`，
-下一轮状态同步会发现云端与设备不一致，主动回写 `on#模式#上限值` 纠正 APP 显示
-（APP 上的温度会跳回上限，这是云端协议的固有表现，APP 端无法禁用 `+`）。
+**签名带时间戳，所以每次重连都要重算**。`espressif/mqtt` v1.1.0 没有运行期改凭据的接口，
+因此本项目关掉了客户端自带的自动重连，改由主循环调 `aliyun_mqtt_ensure_connected()` 重建客户端。
+（也顺带避开了「在 MQTT 事件回调里销毁自己」的死锁。）
+
+### 物模型
+
+设备侧只有一个整机目标温度，6 路共用。
+
+**可写（云端 → 设备）**
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `targetTemp` | float | 整机目标温度（℃） |
+| `powerSwitch` | bool | 总开关 |
+| `mode` | int | `0` 自动 `2` 制冷 `3` 制热 `4` 通风 `5` 节能 |
+| `maxTarget` | float | 目标温度上限（℃） |
+| `enabledMask` | int | 启用哪些温室，bit0~bit5 |
+| `manual1`~`manual6` | int | 手动接管 `0` 自动 `1` 强制加热 `2` 强制断开 |
+| `schedule` | array\<struct\> | 定时表，最多 8 条 |
+
+**只读（设备 → 云端）**
+
+| 属性 | 类型 | 说明 |
+|------|------|------|
+| `temp1`~`temp6` | float | 各路当前温度（℃） |
+| `heater1`~`heater6` | bool | 各路继电器**实际**吸合状态 |
+
+> `heater`（实际状态）与 `manual`（接管指令）必须分开。若把 `heater` 做成可写，
+> App 写「关」之后设备仍会因温度低于目标而吸合，回读又是「开」，写与读互相打架。
+
+`schedule` 的 struct 字段：`enable`(bool) `hour`(int) `minute`(int) `second`(int)
+`days`(int 位掩码) `on`(bool) —— 与 `sched_task_t` 一一对应。
 
 ### 上行（设备 → 云端）
 
-每 10 秒上报一次，格式 `#温度`（004 传感器类型要求开头的 `#`，否则 APP 显示 0℃）。
+每 5 秒一次，**所有属性打包成一条 ALINK JSON** 发出去（不要一个属性一条，云端对单设备上报有频率限制）：
 
-### 整机状态双向同步（开关 / 模式 / 目标温度）
+```json
+{"id":"1","version":"1.0","method":"thing.property.post","params":{
+  "targetTemp":40.0,"powerSwitch":true,"mode":3,"maxTarget":100.0,"enabledMask":63,
+  "temp1":24.7,"temp2":23.1,"temp3":25.0,"temp4":22.8,"temp5":26.3,"temp6":24.0,
+  "heater1":true,"heater2":false,"heater3":true,"heater4":false,"heater5":false,"heater6":true,
+  "manual1":0,"manual2":0,"manual3":0,"manual4":0,"manual5":0,"manual6":0,
+  "schedule":[{"enable":true,"hour":8,"minute":0,"second":0,"days":127,"on":true}]}}
+```
 
-目标温度、模式、总开关只有 `zone_ctrl` 一处真源，网页与巴法云两边的显示始终一致：
+传感器读数无效（`< -50℃`，没接好）时**不上报**该通道 —— 报个 -50 会让云端曲线出现莫名其妙
+的尖峰。少报一个属性，云端就保留上一次的读数。
 
-| 方向 | 机制 | 延迟 |
-|------|------|------|
-| APP 改 → 网页/OLED 显示 | APP 下行 `on#模式#温度` / `off` 写进 `zone_ctrl`，网页 4 秒轮询 `/api/status` 读它 | ≤ 4 秒 |
-| 网页改 → APP 显示 | 设备检测到状态变了，往 010 主题发同款报文（只更新云端展示，不回推订阅者） | ≤ 1 秒 |
+### 下行（云端 → 设备）
 
-上行报文用的就是 APP 下发的那一套格式，云端解析器本来就认识：
+设备订阅整个 `/thing/` 命名空间，按报文里的 `method` 字段区分：
 
-| 状态 | 上行报文 |
-|------|---------|
-| 开机 | `on#<模式>#<目标温度>`（模式 0/2/3/4/5，温度取整） |
-| 关机 | `off#<模式>#<目标温度>` |
+| `method` | 处理 |
+|----------|------|
+| `thing.property.set` | 写进 `zone_ctrl` / `scheduler`，然后**回读上报一次** |
+| 无 `method` 且含 `params` | 是自己上报的回声，忽略 |
 
-关机也带模式和温度：只发 `off` 会把云端存的设定温度抹掉，APP 上就变成 0℃。
+回读用**请求里的同一个 id**，云端才认这次设置「已生效」。
 
-设备重启后连上云会自动补发一次当前状态，APP 上不会留着重启前的旧值。
+### 定时表
 
-> 收到 APP 指令后设备**不再回传同一个值**，避免「下发 → 上报 → 云端再下发」的回声。
+云端下发的是**一整张表**，不是逐条增量，所以 `scheduler_replace_all()` 一次性覆盖。
+先整体校验，有一条不合法就整批拒绝 —— 宁可让云端显示「设置失败」重发，
+也不能让一半生效一半不生效。
 
-### 巴法云的三条硬规矩
+网页上改定时表 → 5 秒内的周期上报把新表带上去；云端改 → 属性下发 → 覆盖本地表。双向最终一致。
 
-1. **ClientID 必须是私钥**，用主题名会被 broker 拒（CONNACK 5 not authorised）。
-2. **上报必须用 QoS 0**：broker 对 QoS 1 的 PUBLISH 从不回 PUBACK，客户端会反复重发直到消息过期丢弃。
-3. **必须主动订阅主题**：巴法云靠订阅判定「设备在线」。
+### 阿里云接入的三条硬规矩
+
+1. **clientId 首尾的竖线不能少**，少了 broker 直接拒（CONNACK 4）。
+2. **timestamp 参与签名**，时间戳硬编码会导致重连被拒 —— 必须每次重建连接时重新算。
+3. **必须等 SNTP 对上时间再连**：签名用的是系统时间，没校过时是 1970 年，阿里云会拒。
 
 ---
 
@@ -273,21 +326,17 @@ APP 的 `+` 没有上限概念，可能拖到 100℃。设备侧统一在 `zone_
 
 | 配置 | 默认值 | 说明 |
 |------|--------|------|
-| `MZT_BEMFA_TOPIC` | `5h70D7en6010` | 010 温控器主题（控制 / 在线） |
-| `MZT_BEMFA_BROKER` | `mqtt.bemfa.com` | 服务器地址 |
-| `MZT_BEMFA_PORT` | `9501` | 端口，TLS 用 9503 |
-| `MZT_BEMFA_TOPIC_CH1..CH6` | 见 `sdkconfig` | 6 个温度通道各自的上报主题 |
+| `MZT_ALIYUN_BROKER` | `iot-06z00ib7yk3zhca.mqtt.iothub.aliyuncs.com` | broker 地址 |
+| `MZT_ALIYUN_PORT` | `1883` | 端口，明文 1883 / TLS 8883 |
+| `MZT_ALIYUN_SECUREMODE` | `3` | `2` = TLS 直连，`3` = 明文 TCP 直连。写进 clientId 并参与签名，必须与实际连接方式一致 |
+| `MZT_ALIYUN_USE_TLS` | `0` | `1` = 用 `mqtts://` 并校验服务器证书 |
 | `MZT_RELAY_GPIOS` | `13,14,27,17,18,19` | 继电器引脚，顺序与温度通道一致 |
 | `MZT_RELAY_ACTIVE_LOW` | `n` | 勾上 = 低电平吸合。本项目实测为**高电平触发** |
 | `LWIP_MAX_SOCKETS` | `32` | lwIP socket 上限，默认 10 太小，httpd 一多连接就拒绝新连接 |
 
-私钥不进 `sdkconfig`（那是入库的共享配置），放 `main/bemfa_key.h`：
-
-```c
-#define BEMFA_CLIENT_ID "你的私钥"
-```
-
-文件已在 `.gitignore` 里，**绝不要提交**。
+**阿里云三元组不进 `sdkconfig`**（那是入库的共享配置）。两条路：
+编译期写进 `main/aliyun_key.h`（已 gitignore），或在设备网页「阿里云接入」页录入并存进
+NVS（namespace `mzt_aliyun`，优先于编译期值）。仓库里永远不会出现密钥。
 
 ---
 
@@ -298,9 +347,9 @@ APP 的 `+` 没有上限概念，可能拖到 100℃。设备侧统一在 `zone_
   板子做好、传感器接好后把 `SENSOR_REAL_MASK` 对应位置 1，就切回真实采样。
   **接线期间请保持整机总开关关闭**，避免某路噪声读到低温而误加热。
 - **上拉电阻按 10kΩ 假定**：`PULLUP_OHMS` 待实测校准，阻值不对温度会整体偏差。
-- **整机只有一个目标温度**：6 路共用，不是每路各自一个（与巴法云 010 温控器主题同语义）。
+- **整机只有一个目标温度**：6 路共用，不是每路各自一个（与云端物模型同语义）。
 - **目标温度上限默认 40℃**：设置页可调 0~100℃，网页「+」到上限即置灰；
-  巴法云 APP 拖过上限时设备按上限执行，并回写一条报文把 APP 显示纠正回上限。
+  云端下发超过上限时设备按上限执行，并回读上报把云端显示纠正回上限。
 - **温控设定会掉电保存**：目标温度 / 模式 / 总开关存在 NVS（`mzt_ctrl`），
   重启后自动恢复；只有实测温度和加热状态不保存。
 - **定时依赖网络对时**：设备没有 RTC，时间全靠 SNTP（北京时间）。
@@ -311,7 +360,7 @@ APP 的 `+` 没有上限概念，可能拖到 100℃。设备侧统一在 `zone_
 - **继电器高电平触发**：模块换了（低电平触发）要在 menuconfig 里把 `MZT_RELAY_ACTIVE_LOW` 勾上。
 - **ESP32 经典款只有一颗射频**：AP 与 STA 共用，扫描 WiFi 时热点发不出信标，连着热点的客户端可能掉线 —— 所以扫描一次只扫一轮。
 - **GPIO 23 没有被用作继电器**：当前继电器只有 6 路（13/14/27/17/18/19），要加第 7 路还需第 7 路 NTC 与对应 GPIO。
-- **巴法云上行仍是一位小数**（`#24.7`），而 OLED 与网页显示整数。
+- **云端上报一位小数**（`24.7`），而 OLED 与网页显示整数。
 - **`PULLUP_OHMS`（分压上拉）按 10kΩ 假定**，待原理图确认。
 
 ---

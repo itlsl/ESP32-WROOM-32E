@@ -29,8 +29,7 @@
 
 #include "wifi_prov.h"
 #include "web_server.h"
-#include "bemfa_mqtt.h"
-#include "bemfa_timer.h"
+#include "aliyun_mqtt.h"
 #include "scheduler.h"
 #include "zone_ctrl.h"
 
@@ -328,7 +327,7 @@ static const char *PAGE_SUCCESS_HTML =
  * 脚本每 4 秒轮询一次 /api/status 刷新数据。
  * 页头的齿轮按钮跳到 /wifi-setup 改连别的网络。
  * 模式按钮只有 0 自动 / 3 制热 / 5 节能 三档：设备只能加热，
- * 巴法云协议里的 2 制冷、4 通风 对本机没有意义，因此 MODES 里虽然列全了但不可点。 */
+ * 物模型里的 2 制冷、4 通风 对本机没有意义，因此 MODES 里虽然列全了但不可点。 */
 static const char *PAGE_DASHBOARD_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -576,6 +575,10 @@ static const char *PAGE_SETTINGS_HTML =
     "<div class=\"ei\">🔧</div>"
     "<div class=\"et\"><b>继电器调试</b><span>手动开关每个温室的加热继电器</span></div>"
     "<div class=\"ar\">›</div></a>"
+    "<a class=\"ent\" href=\"/aliyun\">"
+    "<div class=\"ei\">☁️</div>"
+    "<div class=\"et\"><b>阿里云接入</b><span>填写设备三元组，连接物联网平台</span></div>"
+    "<div class=\"ar\">›</div></a>"
     "</div>"
     "<script>"
     "var mx=0;"
@@ -587,6 +590,73 @@ static const char *PAGE_SETTINGS_HTML =
     "load();"
     "</script>"
     "</div></body></html>";
+
+/* -------------------------- 阿里云接入页 -------------------------- */
+
+/* 阿里云的三元组：编译期可写进 main/aliyun_key.h（不入 git），量产时在
+   本页录入覆盖，存进 NVS。NVS 优先于编译期值。 */
+static const char *PAGE_ALIYUN_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>阿里云接入 - multi_zone_thermo</title><style>" CSS_COMMON
+    ".apform{padding:0 16px 14px 16px}" \
+    ".apform label{margin-top:12px}" \
+    ".apform button{margin-top:14px}" \
+    ".pwbox{position:relative}" \
+    ".pwbox input{padding-right:46px}" \
+    ".eye{position:absolute;right:2px;top:50%;transform:translateY(-50%);"
+    "width:42px;height:40px;padding:0;margin:0;border:0;border-radius:8px;"
+    "background:transparent;color:#86868b;font-size:17px;line-height:40px;"
+    "text-align:center;cursor:pointer}" \
+    ".eye:active{opacity:.5}" \
+    ".curbox{padding:11px 16px;border-bottom:1px solid #f0f0f0;"
+    "font-size:14px;color:#248a3d;background:#f1fbf4;display:none}" \
+    ".curbox.warn{color:#c0392b;background:#fff2f0}" \
+    ".foot{margin-top:18px;font-size:13px;color:#86868b;line-height:1.6}" \
+    "</style></head><body><div class=\"wrap\">"
+    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
+    "<h1>阿里云接入</h1>"
+    "<p class=\"sub\">设备三元组</p>"
+    "<div class=\"card\">"
+    "<div class=\"curbox\" id=\"st\">已配置</div>"
+    "<div class=\"apform\">"
+    "<label>ProductKey（产品标识）</label>"
+    "<input id=\"pk\" placeholder=\"如 k26mfdknpS0\">"
+    "<label>DeviceName（设备名，同一产品下唯一）</label>"
+    "<input id=\"dn\" placeholder=\"如 SmartHub6\">"
+    "<label>DeviceSecret（设备密钥）</label>"
+    "<div class=\"pwbox\"><input id=\"ds\" type=\"password\""
+    " placeholder=\"控制台设备详情页的 DeviceSecret\">"
+    "<button type=\"button\" class=\"eye\" onclick=\"tog()\">👁</button></div>"
+    "<button id=\"sb\" onclick=\"save()\">保存并重连</button>"
+    "</div></div>"
+    "<p class=\"foot\">三项只存在设备本地（NVS），固件与代码库都不含密钥。<br>"
+    "设备密钥是敏感信息，不要截图或转发。<br>"
+    "密钥留空表示沿用已保存的那一份（编译期写入或上次录入的）。</p>"
+    "</div><script>"
+    "function load(){fetch('/api/aliyun').then(function(r){return r.json();})"
+    ".then(function(d){"
+    "if(d.pk)document.getElementById('pk').value=d.pk;"
+    "if(d.dn)document.getElementById('dn').value=d.dn;"
+    "var st=document.getElementById('st');"
+    "st.style.display='block';"
+    "st.className='curbox'+(d.configured?'':' warn');"
+    "st.textContent=d.configured?'已配置，保存后将用新值重连':'尚未配置';});}"
+    "function tog(){var i=document.getElementById('ds');"
+    "i.type=i.type==='password'?'text':'password';}"
+    "function save(){var b=document.getElementById('sb');b.disabled=true;"
+    "var st=document.getElementById('st');st.className='curbox';"
+    "st.textContent='保存中…';"
+    "fetch('/api/aliyun',{method:'POST',body:new URLSearchParams({"
+    "pk:document.getElementById('pk').value.trim(),"
+    "dn:document.getElementById('dn').value.trim(),"
+    "ds:document.getElementById('ds').value.trim()})})"
+    ".then(function(r){return r.json();}).then(function(d){"
+    "st.className='curbox'+(d.ok?'':' warn');"
+    "st.textContent=d.ok?'已保存，正在重连':'保存失败：'+(d.msg||'');"
+    "b.disabled=false;});}"
+    "load();"
+    "</script></body></html>";
 
 /* -------------------------- 启用的温室页 -------------------------- */
 
@@ -717,7 +787,7 @@ static const char *PAGE_DEBUG_HTML =
 
 /* -------------------------- 定时设置页 -------------------------- */
 
-/* 定时设置页。语义与巴法云 APP 的「定时设置」一致：
+/* 定时设置页。语义与云端 App 的「定时设置」一致：
    到点把整机温控打开或关闭，重复方式为每天或指定星期。
    设备时间来自 SNTP（北京时间），没对上时页面会提示。 */
 static const char *PAGE_TIMER_HTML =
@@ -990,6 +1060,105 @@ static esp_err_t zones_page_handler(httpd_req_t *req)
 }
 
 /**
+ * GET /aliyun ——「阿里云接入」页：填写设备三元组。
+ */
+static esp_err_t aliyun_page_handler(httpd_req_t *req)
+{
+    log_req(req);
+    return send_page(req, PAGE_ALIYUN_HTML);
+}
+
+/**
+ * GET /api/aliyun —— 读取当前配置的阿里云三元组。
+ *
+ * 设备密钥不回传，只告诉页面「配没配过」：
+ * 密钥明文出现在浏览器里没意义，还有被人截屏带走的风险。
+ */
+static esp_err_t aliyun_api_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+
+    aliyun_credentials_t cred;
+    bool configured = (aliyun_credentials_load(&cred) == ESP_OK);
+
+    char json[256];
+    snprintf(json, sizeof(json),
+             "{\"pk\":\"%s\",\"dn\":\"%s\",\"configured\":%s}",
+             configured ? cred.product_key : "",
+             configured ? cred.device_name : "",
+             configured ? "true" : "false");
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * POST /api/aliyun —— 保存阿里云三元组。
+ *
+ * 参数：pk（ProductKey）、dn（DeviceName）、ds（DeviceSecret）。
+ * ds 留空表示沿用已保存的密钥，方便只改设备名而不用重新粘贴密钥。
+ */
+static esp_err_t aliyun_api_post_handler(httpd_req_t *req)
+{
+    log_req(req);
+
+    char buf[HTTP_MAX_REQ_LEN] = { 0 };
+    int len = req->content_len;
+    if (len <= 0 || len >= HTTP_MAX_REQ_LEN) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体过大");
+        return ESP_OK;
+    }
+    int ret = httpd_req_recv(req, buf, len);
+    if (ret <= 0) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "读取请求体失败");
+        return ESP_OK;
+    }
+    buf[ret] = '\0';
+
+    aliyun_credentials_t cred;
+    memset(&cred, 0, sizeof(cred));
+
+    if (!form_get(buf, "pk", cred.product_key, sizeof(cred.product_key)) ||
+        !form_get(buf, "dn", cred.device_name, sizeof(cred.device_name))) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "缺少 pk 或 dn");
+        return ESP_OK;
+    }
+    form_get(buf, "ds", cred.device_secret, sizeof(cred.device_secret));
+
+    /* 密钥留空：沿用已保存的那一份 */
+    if (cred.device_secret[0] == '\0') {
+        aliyun_credentials_t old;
+        if (aliyun_credentials_load(&old) == ESP_OK) {
+            snprintf(cred.device_secret, sizeof(cred.device_secret), "%s", old.device_secret);
+        }
+    }
+
+    if (!aliyun_credentials_valid(&cred)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "三元组不完整");
+        return ESP_OK;
+    }
+
+    esp_err_t err = aliyun_credentials_save(&cred);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "保存阿里云三元组失败: %s", esp_err_to_name(err));
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "保存失败");
+        return ESP_OK;
+    }
+
+    ESP_LOGI(TAG, "已保存阿里云三元组：%s/%s", cred.product_key, cred.device_name);
+
+    /* 断开当前连接，下一次 ensure_connected() 会用新凭据重建 —— 不用重启设备 */
+    aliyun_mqtt_reconnect();
+
+    char json[64];
+    snprintf(json, sizeof(json), "{\"ok\":true}");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
  * GET /wifi-setup ——「切换 WiFi」入口：把页面切到配网页面，选好新网络后提交即可改连。
  *
  * 只有已连上路由器时才改状态，否则保持当前的连接中/成功页。
@@ -1114,7 +1283,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
              "\"target\":%.0f,\"maxt\":%.0f,\"mode\":%d,\"power\":%s,"
              "\"error\":\"%s\"}",
              page_state_name(), zones,
-             bemfa_mqtt_is_connected() ? "true" : "false", ip,
+             aliyun_mqtt_is_connected() ? "true" : "false", ip,
              wifi_prov_is_connected() ? "true" : "false",
              wifi_prov_is_provisioned() ? "true" : "false",
              ssid_esc,
@@ -1358,7 +1527,7 @@ static esp_err_t maxt_get_handler(httpd_req_t *req)
 /**
  * GET /api/mode?mode=3 —— 设置整机模式。
  *
- * 只接受 0 自动 / 3 制热 / 5 节能：巴法云 010 协议还有 2 制冷、4 通风，
+ * 只接受 0 自动 / 3 制热 / 5 节能：物模型里还有 2 制冷、4 通风，
  * 但本机只有加热继电器，放行这两档没有意义。
  */
 static esp_err_t mode_get_handler(httpd_req_t *req)
@@ -1511,11 +1680,10 @@ static esp_err_t timer_list_handler(httpd_req_t *req)
     for (int i = 0; i < n; i++) {
         off += snprintf(json + off, sizeof(json) - off,
                         "%s{\"i\":%d,\"on\":%d,\"h\":%u,\"m\":%u,\"s\":%u,"
-                        "\"days\":%u,\"en\":%d,\"cloud\":%d}",
+                        "\"days\":%u,\"en\":%d}",
                         i ? "," : "", i, tasks[i].on ? 1 : 0,
                         tasks[i].hour, tasks[i].minute, tasks[i].second,
-                        tasks[i].days, tasks[i].enabled ? 1 : 0,
-                        tasks[i].cloud_id != 0 ? 1 : 0);
+                        tasks[i].days, tasks[i].enabled ? 1 : 0);
     }
     snprintf(json + off, sizeof(json) - off, "]}");
 
@@ -1529,8 +1697,8 @@ static esp_err_t timer_list_handler(httpd_req_t *req)
  *
  * 参数：on（1 开机 / 0 关机）、hour、min、sec、days（星期位掩码）。
  *
- * 定时是 web 端与巴法云 APP 端共用的：新增时同时写进云端的定时表，
- * APP 上立刻就能看到（云端推不上去时先记本地，联网后由同步任务补推）。
+ * 定时表存在设备本地，定时表会作为物模型属性定时上报到云端，
+ * 云端改动则通过属性下发回写到本地，两边最终一致。
  */
 static esp_err_t timer_add_handler(httpd_req_t *req)
 {
@@ -1543,10 +1711,9 @@ static esp_err_t timer_add_handler(httpd_req_t *req)
         .second = (uint8_t)query_int(req, "sec", 0),
         .days = (uint8_t)query_int(req, "days", SCHED_DAILY),
         .enabled = true,
-        .cloud_id = 0,
     };
 
-    esp_err_t err = bemfa_timer_add(&t);
+    esp_err_t err = scheduler_add_task(&t);
     if (err != ESP_OK) {
         char json[96];
         snprintf(json, sizeof(json),
@@ -1568,19 +1735,17 @@ static esp_err_t timer_add_handler(httpd_req_t *req)
 
 /**
  * GET /api/timer/del?index=0 —— 删除一条定时任务。
- *
- * 云端与本地一起删：云端删不掉就不删本地，保持两边一致。
  */
 static esp_err_t timer_del_handler(httpd_req_t *req)
 {
     log_req(req);
 
     int index = query_int(req, "index", -1);
-    esp_err_t err = bemfa_timer_remove(index);
+    esp_err_t err = scheduler_remove_task(index);
     if (err != ESP_OK) {
         char json[96];
         snprintf(json, sizeof(json), "{\"ok\":false,\"msg\":\"%s\"}",
-                 err == ESP_ERR_INVALID_ARG ? "序号越界" : "云端删除失败，稍后重试");
+                 err == ESP_ERR_INVALID_ARG ? "序号越界" : "删除失败，稍后重试");
         httpd_resp_set_type(req, "application/json");
         httpd_resp_sendstr(req, json);
         return ESP_OK;
@@ -1602,11 +1767,11 @@ static esp_err_t timer_toggle_handler(httpd_req_t *req)
 
     int index = query_int(req, "index", -1);
     int en = query_int(req, "en", 1);
-    esp_err_t err = bemfa_timer_set_enabled(index, en != 0);
+    esp_err_t err = scheduler_set_enabled(index, en != 0);
     if (err != ESP_OK) {
         char json[96];
         snprintf(json, sizeof(json), "{\"ok\":false,\"msg\":\"%s\"}",
-                 err == ESP_ERR_INVALID_ARG ? "序号越界" : "云端操作失败，稍后重试");
+                 err == ESP_ERR_INVALID_ARG ? "序号越界" : "操作失败，稍后重试");
         httpd_resp_set_type(req, "application/json");
         httpd_resp_sendstr(req, json);
         return ESP_OK;
@@ -1652,7 +1817,7 @@ esp_err_t web_server_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     /* 通配匹配：captive portal 靠它接住所有没注册的路径 */
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 26;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
+    cfg.max_uri_handlers = 30;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
     cfg.stack_size = 6144;   /* handler 里要拼 1KB 以上的 JSON 缓冲，比默认栈大 */
     /* 并发连接数收到 4：lwIP 的 socket 数有限（见 sdkconfig 的 LWIP_MAX_SOCKETS），
        httpd 占太多会让 MQTT / captive DNS 没 socket 用，新连接直接被拒。
@@ -1676,6 +1841,7 @@ esp_err_t web_server_start(void)
         { .uri = "/debug",       .method = HTTP_GET,  .handler = debug_get_handler },
         { .uri = "/zones",       .method = HTTP_GET,  .handler = zones_page_handler },
         { .uri = "/timer",       .method = HTTP_GET,  .handler = timer_page_handler },
+        { .uri = "/aliyun",      .method = HTTP_GET,  .handler = aliyun_page_handler },
         { .uri = "/wifi",        .method = HTTP_POST, .handler = wifi_post_handler },
         { .uri = "/wifi-setup",  .method = HTTP_GET,  .handler = wifi_setup_handler },
         { .uri = "/wifi-cancel", .method = HTTP_GET,  .handler = wifi_cancel_handler },
@@ -1691,6 +1857,8 @@ esp_err_t web_server_start(void)
         { .uri = "/api/timer/add",    .method = HTTP_GET, .handler = timer_add_handler },
         { .uri = "/api/timer/del",    .method = HTTP_GET, .handler = timer_del_handler },
         { .uri = "/api/timer/toggle", .method = HTTP_GET, .handler = timer_toggle_handler },
+        { .uri = "/api/aliyun",   .method = HTTP_GET,  .handler = aliyun_api_get_handler },
+        { .uri = "/api/aliyun",   .method = HTTP_POST, .handler = aliyun_api_post_handler },
         { .uri = "/*",           .method = HTTP_GET,  .handler = captive_portal_handler },
         { .uri = "/*",           .method = HTTP_HEAD, .handler = captive_portal_handler },
     };
