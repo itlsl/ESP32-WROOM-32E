@@ -599,16 +599,21 @@ static const char *PAGE_ALIYUN_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
     "<title>阿里云接入 - multi_zone_thermo</title><style>" CSS_COMMON
+    ".lk{display:inline-block;margin-bottom:16px;font-size:14px;color:#0071e3;"
+    "text-decoration:none}" \
     ".apform{padding:0 16px 14px 16px}" \
     ".apform label{margin-top:12px}" \
     ".apform button{margin-top:14px}" \
     ".pwbox{position:relative}" \
-    ".pwbox input{padding-right:46px}" \
-    ".eye{position:absolute;right:2px;top:50%;transform:translateY(-50%);"
-    "width:42px;height:40px;padding:0;margin:0;border:0;border-radius:8px;"
-    "background:transparent;color:#86868b;font-size:17px;line-height:40px;"
+    ".pwbox input{padding-right:52px}" \
+    /* 眼睛按钮放在输入框内右侧。用 .apform .eye 提高优先级，
+       否则会被 .apform button 的 margin-top / width:100% 污染。 */
+    ".apform .eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);"
+    "width:38px;height:36px;padding:0;margin:0;border:0;border-radius:9px;"
+    "background:#f2f2f7;color:#6e6e73;font-size:16px;line-height:36px;"
     "text-align:center;cursor:pointer}" \
-    ".eye:active{opacity:.5}" \
+    ".apform .eye:active{opacity:.6}" \
+    ".apform .eye.on{background:#e8f2ff;color:#0071e3}" \
     ".curbox{padding:11px 16px;border-bottom:1px solid #f0f0f0;"
     "font-size:14px;color:#248a3d;background:#f1fbf4;display:none}" \
     ".curbox.warn{color:#c0392b;background:#fff2f0}" \
@@ -627,10 +632,10 @@ static const char *PAGE_ALIYUN_HTML =
     "<label>DeviceSecret（设备密钥）</label>"
     "<div class=\"pwbox\"><input id=\"ds\" type=\"password\""
     " placeholder=\"控制台设备详情页的 DeviceSecret\">"
-    "<button type=\"button\" class=\"eye\" onclick=\"tog()\">👁</button></div>"
+    "<button type=\"button\" id=\"eye\" class=\"eye\" onclick=\"tog()\">👁</button></div>"
     "<button id=\"sb\" onclick=\"save()\">保存并重连</button>"
     "</div></div>"
-    "<p class=\"foot\">三项只存在设备本地（NVS），固件与代码库都不含密钥。<br>"
+    "<p class=\"foot\">三项只存在设备本地（NVS），不会上传到任何服务器。<br>"
     "设备密钥是敏感信息，不要截图或转发。<br>"
     "密钥留空表示沿用已保存的那一份（编译期写入或上次录入的）。</p>"
     "</div><script>"
@@ -638,12 +643,16 @@ static const char *PAGE_ALIYUN_HTML =
     ".then(function(d){"
     "if(d.pk)document.getElementById('pk').value=d.pk;"
     "if(d.dn)document.getElementById('dn').value=d.dn;"
+    "if(d.ds)document.getElementById('ds').value=d.ds;"
     "var st=document.getElementById('st');"
     "st.style.display='block';"
     "st.className='curbox'+(d.configured?'':' warn');"
     "st.textContent=d.configured?'已配置，保存后将用新值重连':'尚未配置';});}"
+    /* 明文/密文切换，同时用高亮底色告诉用户现在是哪种状态 */
     "function tog(){var i=document.getElementById('ds');"
-    "i.type=i.type==='password'?'text':'password';}"
+    "var e=document.getElementById('eye');"
+    "if(i.type==='password'){i.type='text';e.className='eye on';e.textContent='🙈';}"
+    "else{i.type='password';e.className='eye';e.textContent='👁';}}"
     "function save(){var b=document.getElementById('sb');b.disabled=true;"
     "var st=document.getElementById('st');st.className='curbox';"
     "st.textContent='保存中…';"
@@ -1071,8 +1080,9 @@ static esp_err_t aliyun_page_handler(httpd_req_t *req)
 /**
  * GET /api/aliyun —— 读取当前配置的阿里云三元组。
  *
- * 设备密钥不回传，只告诉页面「配没配过」：
- * 密钥明文出现在浏览器里没意义，还有被人截屏带走的风险。
+ * 三项都回传，包括设备密钥：页面要显示已保存的完整配置，
+ * 否则用户每次进来都只能看到两个空框，还得凭记忆重新粘贴密钥。
+ * 密钥在输入框里默认是掩码的，点了眼睛才明文显示。
  */
 static esp_err_t aliyun_api_get_handler(httpd_req_t *req)
 {
@@ -1083,9 +1093,10 @@ static esp_err_t aliyun_api_get_handler(httpd_req_t *req)
 
     char json[256];
     snprintf(json, sizeof(json),
-             "{\"pk\":\"%s\",\"dn\":\"%s\",\"configured\":%s}",
+             "{\"pk\":\"%s\",\"dn\":\"%s\",\"ds\":\"%s\",\"configured\":%s}",
              configured ? cred.product_key : "",
              configured ? cred.device_name : "",
+             configured ? cred.device_secret : "",
              configured ? "true" : "false");
 
     httpd_resp_set_type(req, "application/json");

@@ -1,0 +1,34 @@
+<view class="wrap">
+
+  <!-- 目标温度上限 -->
+  <view class="card">
+    <view class="row">
+      <view class="lb">
+        <text class="lt">最高温度</text>
+        <text class="ls">目标温度不能超过这个值（当前目标 {{targetText}}℃）</text>
+      </view>
+      <view class="val">{{maxTargetText}}℃</view>
+    </view>
+    <view class="steprow">
+      <button data-delta="-1" bindtap="onStep">−</button>
+      <button data-delta="1" bindtap="onStep">+</button>
+    </view>
+  </view>
+
+  <!-- 云端接入信息 -->
+  <view class="card" style="margin-top:28rpx">
+    <view class="row" wx:for="{{info}}" wx:key="k">
+      <view class="lb"><text class="lt">{{item.k}}</text></view>
+      <text class="iv">{{item.v}}</text>
+    </view>
+  </view>
+
+  <view class="card" style="margin-top:28rpx">
+    <view class="meta">
+      <view><text class="dot {{online ? 'g' : 'r'}}"></text>云端 {{online ? '已连接' : '未连接'}}</view>
+      <view wx:if="{{errorMsg}}">错误：{{errorMsg}}</view>
+    </view>
+    <button class="refresh" bindtap="onRefresh">立即刷新</button>
+  </view>
+
+</view>

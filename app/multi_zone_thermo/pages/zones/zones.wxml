@@ -1,0 +1,14 @@
+<view class="wrap">
+  <text class="hint">未启用的温室不参与温控：固件会把该路加热器强制断开，温度照常采样。</text>
+
+  <view class="card">
+    <view class="zr" wx:for="{{rows}}" wx:key="name">
+      <text class="zi">{{item.name}}</text>
+      <button class="pill {{item.en ? 'on' : ''}}" disabled="{{busy}}" data-idx="{{item.idx}}" bindtap="onToggle">
+        {{item.en ? '已启用' : '未启用'}}
+      </button>
+    </view>
+  </view>
+
+  <view class="empty" wx:if="{{errorMsg}}">{{errorMsg}}</view>
+</view>

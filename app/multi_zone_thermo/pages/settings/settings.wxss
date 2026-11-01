@@ -1,0 +1,77 @@
+.row {
+  display: flex;
+  align-items: center;
+  gap: 24rpx;
+  padding: 32rpx;
+  border-bottom: 1rpx solid #f0f0f0;
+}
+
+.row:last-child {
+  border-bottom: none;
+}
+
+.lb {
+  flex: 1;
+  min-width: 0;
+}
+
+.lt {
+  display: block;
+  font-size: 32rpx;
+  font-weight: 600;
+}
+
+.ls {
+  display: block;
+  font-size: 26rpx;
+  color: #86868b;
+  margin-top: 6rpx;
+}
+
+.val {
+  font-size: 40rpx;
+  font-weight: 600;
+  color: #0071e3;
+  flex: none;
+}
+
+.iv {
+  font-size: 26rpx;
+  color: #6e6e73;
+  text-align: right;
+  flex: none;
+  max-width: 60%;
+  word-break: break-all;
+}
+
+/* 上限的加减按钮 */
+.steprow {
+  display: flex;
+  gap: 24rpx;
+  padding: 0 32rpx 32rpx;
+}
+
+.steprow button {
+  flex: 1;
+  width: auto;
+  padding: 0;
+  height: 80rpx;
+  line-height: 80rpx;
+  font-size: 44rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+}
+
+.meta {
+  padding: 28rpx 32rpx;
+  font-size: 26rpx;
+  color: #86868b;
+  line-height: 1.9;
+}
+
+.refresh {
+  margin: 0 32rpx 28rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+  font-size: 30rpx;
+}

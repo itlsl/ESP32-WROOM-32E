@@ -18,3 +18,7 @@ __pycache__/
 
 # 阿里云设备三元组（含设备密钥，不入库）
 multi_zone_thermo/main/aliyun_key.h
+
+# 微信小程序的本地密钥与开发者工具私有配置（不入库）
+app/multi_zone_thermo/config/secret.js
+app/multi_zone_thermo/project.private.config.json
