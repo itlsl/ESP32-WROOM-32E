@@ -1,31 +1,46 @@
 <view class="wrap">
 
-  <!-- 目标温度上限 -->
+  <text class="h1">设置</text>
+  <text class="sub">multi_zone_thermo</text>
+
+  <!-- 最高温度：与网页设置页同款，左边说明、右边 − 值 + -->
   <view class="card">
-    <view class="row">
+    <view class="mrow">
       <view class="lb">
         <text class="lt">最高温度</text>
-        <text class="ls">目标温度不能超过这个值（当前目标 {{targetText}}℃）</text>
+        <text class="ls">目标温度不能超过这个值（0~100℃）</text>
       </view>
-      <view class="val">{{maxTargetText}}℃</view>
-    </view>
-    <view class="steprow">
-      <button data-delta="-1" bindtap="onStep">−</button>
-      <button data-delta="1" bindtap="onStep">+</button>
+      <button data-delta="-1" disabled="{{busy}}" bindtap="onStep">−</button>
+      <text class="val">{{maxTargetText}}℃</text>
+      <button data-delta="1" disabled="{{busy || atLimit}}" bindtap="onStep">+</button>
     </view>
   </view>
 
-  <!-- 云端接入信息 -->
-  <view class="card" style="margin-top:28rpx">
-    <view class="row" wx:for="{{info}}" wx:key="k">
-      <view class="lb"><text class="lt">{{item.k}}</text></view>
-      <text class="iv">{{item.v}}</text>
+  <!-- 功能入口：以后加功能只往这里加一行 -->
+  <view class="card links">
+    <view class="ent" bindtap="onZones">
+      <view class="ei">🌱</view>
+      <view class="et">
+        <text class="etb">启用的温室</text>
+        <text class="ets">只使用实际接线的温室，未启用的不显示、不加热</text>
+      </view>
+      <text class="ar">›</text>
+    </view>
+    <view class="ent" bindtap="onCloud">
+      <view class="ei">☁️</view>
+      <view class="et">
+        <text class="etb">云端接入</text>
+        <text class="ets">查看 AccessKey 与设备标识</text>
+      </view>
+      <text class="ar">›</text>
     </view>
   </view>
 
-  <view class="card" style="margin-top:28rpx">
+  <!-- 状态 -->
+  <view class="card metacard">
     <view class="meta">
       <view><text class="dot {{online ? 'g' : 'r'}}"></text>云端 {{online ? '已连接' : '未连接'}}</view>
+      <view>当前目标温度 {{targetText}}℃</view>
       <view wx:if="{{errorMsg}}">错误：{{errorMsg}}</view>
     </view>
     <button class="refresh" bindtap="onRefresh">立即刷新</button>

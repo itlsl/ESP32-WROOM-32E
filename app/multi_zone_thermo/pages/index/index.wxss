@@ -81,7 +81,7 @@
   line-height: 2.1;
 }
 
-.empty .et {
+.empty .emt {
   display: block;
 }
 
@@ -243,58 +243,6 @@
 
 .cn {
   display: block;
-}
-
-/* 功能入口 */
-.links {
-  margin-top: 28rpx;
-}
-
-.mrow {
-  display: flex;
-  align-items: center;
-  gap: 24rpx;
-  padding: 32rpx;
-  border-bottom: 1rpx solid #f0f0f0;
-}
-
-.mrow:last-child {
-  border-bottom: none;
-}
-
-.mi {
-  width: 72rpx;
-  height: 72rpx;
-  border-radius: 22rpx;
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 36rpx;
-  background: #e8f2ff;
-}
-
-.lb {
-  flex: 1;
-  min-width: 0;
-}
-
-.lt {
-  display: block;
-  font-size: 32rpx;
-  font-weight: 600;
-}
-
-.ls {
-  display: block;
-  font-size: 26rpx;
-  color: #86868b;
-  margin-top: 6rpx;
-}
-
-.ar {
-  color: #c7c7cc;
-  font-size: 40rpx;
 }
 
 /* 状态 */

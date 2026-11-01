@@ -226,8 +226,9 @@ Page({
     });
   },
 
-  /** 去设置页 */
+  /** 右上角齿轮：进设置页，各功能入口都在设置页里列着 */
   onGear: function () {
+    console.log('[index] 齿轮 → 设置页');
     wx.navigateTo({ url: '/pages/settings/settings' });
   },
 

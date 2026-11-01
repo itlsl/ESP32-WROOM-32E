@@ -10,6 +10,15 @@
 var request = require('./utils/aliyun-request.js');
 var config = require('./config/index.js');
 
+/**
+ * 构建版本号。
+ *
+ * WSL 里改完代码，Windows 侧的开发者工具常常收不到文件变更通知，
+ * 跑的还是旧编译产物。控制台打印这行，看它就知道跑的是哪一版。
+ * 改完界面就把它 +1。
+ */
+var BUILD = '2026-11-01-a';
+
 App({
   globalData: {
     /** 云端配置（含 AccessKey），页面里可以直接读 */
@@ -17,6 +26,8 @@ App({
   },
 
   onLaunch: function () {
+    console.log('[build] 版本:', BUILD);
+
     /* 只打印是否配好，不打印任何密钥内容 */
     console.log('[config] AccessKey 已配置:', config.configured,
                 '| ProductKey:', config.productKey,

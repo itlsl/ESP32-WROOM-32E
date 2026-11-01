@@ -3,8 +3,7 @@
   font-size: 26rpx;
   color: #86868b;
   line-height: 1.8;
-  padding: 0 8rpx;
-  margin-bottom: 24rpx;
+  padding: 24rpx 8rpx 0;
 }
 
 .zr {

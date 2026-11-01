@@ -20,6 +20,7 @@ page {
 }
 
 .h1 {
+  display: block;
   font-size: 48rpx;
   font-weight: 600;
   margin: 0 0 12rpx;
@@ -27,6 +28,7 @@ page {
 }
 
 .sub {
+  display: block;
   font-size: 26rpx;
   color: #86868b;
   margin: 0 0 36rpx;
@@ -58,24 +60,17 @@ button[disabled] {
   color: #c7c7cc;
 }
 
-/* 页头：标题 + 目标温度胶囊 + 齿轮按钮 */
+/* 页头：标题 + 目标温度胶囊在左，齿轮按钮推到最右 */
 .head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 20rpx;
-}
-
-.headl {
-  display: flex;
-  align-items: center;
-  gap: 20rpx;
   flex-wrap: wrap;
-  min-width: 0;
+  gap: 20rpx;
 }
 
 .head .h1 {
   margin-bottom: 0;
+  flex: none;
 }
 
 /* 目标温度胶囊：橙红渐变 */
@@ -86,6 +81,7 @@ button[disabled] {
   padding: 10rpx 28rpx;
   border-radius: 999rpx;
   white-space: nowrap;
+  flex: none;
   background: linear-gradient(135deg, #ffb340 0%, #ff6a00 45%, #ff2d55 100%);
   box-shadow: 0 8rpx 28rpx rgba(255, 80, 20, 0.38);
   color: #fff;
@@ -105,17 +101,20 @@ button[disabled] {
   opacity: 0.92;
 }
 
+/* 齿轮按钮：用 view 而非 button，button 自带内边距会撑成椭圆 */
 .gear {
   flex: none;
-  width: 80rpx;
-  height: 80rpx;
-  padding: 0;
+  margin-left: auto;
+  width: 64rpx;
+  height: 64rpx;
   border-radius: 50%;
   background: #e8e8ed;
   color: #1d1d1f;
-  font-size: 38rpx;
-  line-height: 80rpx;
-  text-align: center;
+  font-size: 32rpx;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /* 页签 */
@@ -161,4 +160,158 @@ button[disabled] {
 
 .dot.r {
   background: #c0392b;
+}
+
+/* ---------- 以下两组与固件网页的 .mrow / .ent 同款 ---------- */
+
+/* 一行：左边标题+说明，右边控件 */
+.mrow {
+  display: flex;
+  align-items: center;
+  gap: 24rpx;
+  padding: 32rpx;
+  border-bottom: 1rpx solid #f0f0f0;
+}
+
+.mrow:last-child {
+  border-bottom: none;
+}
+
+.mrow .lb {
+  flex: 1;
+  min-width: 0;
+}
+
+.lt {
+  display: block;
+  font-size: 32rpx;
+  font-weight: 600;
+}
+
+.ls {
+  display: block;
+  font-size: 26rpx;
+  color: #86868b;
+  margin-top: 6rpx;
+}
+
+.mrow .val {
+  flex: none;
+  min-width: 112rpx;
+  font-size: 40rpx;
+  font-weight: 600;
+  color: #0071e3;
+  text-align: right;
+}
+
+.mrow button {
+  flex: none;
+  width: 80rpx;
+  height: 80rpx;
+  margin: 0;
+  padding: 0;
+  border-radius: 20rpx;
+  font-size: 44rpx;
+  line-height: 80rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+}
+
+.mrow button[disabled] {
+  color: #c7c7cc;
+}
+
+/* 入口行：图标块 + 标题说明 + 右箭头 */
+.ent {
+  display: flex;
+  align-items: center;
+  gap: 28rpx;
+  padding: 36rpx 32rpx;
+  border-bottom: 1rpx solid #f0f0f0;
+}
+
+.ent:last-child {
+  border-bottom: none;
+}
+
+.ei {
+  flex: none;
+  width: 84rpx;
+  height: 84rpx;
+  border-radius: 24rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 42rpx;
+  background: #e8f2ff;
+  color: #0071e3;
+}
+
+.et {
+  flex: 1;
+  min-width: 0;
+}
+
+.etb {
+  display: block;
+  font-size: 32rpx;
+  font-weight: 600;
+}
+
+.ets {
+  display: block;
+  font-size: 26rpx;
+  color: #86868b;
+  margin-top: 6rpx;
+}
+
+.ar {
+  flex: none;
+  color: #c7c7cc;
+  font-size: 40rpx;
+}
+
+/* 只读字段表：标签 + 值 */
+.frow {
+  padding: 24rpx 32rpx;
+  border-bottom: 1rpx solid #f0f0f0;
+}
+
+.frow:last-child {
+  border-bottom: none;
+}
+
+.flabel {
+  display: block;
+  font-size: 26rpx;
+  color: #86868b;
+  margin-bottom: 8rpx;
+}
+
+.fval {
+  display: block;
+  font-size: 30rpx;
+  color: #1d1d1f;
+  word-break: break-all;
+}
+
+/* 状态提示条 */
+.curbox {
+  padding: 24rpx 32rpx;
+  border-bottom: 1rpx solid #f0f0f0;
+  font-size: 28rpx;
+  color: #248a3d;
+  background: #f1fbf4;
+}
+
+.curbox.warn {
+  color: #c0392b;
+  background: #fff2f0;
+}
+
+.foot {
+  margin-top: 28rpx;
+  font-size: 26rpx;
+  color: #86868b;
+  line-height: 1.7;
 }

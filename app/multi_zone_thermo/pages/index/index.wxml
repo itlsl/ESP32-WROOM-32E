@@ -1,12 +1,10 @@
 <view class="wrap">
 
-  <!-- 页头：标题 + 目标温度胶囊 + 齿轮 -->
+  <!-- 页头：标题 + 目标温度胶囊在左，齿轮在右 -->
   <view class="head">
-    <view class="headl">
-      <text class="h1">多温区温控</text>
-      <view class="tg" wx:if="{{showLive}}">目标温度<text class="tgv">{{targetText}}</text><text class="tgu">℃</text></view>
-    </view>
-    <button class="gear" bindtap="onGear" aria-label="设置">⚙</button>
+    <text class="h1">多温区温控</text>
+    <view class="tg" wx:if="{{showLive}}">目标温度<text class="tgv">{{targetText}}</text><text class="tgu">℃</text></view>
+    <view class="gear" bindtap="onGear" aria-label="设置">⚙︎</view>
   </view>
   <text class="sub">multi_zone_thermo</text>
 
@@ -30,7 +28,7 @@
       </view>
     </block>
     <view class="empty" wx:else>
-      <text class="et">还没有启用任何温室</text>
+      <text class="emt">还没有启用任何温室</text>
       <text class="lnk" bindtap="onZones">去启用要使用的温室</text>
     </view>
   </view>
@@ -65,20 +63,6 @@
           <text class="cn">{{item.n}}</text>
         </view>
       </view>
-    </view>
-  </view>
-
-  <!-- 功能入口 -->
-  <view class="card links">
-    <view class="mrow" bindtap="onZones">
-      <view class="mi">🌱</view>
-      <view class="lb"><text class="lt">启用的温室</text><text class="ls">选择哪几路加热器参与温控</text></view>
-      <text class="ar">›</text>
-    </view>
-    <view class="mrow" bindtap="onGear">
-      <view class="mi">⚙</view>
-      <view class="lb"><text class="lt">设置</text><text class="ls">目标温度上限与云端接入信息</text></view>
-      <text class="ar">›</text>
     </view>
   </view>
 

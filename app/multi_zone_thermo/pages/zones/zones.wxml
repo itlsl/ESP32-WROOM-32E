@@ -1,5 +1,7 @@
 <view class="wrap">
-  <text class="hint">未启用的温室不参与温控：固件会把该路加热器强制断开，温度照常采样。</text>
+
+  <text class="h1">启用的温室</text>
+  <text class="sub">只启用实际接了加热器的温室</text>
 
   <view class="card">
     <view class="zr" wx:for="{{rows}}" wx:key="name">
@@ -10,5 +12,6 @@
     </view>
   </view>
 
-  <view class="empty" wx:if="{{errorMsg}}">{{errorMsg}}</view>
+  <text class="hint">点一下按钮就生效：停用的温室会立刻断电，实时数据、屏幕轮播和云端上报都不再显示它。全部停用时，整机不加热。</text>
+
 </view>
