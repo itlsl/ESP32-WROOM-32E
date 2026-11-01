@@ -86,8 +86,11 @@ static int build_params(char *out, size_t cap)
 {
     json_buf_t b = { .buf = out, .cap = cap, .len = 0, .overflow = false };
 
+    /* bool 属性必须上报 0/1，不能上报 JSON 的 true/false：
+       阿里云物模型里 bool 的底层类型是 int32，上报 true/false 会被平台
+       直接过滤掉，那个属性在云端快照里连 Value 都不会有。 */
     jb_append(&b, "\"%s\":%.1f", PROP_TARGET_TEMP, zone_ctrl_get_target());
-    jb_append(&b, ",\"%s\":%s", PROP_POWER, zone_ctrl_get_power() ? "true" : "false");
+    jb_append(&b, ",\"%s\":%d", PROP_POWER, zone_ctrl_get_power() ? 1 : 0);
     jb_append(&b, ",\"%s\":%d", PROP_MODE, zone_ctrl_get_mode());
     jb_append(&b, ",\"%s\":%.1f", PROP_MAX_TARGET, zone_ctrl_get_max_target());
     jb_append(&b, ",\"%s\":%u", PROP_ENABLED_MASK, zone_ctrl_get_enabled_mask());
@@ -101,8 +104,8 @@ static int build_params(char *out, size_t cap)
         if (z != NULL && z->current > ZONE_TEMP_INVALID) {
             jb_append(&b, ",\"%s%d\":%.1f", PROP_TEMP_BASE, i + 1, z->current);
         }
-        jb_append(&b, ",\"%s%d\":%s", PROP_HEATER_BASE, i + 1,
-                  (z != NULL && z->heating) ? "true" : "false");
+        jb_append(&b, ",\"%s%d\":%d", PROP_HEATER_BASE, i + 1,
+                  (z != NULL && z->heating) ? 1 : 0);
         jb_append(&b, ",\"%s%d\":%d", PROP_MANUAL_BASE, i + 1,
                   (int)zone_ctrl_get_manual(i));
     }
@@ -258,8 +261,12 @@ static void apply_params(cJSON *params, bool *changed)
 /**
  * 云端下行报文回调。
  *
- * 只处理 thing.property.set（属性设置）。其它 method 一律忽略，
- * 包括设备自己上报的回声（自己发的报文没有 method 字段）。
+ * 处理属性设置报文。阿里云在不同接口/版本下用的 method 名字不一样：
+ * OpenAPI 的 SetDeviceProperty 下发的是 thing.service.property.set，
+ * 而物模型里的属性设置用的是 thing.property.set，两种都要认。
+ *
+ * 其它 method 一律忽略，包括设备自己上报的回声
+ * （自己发的报文没有 method 字段）。
  */
 static void on_cloud_command(const char *payload, int len, void *ctx)
 {
@@ -270,8 +277,10 @@ static void on_cloud_command(const char *payload, int len, void *ctx)
     }
 
     cJSON *method = cJSON_GetObjectItemCaseSensitive(root, "method");
-    if (!cJSON_IsString(method) ||
-        strcmp(method->valuestring, "thing.property.set") != 0) {
+    bool is_set = cJSON_IsString(method) &&
+                  (strcmp(method->valuestring, "thing.property.set") == 0 ||
+                   strcmp(method->valuestring, "thing.service.property.set") == 0);
+    if (!is_set) {
         ESP_LOGD(TAG, "忽略非属性设置报文");
         cJSON_Delete(root);
         return;

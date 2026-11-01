@@ -10,6 +10,13 @@
 var iot = require('../../utils/iot-api.js');
 var props = require('../../utils/props.js');
 
+/**
+ * 下发后多久拉一次快照校准（毫秒）。
+ *
+ * 实测云端约 600ms 就能读到设备回读的新值，不必等 5 秒的上报周期。
+ */
+var CONFIRM_DELAY_MS = 1200;
+
 Page({
   data: {
     rows: [],
@@ -18,6 +25,9 @@ Page({
   },
 
   _loading: false,
+
+  /** 待设备确认的启用掩码，null 表示没有 */
+  _pendingMask: null,
 
   onShow: function () {
     this._load();
@@ -50,6 +60,15 @@ Page({
     var rows = [];
     var i;
 
+    /* 乐观值：设备还没回读时继续显示用户刚点的状态，
+       设备报回真实掩码后自动收掉。 */
+    if (this._pendingMask !== null && mask !== this._pendingMask) {
+      this._pendingMask = null;
+    }
+    if (this._pendingMask !== null) {
+      mask = this._pendingMask;
+    }
+
     for (i = 0; i < props.ZONE_COUNT; i++) {
       rows.push({
         idx: i,
@@ -77,18 +96,20 @@ Page({
 
     var mask = props.buildMask(enabled);
 
-    /* 先把界面切过去，云端确认后再刷新 */
+    /* 先把界面切过去，用户马上看到反馈 */
     this.setData({ rows: rows, busy: true });
+    this._pendingMask = mask;
 
     iot.setEnabledMask(mask).then(function () {
       self.setData({ busy: false });
       wx.showToast({ title: '已更新', icon: 'none' });
-      /* 设备每 5 秒上报一次，等它报上来再刷新，否则会读到旧值翻回去 */
+      /* 设备回读后拉一次真实状态校准 */
       setTimeout(function () {
         self._load();
-      }, 6000);
+      }, CONFIRM_DELAY_MS);
     }).catch(function (err) {
       self.setData({ busy: false });
+      self._pendingMask = null;
       wx.showModal({
         title: '设置失败',
         content: (err && (err.message || err.code)) || '请求失败',

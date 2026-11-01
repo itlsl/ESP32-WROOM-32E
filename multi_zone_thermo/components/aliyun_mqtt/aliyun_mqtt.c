@@ -336,7 +336,10 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             s_rx_len += event->data_len;
             s_rx_buf[s_rx_len] = '\0';
         }
-        if (s_rx_len + event->data_len == (int)event->total_data_len) {
+        /* s_rx_len 在上面已经把本段累加进去了，这里不能再加 data_len，
+           否则重复计数：单包送达的报文永远凑不到 total_data_len，
+           下行设置就一次都进不去。 */
+        if (s_rx_len == (int)event->total_data_len) {
             ESP_LOGI(TAG, "收到云端报文 len=%d: %s", s_rx_len, s_rx_buf);
             if (s_cmd_handler) {
                 s_cmd_handler(s_rx_buf, s_rx_len, s_cmd_ctx);
