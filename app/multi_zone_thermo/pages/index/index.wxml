@@ -66,6 +66,18 @@
     </view>
   </view>
 
+  <!-- 定时设置入口：独立成一张卡，只在「温室配置」页签里出现 -->
+  <view class="card metacard" wx:if="{{showConfig}}">
+    <view class="ent" bindtap="onTimer">
+      <view class="ei">⏰</view>
+      <view class="et">
+        <text class="etb">定时设置</text>
+        <text class="ets">到点自动开关整机温控</text>
+      </view>
+      <text class="ar">›</text>
+    </view>
+  </view>
+
   <!-- 状态 -->
   <view class="card metacard">
     <view class="meta">

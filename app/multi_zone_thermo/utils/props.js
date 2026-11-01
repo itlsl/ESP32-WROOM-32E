@@ -16,7 +16,8 @@ var PROP = {
   POWER: 'powerSwitch',
   MODE: 'mode',
   MAX_TARGET: 'maxTarget',
-  ENABLED_MASK: 'enabledMask'
+  ENABLED_MASK: 'enabledMask',
+  SCHEDULE: 'schedule'
 };
 
 /** 各路属性 identifier 的前缀，通道号从 1 开始 */
@@ -86,6 +87,37 @@ function extractList(body) {
 }
 
 /**
+ * 解析云端返回的定时表。
+ *
+ * 平台把数组属性当字符串回传，coerce 已经解析过一次，这里只做字段归一。
+ *
+ * @param {*} raw 原始数组
+ * @returns {object[]} 定时任务列表
+ */
+function parseSchedule(raw) {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  var out = [];
+  var i;
+
+  for (i = 0; i < raw.length; i++) {
+    var t = raw[i] || {};
+    out.push({
+      enable: t.enable === true || t.enable === 1 || t.enable === '1' || t.enable === 'true',
+      hour: Number(t.hour) || 0,
+      minute: Number(t.minute) || 0,
+      second: Number(t.second) || 0,
+      days: Number(t.days) || 0,
+      on: t.on === true || t.on === 1 || t.on === '1' || t.on === 'true'
+    });
+  }
+
+  return out;
+}
+
+/**
  * 把属性快照解析成小程序内部状态。
  *
  * @param {object} body QueryDevicePropertyStatus 的响应体
@@ -129,6 +161,8 @@ function parseSnapshot(body) {
     mode: typeof map[PROP.MODE] === 'number' ? map[PROP.MODE] : null,
     power: map[PROP.POWER] === true,
     enabledMask: typeof map[PROP.ENABLED_MASK] === 'number' ? map[PROP.ENABLED_MASK] : 0,
+    /* 定时任务列表，空数组表示没有 */
+    schedule: parseSchedule(map[PROP.SCHEDULE]),
     /* 设备最后一次上报的时间（毫秒时间戳），0 表示没有 */
     updatedAt: newest
   };
@@ -167,6 +201,8 @@ function buildItems(items) {
       text = floatText(item.v);
     } else if (item.type === 'bool') {
       text = item.v ? '1' : '0';
+    } else if (item.type === 'array') {
+      text = JSON.stringify(item.v);
     } else {
       text = String(item.v);
     }
@@ -195,12 +231,36 @@ function buildMask(enabled) {
   return mask;
 }
 
+/**
+ * 把定时任务列表转成云端要的数组结构。
+ *
+ * 数组里的 enable / on 是 bool，但阿里云物模型里 bool 底层是 int32，
+ * 写 true/false 会被平台过滤掉，必须写成 0/1。
+ *
+ * @param {object[]} tasks 定时任务列表
+ * @returns {object[]} 云端要的数组
+ */
+function toScheduleArray(tasks) {
+  return tasks.map(function (t) {
+    return {
+      enable: t.enable ? 1 : 0,
+      hour: t.hour,
+      minute: t.minute,
+      second: t.second,
+      days: t.days,
+      on: t.on ? 1 : 0
+    };
+  });
+}
+
 module.exports = {
   ZONE_COUNT: ZONE_COUNT,
   PROP: PROP,
   TARGET_MIN: TARGET_MIN,
   TARGET_MAX_LIMIT: TARGET_MAX_LIMIT,
   parseSnapshot: parseSnapshot,
+  parseSchedule: parseSchedule,
   buildItems: buildItems,
-  buildMask: buildMask
+  buildMask: buildMask,
+  toScheduleArray: toScheduleArray
 };

@@ -137,6 +137,30 @@ static int build_params(char *out, size_t cap)
  * ---------------------------------------------------------------------- */
 
 /**
+ * 读一个 JSON 里的布尔值。
+ *
+ * 阿里云物模型里 bool 的底层类型是 int32，平台下发时给的是 0/1 数字，
+ * 不是 JSON 的 true/false。两种都要认，只认 true 会把 1 读成 false。
+ *
+ * @param item     JSON 节点
+ * @param fallback 节点缺失或类型不对时的默认值
+ * @return 布尔值
+ */
+static bool json_bool(const cJSON *item, bool fallback)
+{
+    if (item == NULL) {
+        return fallback;
+    }
+    if (cJSON_IsBool(item)) {
+        return cJSON_IsTrue(item);
+    }
+    if (cJSON_IsNumber(item)) {
+        return item->valuedouble != 0;
+    }
+    return fallback;
+}
+
+/**
  * 解析云端下发的定时表数组。
  *
  * @param arr       数组节点
@@ -167,8 +191,8 @@ static bool parse_schedule(cJSON *arr, sched_task_t *out, int max, int *out_coun
             return false;
         }
 
-        out[n].on      = cJSON_IsTrue(on);
-        out[n].enabled = enable ? cJSON_IsTrue(enable) : true;
+        out[n].on      = json_bool(on, false);
+        out[n].enabled = json_bool(enable, true);
         out[n].hour    = (uint8_t)hour->valuedouble;
         out[n].minute  = (uint8_t)minute->valuedouble;
         out[n].second  = (uint8_t)second->valuedouble;

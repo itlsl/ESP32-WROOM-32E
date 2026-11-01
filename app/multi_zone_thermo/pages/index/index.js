@@ -342,6 +342,11 @@ Page({
     wx.navigateTo({ url: '/pages/zones/zones' });
   },
 
+  /** 去「定时设置」页 */
+  onTimer: function () {
+    wx.navigateTo({ url: '/pages/timer/timer' });
+  },
+
   /** 手动刷新 */
   onRefresh: function () {
     this._fetch();

@@ -1,0 +1,169 @@
+/**
+ * 定时设置页样式，与固件网页的 /timer 页保持一致。
+ */
+
+.cardgap {
+  margin-top: 28rpx;
+}
+
+.sec {
+  padding: 32rpx;
+  border-bottom: 1rpx solid #f0f0f0;
+}
+
+.sec:last-child {
+  border-bottom: none;
+}
+
+.sct {
+  display: block;
+  font-size: 28rpx;
+  font-weight: 600;
+  margin-bottom: 20rpx;
+}
+
+/* 已添加的定时：一行 */
+.ti {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 24rpx 0;
+  border-bottom: 1rpx solid #f0f0f0;
+}
+
+.ti:last-child {
+  border-bottom: none;
+}
+
+.ti .info {
+  flex: 1;
+  min-width: 0;
+}
+
+.tb {
+  display: block;
+  font-size: 32rpx;
+  font-weight: 600;
+}
+
+.ts {
+  display: block;
+  font-size: 26rpx;
+  color: #86868b;
+  margin-top: 6rpx;
+}
+
+.sw {
+  flex: none;
+  width: auto;
+  padding: 14rpx 28rpx;
+  font-size: 26rpx;
+  background: #e8e8ed;
+  color: #1d1d1f;
+}
+
+.sw.on {
+  background: #34c759;
+  color: #fff;
+}
+
+.del {
+  flex: none;
+  width: auto;
+  padding: 14rpx 24rpx;
+  font-size: 26rpx;
+  background: #ffe5e5;
+  color: #c0392b;
+}
+
+.empty {
+  padding: 40rpx 0;
+  text-align: center;
+  font-size: 28rpx;
+  color: #86868b;
+}
+
+/* 分段选择 */
+.seg {
+  display: flex;
+  gap: 16rpx;
+}
+
+.seg button {
+  flex: 1;
+  padding: 22rpx 0;
+  font-size: 30rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+}
+
+.seg button.on {
+  background: #0071e3;
+  color: #fff;
+}
+
+/* 星期按钮 */
+.days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16rpx;
+  margin-top: 24rpx;
+}
+
+.days button {
+  flex: none;
+  width: auto;
+  padding: 16rpx 28rpx;
+  font-size: 28rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+}
+
+.days button.on {
+  background: #0071e3;
+  color: #fff;
+}
+
+/* 时间选择 */
+.tsel {
+  display: flex;
+  gap: 16rpx;
+  align-items: center;
+}
+
+.tbox {
+  flex: 1;
+  padding: 22rpx 8rpx;
+  border: 1rpx solid #d2d2d7;
+  border-radius: 20rpx;
+  background: #fff;
+  text-align: center;
+  font-size: 32rpx;
+}
+
+.tsp {
+  flex: none;
+  color: #86868b;
+  font-size: 28rpx;
+}
+
+.hint {
+  display: block;
+  margin-top: 20rpx;
+  font-size: 24rpx;
+  color: #86868b;
+  line-height: 1.6;
+}
+
+.secbtn {
+  margin-top: 20rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+}
+
+.refresh {
+  margin: 0 32rpx 28rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+  font-size: 30rpx;
+}

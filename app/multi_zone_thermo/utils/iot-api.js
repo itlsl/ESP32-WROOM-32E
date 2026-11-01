@@ -102,6 +102,20 @@ function setEnabledMask(mask) {
   return setProperties({ enabledMask: { v: mask, type: 'int' } });
 }
 
+/**
+ * 设置定时任务表。
+ *
+ * 固件收到后整表替换，不是追加 —— 每次都要把完整的表发过去。
+ *
+ * @param {object[]} tasks 定时任务列表
+ * @returns {Promise<object>} 阿里云响应体
+ */
+function setSchedule(tasks) {
+  return setProperties({
+    schedule: { v: props.toScheduleArray(tasks), type: 'array' }
+  });
+}
+
 module.exports = {
   querySnapshot: querySnapshot,
   setProperties: setProperties,
@@ -109,5 +123,6 @@ module.exports = {
   setPower: setPower,
   setMode: setMode,
   setMaxTarget: setMaxTarget,
-  setEnabledMask: setEnabledMask
+  setEnabledMask: setEnabledMask,
+  setSchedule: setSchedule
 };
