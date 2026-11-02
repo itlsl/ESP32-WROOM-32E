@@ -54,6 +54,7 @@ function toRows(tasks) {
       idx: idx,
       timeText: pad(t.hour) + ':' + pad(t.minute) + ':' + pad(t.second),
       actText: t.on ? '打开设备' : '关闭设备',
+      actCls: t.on ? 'on' : 'off',
       daysText: daysText(t.days),
       enable: t.enable
     };
@@ -94,11 +95,10 @@ Page({
     formHour: '07',
     formMinute: '30',
     formSecond: '00',
-    formSecIdx: 0,
-    formTimeText: '07:30:00',
-    weekSel: [],
-    secList: [],
-    phoneTime: '--'
+    /* 三列滚动选择器：时(0~23) / 分(0~59) / 秒(0~59) */
+    timeRange: [[], [], []],
+    timeSel: [7, 30, 0],
+    weekSel: []
   },
 
   _loading: false,
@@ -122,11 +122,19 @@ Page({
   },
 
   onLoad: function () {
+    /* 构造时/分/秒三列的文本数组，multiSelector 用 */
+    var hours = [];
+    var i;
+    for (i = 0; i < 24; i++) {
+      hours.push(pad(i));
+    }
+    var mins = [];
     var secs = [];
-    for (var i = 0; i < 60; i++) {
+    for (i = 0; i < 60; i++) {
+      mins.push(pad(i));
       secs.push(pad(i));
     }
-    this.setData({ secList: secs, weekSel: this._weekSel(0) });
+    this.setData({ timeRange: [hours, mins, secs], weekSel: this._weekSel(0) });
   },
 
   onShow: function () {
@@ -241,31 +249,33 @@ Page({
     });
   },
 
-  /** 选时、分 */
-  onTime: function (e) {
-    var parts = String(e.detail.value).split(':');
-    this._paintTime(parts[0] || '00', parts[1] || '00', this.data.formSecond);
-  },
-
-  /** 选秒 */
-  onSecond: function (e) {
-    this._paintTime(this.data.formHour, this.data.formMinute, this.data.secList[e.detail.value]);
+  /**
+   * 三列选择器某一列在滚动（未点确定）。
+   *
+   * multiSelector 不处理 columnchange 的话，滚第二列时第一列会视觉回跳，
+   * 所以这里实时把当前列的索引写回 value。
+   *
+   * @param {object} e 列变化事件
+   */
+  onTimeCol: function (e) {
+    var sel = this.data.timeSel.slice();
+    sel[e.detail.column] = e.detail.value;
+    this.setData({ timeSel: sel });
   },
 
   /**
-   * 刷新时间显示。
+   * 三列选择器点确定。
    *
-   * @param {string} hour 时
-   * @param {string} minute 分
-   * @param {string} second 秒
+   * @param {object} e change 事件，detail.value 是三列的索引数组
    */
-  _paintTime: function (hour, minute, second) {
+  onTimePick: function (e) {
+    var sel = e.detail.value;
+    var range = this.data.timeRange;
     this.setData({
-      formHour: hour,
-      formMinute: minute,
-      formSecond: second,
-      formSecIdx: Number(second) || 0,
-      formTimeText: hour + ':' + minute + ':' + second
+      timeSel: sel,
+      formHour: range[0][sel[0]],
+      formMinute: range[1][sel[1]],
+      formSecond: range[2][sel[2]]
     });
   },
 

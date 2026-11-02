@@ -22,12 +22,12 @@
   margin-bottom: 20rpx;
 }
 
-/* 已添加的定时：一行 */
+/* 已添加的定时：一行。参照 iOS 时钟的闹钟列表 */
 .ti {
   display: flex;
   align-items: center;
   gap: 16rpx;
-  padding: 24rpx 0;
+  padding: 28rpx 0;
   border-bottom: 1rpx solid #f0f0f0;
 }
 
@@ -35,45 +35,107 @@
   border-bottom: none;
 }
 
-.ti .info {
+/* 停用的整行变灰，一眼能看出哪条没生效 */
+.ti.off {
+  opacity: 0.45;
+}
+
+.tinfo {
   flex: 1;
   min-width: 0;
 }
 
-.tb {
-  display: block;
-  font-size: 32rpx;
+.thead {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+}
+
+.ttime {
+  font-size: 40rpx;
+  font-weight: 600;
+  letter-spacing: 1rpx;
+}
+
+/* 动作小标签：开机橙、关机灰 */
+.tact {
+  flex: none;
+  padding: 4rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
   font-weight: 600;
 }
 
-.ts {
+.tact.on {
+  background: #fff3e0;
+  color: #ff6a00;
+}
+
+.tact.off {
+  background: #f2f2f7;
+  color: #86868b;
+}
+
+.tdays {
   display: block;
   font-size: 26rpx;
   color: #86868b;
-  margin-top: 6rpx;
+  margin-top: 8rpx;
 }
 
-.sw {
+.tbtns {
   flex: none;
-  width: auto;
-  padding: 14rpx 28rpx;
-  font-size: 26rpx;
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+}
+
+/* iOS 风格 toggle 开关 */
+.toggle {
+  width: 88rpx;
+  height: 52rpx;
+  border-radius: 999rpx;
   background: #e8e8ed;
-  color: #1d1d1f;
+  position: relative;
+  transition: background 0.2s;
 }
 
-.sw.on {
+.toggle::after {
+  content: '';
+  position: absolute;
+  top: 4rpx;
+  left: 4rpx;
+  width: 44rpx;
+  height: 44rpx;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2rpx 6rpx rgba(0, 0, 0, 0.2);
+  transition: transform 0.2s;
+}
+
+.toggle.on {
   background: #34c759;
-  color: #fff;
 }
 
-.del {
+.toggle.on::after {
+  transform: translateX(36rpx);
+}
+
+/* 删除：小圆形图标按钮，不用文字 */
+.tdel {
   flex: none;
-  width: auto;
-  padding: 14rpx 24rpx;
-  font-size: 26rpx;
-  background: #ffe5e5;
+  width: 56rpx;
+  height: 56rpx;
+  border-radius: 50%;
+  background: #f2f2f7;
   color: #c0392b;
+  font-size: 30rpx;
+  line-height: 56rpx;
+  text-align: center;
+}
+
+.tdel.dis {
+  opacity: 0.4;
 }
 
 .empty {
@@ -124,27 +186,16 @@
   color: #fff;
 }
 
-/* 时间选择 */
-.tsel {
-  display: flex;
-  gap: 16rpx;
-  align-items: center;
-}
-
+/* 时间选择：点击弹出三列滚动 */
 .tbox {
-  flex: 1;
-  padding: 22rpx 8rpx;
+  padding: 28rpx 8rpx;
   border: 1rpx solid #d2d2d7;
   border-radius: 20rpx;
   background: #fff;
   text-align: center;
-  font-size: 32rpx;
-}
-
-.tsp {
-  flex: none;
-  color: #86868b;
-  font-size: 28rpx;
+  font-size: 40rpx;
+  font-weight: 600;
+  letter-spacing: 2rpx;
 }
 
 .hint {

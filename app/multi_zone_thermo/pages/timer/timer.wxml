@@ -3,29 +3,23 @@
   <text class="h1">定时设置</text>
   <text class="sub">到点自动开关整机温控</text>
 
-  <!-- 本机时间：小程序读不到设备时间，定时以设备自己的校时为准 -->
-  <view class="card">
-    <view class="mrow">
-      <view class="lb">
-        <text class="lt">{{phoneTime}}</text>
-        <text class="ls">本机时间。设备按网络校时后的北京时间执行，定时以设备时间为准</text>
-      </view>
-    </view>
-  </view>
-
   <!-- 已添加的定时 -->
   <view class="card cardgap">
     <view class="sec">
       <text class="sct">已添加的定时</text>
       <block wx:if="{{rows.length > 0}}">
-        <view class="ti" wx:for="{{rows}}" wx:key="idx">
-          <view class="info">
-            <text class="tb">{{item.timeText}}</text>
-            <text class="ts">{{item.actText}} · {{item.daysText}}</text>
+        <view class="ti {{item.enable ? '' : 'off'}}" wx:for="{{rows}}" wx:key="idx">
+          <view class="tinfo">
+            <view class="thead">
+              <text class="ttime">{{item.timeText}}</text>
+              <text class="tact {{item.actCls}}">{{item.actText}}</text>
+            </view>
+            <text class="tdays">{{item.daysText}}</text>
           </view>
-          <button class="sw {{item.enable ? 'on' : ''}}" disabled="{{busy}}"
-                  data-idx="{{item.idx}}" bindtap="onEnable">{{item.enable ? '已启用' : '已停用'}}</button>
-          <button class="del" disabled="{{busy}}" data-idx="{{item.idx}}" bindtap="onDelete">删除</button>
+          <view class="tbtns">
+            <view class="toggle {{item.enable ? 'on' : ''}}" data-idx="{{item.idx}}" bindtap="onEnable"></view>
+            <view class="tdel {{busy ? 'dis' : ''}}" data-idx="{{item.idx}}" bindtap="onDelete">✕</view>
+          </view>
         </view>
       </block>
       <view class="empty" wx:else>还没有定时任务</view>
@@ -56,17 +50,11 @@
 
     <view class="sec">
       <text class="sct">选择时间</text>
-      <view class="tsel">
-        <picker mode="time" value="{{formHour + ':' + formMinute}}" bindchange="onTime">
-          <view class="tbox">{{formHour}}:{{formMinute}}</view>
-        </picker>
-        <text class="tsp">时</text>
-        <text class="tsp">分</text>
-        <picker mode="selector" range="{{secList}}" value="{{formSecIdx}}" bindchange="onSecond">
-          <view class="tbox">{{formSecond}}秒</view>
-        </picker>
-      </view>
-      <text class="hint">设备时间以网络校时为准（北京时间），校时之前定时不会执行。</text>
+      <picker mode="multiSelector" range="{{timeRange}}" value="{{timeSel}}"
+              bindcolumnchange="onTimeCol" bindchange="onTimePick">
+        <view class="tbox">{{formHour}} : {{formMinute}} : {{formSecond}}</view>
+      </picker>
+      <text class="hint">点击选择时分秒。设备时间以网络校时为准（北京时间），校时之前定时不会执行。</text>
     </view>
 
     <view class="sec">
