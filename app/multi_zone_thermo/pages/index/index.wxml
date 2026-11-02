@@ -1,0 +1,93 @@
+<view class="wrap">
+
+  <!-- 页头：标题 + 目标温度胶囊在左，齿轮在右 -->
+  <view class="head">
+    <text class="h1">多温区温控</text>
+    <view class="tg" wx:if="{{showLive}}">目标温度<text class="tgv">{{targetText}}</text><text class="tgu">℃</text></view>
+    <view class="gear" bindtap="onGear" aria-label="设置">⚙︎</view>
+  </view>
+  <text class="sub">multi_zone_thermo</text>
+
+  <!-- 页签 -->
+  <view class="tabs">
+    <button class="{{showLive ? 'on' : ''}}" data-tab="live" bindtap="onTab">实时数据</button>
+    <button class="{{showConfig ? 'on' : ''}}" data-tab="config" bindtap="onTab">温室配置</button>
+  </view>
+
+  <!-- 实时数据 -->
+  <view class="card" wx:if="{{showLive}}">
+    <block wx:if="{{hasZones}}">
+      <view class="z" wx:for="{{zones}}" wx:key="name">
+        <text class="zn">{{item.name}}</text>
+        <view class="ztbox">
+          <text class="zt {{item.hot ? 'hot' : ''}}">{{item.temp}}<text class="u">℃</text></text>
+        </view>
+        <view class="zbx">
+          <text class="{{item.hot ? 'zh' : 'zb'}}">{{item.hot ? '加热中' : '已达标'}}</text>
+        </view>
+      </view>
+    </block>
+    <view class="empty" wx:else>
+      <text class="emt">还没有启用任何温室</text>
+      <text class="lnk" bindtap="onZones">去启用要使用的温室</text>
+    </view>
+  </view>
+
+  <!-- 温室配置 -->
+  <view class="card" wx:if="{{showConfig}}">
+    <view class="cfg">
+      <text class="cst">{{modeText}}</text>
+      <view class="cbig">{{targetText}}<text class="ci">℃</text></view>
+      <text class="clab">目标温度（上限 {{maxTargetText}}℃）</text>
+      <text class="ctime">{{updatedAt}}</text>
+
+      <view class="cinfo">
+        <view><text class="cv">{{modeText}}</text><text class="cs">模式</text></view>
+        <view><text class="cv">{{powerText}}</text><text class="cs">电源</text></view>
+        <view><text class="cv">{{stateText}}</text><text class="cs">状态</text></view>
+      </view>
+
+      <view class="cbtns">
+        <button class="pw {{powerOn ? 'on' : ''}}" disabled="{{busy}}" bindtap="onPower">⏻ {{powerText}}</button>
+        <view class="ctmp">
+          <button data-delta="-1" disabled="{{busy}}" bindtap="onStep">−</button>
+          <text class="ctlab">温度</text>
+          <button data-delta="1" disabled="{{busy}}" bindtap="onStep">+</button>
+        </view>
+      </view>
+
+      <view class="cmodes">
+        <view class="cm {{item.on ? 'on' : ''}}" wx:for="{{modeList}}" wx:key="v"
+              data-mode="{{item.v}}" bindtap="onMode">
+          <view class="ci">{{item.i}}</view>
+          <text class="cn">{{item.n}}</text>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 定时设置入口：独立成一张卡，只在「温室配置」页签里出现 -->
+  <view class="card metacard" wx:if="{{showConfig}}">
+    <view class="ent" bindtap="onTimer">
+      <view class="ei">⏰</view>
+      <view class="et">
+        <text class="etb">定时设置</text>
+        <text class="ets">到点自动开关整机温控</text>
+      </view>
+      <text class="ar">›</text>
+    </view>
+  </view>
+
+  <!-- 状态 -->
+  <view class="card metacard">
+    <view class="meta">
+      <view><text class="dot {{online ? 'g' : 'r'}}"></text>云端 {{online ? '已连接' : '未连接'}}</view>
+      <view>更新于 {{updatedAt}}</view>
+      <view wx:if="{{stale}}" class="warn">设备可能已离线：{{staleText}} 秒没有新数据</view>
+      <view wx:if="{{errorMsg}}">错误：{{errorMsg}}</view>
+      <view wx:if="{{!configured}}">未配置 AccessKey：请在 config/secret.js 里填入</view>
+    </view>
+    <button class="refresh" bindtap="onRefresh">立即刷新</button>
+  </view>
+
+</view>

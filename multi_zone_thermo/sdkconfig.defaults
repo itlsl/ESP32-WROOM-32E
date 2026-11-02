@@ -18,19 +18,18 @@ CONFIG_BT_BLUEDROID_ENABLED=y
 # 版本 2（SRP6a）默认已开；这里额外开版本 1 以兼容旧版 Espressif App。
 CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_1=y
 
-# 巴法云 MQTT —— 主题名与服务器地址不是凭据，可入库。
-# 私钥（ClientID）不入库，放在 main/bemfa_key.h（已 gitignore）。
-CONFIG_MZT_BEMFA_TOPIC="5h70D7en6010"
-CONFIG_MZT_BEMFA_BROKER="mqtt.bemfa.com"
-CONFIG_MZT_BEMFA_PORT=9501
+# 阿里云物联网平台 —— broker 地址与直连模式不是凭据，可入库。
+# 设备三元组（ProductKey / DeviceName / DeviceSecret）不入库，
+# 由设备上的设置页录入，存进 NVS。
+CONFIG_MZT_ALIYUN_BROKER="iot-06z00ib7yk3zhca.mqtt.iothub.aliyuncs.com"
+CONFIG_MZT_ALIYUN_PORT=1883
+# securemode=3 是明文 TCP 直连；改成 2 需要同时把 USE_TLS 置 1
+CONFIG_MZT_ALIYUN_SECUREMODE=3
+CONFIG_MZT_ALIYUN_USE_TLS=0
 
-# 6 路 NTC 通道各自的上报主题，顺序对应 GPIO 34/35/32/33/36/39
-CONFIG_MZT_BEMFA_TOPIC_CH1="WFXu6O7me004"
-CONFIG_MZT_BEMFA_TOPIC_CH2="867pwbulz004"
-CONFIG_MZT_BEMFA_TOPIC_CH3="RTi3xIv7Q004"
-CONFIG_MZT_BEMFA_TOPIC_CH4="vAESbhJPB004"
-CONFIG_MZT_BEMFA_TOPIC_CH5="UIh7CCWMs004"
-CONFIG_MZT_BEMFA_TOPIC_CH6="8rl7IHTal004"
+# mbedTLS 证书包 —— 阿里云 securemode=2（TLS 直连）时用来校验服务器证书。
+# 明文模式用不到，但留着免得切 TLS 时还要重新改配置。
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 
 # lwIP socket 上限 —— 默认 10 太小：
 # httpd 监听 1 个 + 每个连接 1 个 + MQTT 1 个 + captive DNS 1 个，

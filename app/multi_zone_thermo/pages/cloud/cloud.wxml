@@ -1,0 +1,22 @@
+<view class="wrap">
+
+  <text class="h1">云端接入</text>
+  <text class="sub">阿里云物联网平台</text>
+
+  <view class="card">
+    <view class="curbox {{configured ? '' : 'warn'}}">
+      {{configured ? '已配置，小程序可正常读写这台设备' : '尚未配置 AccessKey'}}
+    </view>
+    <view class="frow" wx:for="{{rows}}" wx:key="k">
+      <text class="flabel">{{item.k}}</text>
+      <text class="fval">{{item.v}}</text>
+    </view>
+  </view>
+
+  <view class="foot">
+    <text class="fl">AccessKey 写在 config/secret.js 里，不在本页修改。</text>
+    <text class="fl">AccessKeySecret 永远不会显示，也不会上传到任何服务器。</text>
+    <text class="fl">小程序包可被反编译，密钥会随之泄露 —— 要发布给别人用，请改走云函数或自有代理。</text>
+  </view>
+
+</view>

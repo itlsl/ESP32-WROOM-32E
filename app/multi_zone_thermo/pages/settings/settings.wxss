@@ -1,0 +1,19 @@
+/**
+ * 设置页样式。通用部件（.mrow / .ent / .lt / .ls 等）在 app.wxss 里，
+ * 与固件网页的 CSS 保持一致。
+ */
+
+.links {
+  margin-top: 28rpx;
+}
+
+.metacard {
+  margin-top: 28rpx;
+}
+
+.refresh {
+  margin: 0 32rpx 28rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+  font-size: 30rpx;
+}

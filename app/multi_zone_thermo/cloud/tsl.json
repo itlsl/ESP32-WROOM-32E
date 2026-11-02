@@ -1,0 +1,251 @@
+{
+  "schema": "https://iotx-tsl.oss-ap-southeast-1.aliyuncs.com/schema.json",
+  "profile": {
+    "productKey": "k26mfdknpS0"
+  },
+  "services": [],
+  "events": [],
+  "properties": [
+    {
+      "identifier": "targetTemp",
+      "name": "目标温度",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "-10", "max": "100", "step": "1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
+      "identifier": "powerSwitch",
+      "name": "总开关",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": {
+        "type": "bool",
+        "specs": { "0": "关闭", "1": "开启" }
+      }
+    },
+    {
+      "identifier": "mode",
+      "name": "运行模式",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": {
+        "type": "int",
+        "specs": { "min": "0", "max": "5", "step": "1", "unit": "" }
+      }
+    },
+    {
+      "identifier": "maxTarget",
+      "name": "目标温度上限",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "0", "max": "100", "step": "1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
+      "identifier": "enabledMask",
+      "name": "启用温室掩码",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": {
+        "type": "int",
+        "specs": { "min": "0", "max": "63", "step": "1", "unit": "" }
+      }
+    },
+    {
+      "identifier": "temp1",
+      "name": "温室1温度",
+      "accessMode": "r",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "-50", "max": "150", "step": "0.1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
+      "identifier": "temp2",
+      "name": "温室2温度",
+      "accessMode": "r",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "-50", "max": "150", "step": "0.1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
+      "identifier": "temp3",
+      "name": "温室3温度",
+      "accessMode": "r",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "-50", "max": "150", "step": "0.1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
+      "identifier": "temp4",
+      "name": "温室4温度",
+      "accessMode": "r",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "-50", "max": "150", "step": "0.1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
+      "identifier": "temp5",
+      "name": "温室5温度",
+      "accessMode": "r",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "-50", "max": "150", "step": "0.1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
+      "identifier": "temp6",
+      "name": "温室6温度",
+      "accessMode": "r",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "-50", "max": "150", "step": "0.1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
+      "identifier": "heater1",
+      "name": "温室1加热",
+      "accessMode": "r",
+      "required": false,
+      "dataType": { "type": "bool", "specs": { "0": "断开", "1": "吸合" } }
+    },
+    {
+      "identifier": "heater2",
+      "name": "温室2加热",
+      "accessMode": "r",
+      "required": false,
+      "dataType": { "type": "bool", "specs": { "0": "断开", "1": "吸合" } }
+    },
+    {
+      "identifier": "heater3",
+      "name": "温室3加热",
+      "accessMode": "r",
+      "required": false,
+      "dataType": { "type": "bool", "specs": { "0": "断开", "1": "吸合" } }
+    },
+    {
+      "identifier": "heater4",
+      "name": "温室4加热",
+      "accessMode": "r",
+      "required": false,
+      "dataType": { "type": "bool", "specs": { "0": "断开", "1": "吸合" } }
+    },
+    {
+      "identifier": "heater5",
+      "name": "温室5加热",
+      "accessMode": "r",
+      "required": false,
+      "dataType": { "type": "bool", "specs": { "0": "断开", "1": "吸合" } }
+    },
+    {
+      "identifier": "heater6",
+      "name": "温室6加热",
+      "accessMode": "r",
+      "required": false,
+      "dataType": { "type": "bool", "specs": { "0": "断开", "1": "吸合" } }
+    },
+    {
+      "identifier": "manual1",
+      "name": "温室1手动接管",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": { "type": "int", "specs": { "min": "0", "max": "2", "step": "1", "unit": "" } }
+    },
+    {
+      "identifier": "manual2",
+      "name": "温室2手动接管",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": { "type": "int", "specs": { "min": "0", "max": "2", "step": "1", "unit": "" } }
+    },
+    {
+      "identifier": "manual3",
+      "name": "温室3手动接管",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": { "type": "int", "specs": { "min": "0", "max": "2", "step": "1", "unit": "" } }
+    },
+    {
+      "identifier": "manual4",
+      "name": "温室4手动接管",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": { "type": "int", "specs": { "min": "0", "max": "2", "step": "1", "unit": "" } }
+    },
+    {
+      "identifier": "manual5",
+      "name": "温室5手动接管",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": { "type": "int", "specs": { "min": "0", "max": "2", "step": "1", "unit": "" } }
+    },
+    {
+      "identifier": "manual6",
+      "name": "温室6手动接管",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": { "type": "int", "specs": { "min": "0", "max": "2", "step": "1", "unit": "" } }
+    },
+    {
+      "identifier": "schedule",
+      "name": "定时表",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": {
+        "type": "array",
+        "specs": {
+          "size": 8,
+          "item": {
+            "type": "struct",
+            "specs": [
+              {
+                "identifier": "enable",
+                "name": "启用",
+                "dataType": { "type": "bool", "specs": { "0": "停用", "1": "启用" } }
+              },
+              {
+                "identifier": "hour",
+                "name": "时",
+                "dataType": { "type": "int", "specs": { "min": "0", "max": "23", "step": "1", "unit": "" } }
+              },
+              {
+                "identifier": "minute",
+                "name": "分",
+                "dataType": { "type": "int", "specs": { "min": "0", "max": "59", "step": "1", "unit": "" } }
+              },
+              {
+                "identifier": "second",
+                "name": "秒",
+                "dataType": { "type": "int", "specs": { "min": "0", "max": "59", "step": "1", "unit": "" } }
+              },
+              {
+                "identifier": "days",
+                "name": "星期掩码",
+                "dataType": { "type": "int", "specs": { "min": "0", "max": "127", "step": "1", "unit": "" } }
+              },
+              {
+                "identifier": "on",
+                "name": "到点开机",
+                "dataType": { "type": "bool", "specs": { "0": "关机", "1": "开机" } }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

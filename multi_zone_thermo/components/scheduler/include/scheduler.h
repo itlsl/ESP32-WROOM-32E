@@ -1,7 +1,7 @@
 /*
  * scheduler —— 定时任务与网络对时
  *
- * 定时任务的语义与巴法云 APP 的「定时设置」一致：
+ * 定时任务的语义与云端 App 的「定时设置」一致：
  * 到点把**整机温控**打开或关闭，重复方式为每天或指定星期。
  *
  * 设备本身没有 RTC，时间来自 SNTP：联网后由 scheduler_time_start() 发起对时，
@@ -43,7 +43,6 @@ typedef struct {
     uint8_t second;   /**< 触发时刻的秒（0~59） */
     uint8_t days;     /**< 星期位掩码，SCHED_DAILY 表示每天 */
     bool    enabled;  /**< 是否启用 */
-    int32_t cloud_id; /**< 巴法云定时 ID；0 = 还没推上云端 */
 } sched_task_t;
 
 /**
@@ -112,14 +111,24 @@ esp_err_t scheduler_set_enabled(int index, bool enabled);
 /**
  * 按序号覆盖一条定时任务。
  *
- * 同步巴法云定时表时用：云端改了什么，本地整条跟着改
- * （包括 cloud_id —— 那是云端给这条任务的唯一编号）。
- *
  * @param index 任务序号
  * @param task  新的任务内容
  * @return ESP_OK 成功；ESP_ERR_INVALID_ARG 序号越界或内容不合法
  */
 esp_err_t scheduler_update_task(int index, const sched_task_t *task);
+
+/**
+ * 整体替换定时表。
+ *
+ * 云端下发的是一整张表，不是逐条增量，所以需要一次性覆盖。
+ * 先整体校验，有一条不合法就整批拒绝 —— 宁可云端那边显示「设置失败」重发，
+ * 也不能让一半生效一半不生效。
+ *
+ * @param tasks 新的任务数组
+ * @param count 任务条数，0 表示清空定时表
+ * @return ESP_OK 成功；ESP_ERR_INVALID_ARG 参数非法；ESP_ERR_NO_MEM 条数超上限
+ */
+esp_err_t scheduler_replace_all(const sched_task_t *tasks, int count);
 
 #ifdef __cplusplus
 }

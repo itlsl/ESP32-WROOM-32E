@@ -58,7 +58,7 @@ bool captive_dns_selftest(void);
   开备用热点的时机正好可能撞上重连，用 `ESP_ERROR_CHECK` 会直接 abort 复位。
   所以 `ap_start/ap_stop` 只记日志不 abort，开热点前先 `esp_wifi_disconnect()` 并延时 200ms。
 - **captive DNS 必须绑定 `192.168.4.1` 而不是 `0.0.0.0`**：绑到通配地址会把设备
-  自己连上路由器之后的域名解析也一起劫持掉（巴法云域名就解析不了了）。
+  自己连上路由器之后的域名解析也一起劫持掉（云端域名就解析不了了）。
 - **凭据「先试后存」**：新凭据先放内存当待生效，真的连上了才写 NVS，
   密码打错不会覆盖掉原来能用的凭据；切换场景另有 20 秒看门狗，超时自动回滚到原网络。
 - **`esp_wifi_connect()` 返回 `ESP_ERR_WIFI_CONN` / `ESP_ERR_WIFI_STATE` 是正常的**

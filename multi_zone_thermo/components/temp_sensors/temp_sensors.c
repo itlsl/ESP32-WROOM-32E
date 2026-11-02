@@ -23,10 +23,9 @@
 #define TAG "temp_sensors"
 
 /* 哪些通道走真实 NTC 采样：bit0=温室1(GPIO36)、bit1=温室2(GPIO39)……
-   未接线的通道引脚悬空，真实读数只是噪声，改走模拟值；
-   每接好一路就把对应的位置 1。
-   当前板子还没做好，没有接入实物传感器，6 路全走模拟值。 */
-#define SENSOR_REAL_MASK   0x00
+   6 路传感器已全部接好，bit0~bit5 全开。
+   若某一路又断开，把对应的位清 0，改走模拟值。 */
+#define SENSOR_REAL_MASK   0x3F
 
 /* 无效读数的告警限流：采样周期 2 秒，不限流会刷屏 */
 #define INVALID_LOG_EVERY   30
@@ -165,11 +164,12 @@ esp_err_t temp_sensors_init(void)
         }
     }
 
-    ESP_LOGI(TAG, "温度采集就绪：%d 路 ADC1，真实采样 %d 路%s%s，其余走模拟",
+    ESP_LOGI(TAG, "温度采集就绪：%d 路 ADC1，真实采样 %d 路%s%s%s，%d 路走模拟",
              TEMP_SENSOR_COUNT, real_cnt,
              real_cnt ? "（温室 " : "",
              real_cnt ? real_list : "",
-             real_cnt ? "）" : "");
+             real_cnt ? "）" : "",
+             TEMP_SENSOR_COUNT - real_cnt);
     return ESP_OK;
 }
 
@@ -191,7 +191,7 @@ int temp_sensors_read(float *out, int max)
     int n = (max < TEMP_SENSOR_COUNT) ? max : TEMP_SENSOR_COUNT;
     for (int i = 0; i < n; i++) {
         if (!(SENSOR_REAL_MASK & (1u << i))) {
-            /* 没接线的通道：引脚悬空，真实读数是噪声，用模拟值顶替 */
+            /* 未开启真实采样的通道：引脚悬空，真实读数是噪声，用模拟值顶替 */
             out[i] = simulate_temp(i);
             continue;
         }

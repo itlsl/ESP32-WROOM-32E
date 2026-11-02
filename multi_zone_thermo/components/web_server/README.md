@@ -28,10 +28,10 @@
 | GET | `/api/power?on=1\|0` | 整机温控总开关 |
 | GET | `/api/relay?zone=1&state=0` | 手动接管某路继电器（调试用）：zone 1~6，state 0 自动 / 1 强制开 / 2 强制关；zone=0 表示全部路。**未启用的温室返回 400** |
 | GET | `/api/zones?mask=63` | 设置启用哪些温室：位掩码，bit0~bit5 = 温室1~6，取值 0~63。0 合法（一路都不用） |
-| GET | `/api/timer` | JSON：定时任务列表（每条的 `cloud` 字段表示是否已同步到巴法云）+ 设备当前时间 + 是否已校时（`valid`） |
-| GET | `/api/timer/add?on=1&hour=8&min=30&sec=0&days=127` | 添加定时：`on` 1 开机 / 0 关机，`days` 是星期位掩码（bit0=周日…bit6=周六，127=每天）。**同时推送到巴法云 APP** |
-| GET | `/api/timer/del?index=0` | 删除第 index 条定时（云端与本地一起删） |
-| GET | `/api/timer/toggle?index=0&en=1` | 启用 / 停用第 index 条定时（云端与本地一起改） |
+| GET | `/api/timer` | JSON：定时任务列表 + 设备当前时间 + 是否已校时（`valid`） |
+| GET | `/api/timer/add?on=1&hour=8&min=30&sec=0&days=127` | 添加定时：`on` 1 开机 / 0 关机，`days` 是星期位掩码（bit0=周日…bit6=周六，127=每天）。**下一轮周期上报带到云端** |
+| GET | `/api/timer/del?index=0` | 删除第 index 条定时 |
+| GET | `/api/timer/toggle?index=0&en=1` | 启用 / 停用第 index 条定时 |
 | GET/HEAD | `/*` | captive portal 兜底：未注册路径 302 到 `192.168.4.1` |
 
 ## 对外接口
@@ -48,7 +48,7 @@ float     web_server_get_target(void);
 
 ## 依赖
 
-`esp_http_server` / `esp_netif` / `wifi_prov` / `bemfa_mqtt` / `zone_ctrl` / `scheduler`。
+`esp_http_server` / `esp_netif` / `wifi_prov` / `aliyun_mqtt` / `zone_ctrl` / `scheduler`。
 **数据全部来自 `zone_ctrl`，本组件只读不存**（定时任务除外，存在 `scheduler` 里）。
 
 ## 关键约束
@@ -63,14 +63,8 @@ float     web_server_get_target(void);
 - **captive portal 靠通配路由**：需要 `cfg.uri_match_fn = httpd_uri_match_wildcard`，
   对未注册路径回 302。**具体路径必须排在通配路由前面** ——
   通配匹配是按注册顺序取第一条命中的，排后面就会被通配路由抢走。
-- **定时的增删改必须走 `bemfa_timer`，不能直接调 `scheduler`**：
-  网页与巴法云 APP 共用同一份定时表，`bemfa_timer` 负责先改云端再改本地。
-  直接调 `scheduler` 的话，APP 上不会出现这条定时，下一轮同步还会把它删掉。
-  云端操作可能耗时几秒（要发 HTTPS），handler 里会阻塞等结果 ——
-  实际请求在 `bemfa_timer` 的同步任务里发出，不在 httpd 处理器的栈上。
-- **定时页的按钮点下去要立刻变「xx中…」并置灰**：加一条定时约 5 秒、删一条约 5 秒
-  （设备自己发 HTTPS 改云端，TLS 握手就占 3.6 秒）。不加反馈的话用户以为没点上，
-  会反复点。`busy` 标志同时让 5 秒一次的自动刷新让路，否则按钮刚变文字就被重新渲染冲掉。
+- **定时的增删改直接调 `scheduler`**：本地即时生效，云端由下一轮周期上报同步。
+  云端下发改定时表时走 `scheduler_replace_all()`（整表覆盖），不在本组件里处理。
 - **手动接管继电器要走 `zone_ctrl`，不能直接碰 `relay`**：
   温控判定每 2 秒刷一次继电器，绕过 `zone_ctrl` 的手动状态会被立刻覆盖掉。
 - **进 `/debug` 先确认再动手**：挡板上的「确定」会查一次 `/api/status`，
@@ -101,7 +95,7 @@ float     web_server_get_target(void);
 - **主面板关整机不弹二次确认**，点了就生效（`/debug` 进页时另有一层确认挡板）。
 - **温度上限以 `zone_ctrl` 为准**：网页只负责把 `+` 置灰和拦截超出上限的请求，
   `/api/target` 的上限也是现读 `zone_ctrl_get_max_target()`，不写死数字 ——
-  否则网页改高上限后又被写死的 60 挡住。巴法云下发走同一个 setter，同样被截断。
+  否则网页改高上限后又被写死的 60 挡住。云端下发走同一个 setter，同样被截断。
 - **取整数查询参数要用 `query_int()`，不能复用 `query_float()`**：
   `query_float()` 是 `strstr` 找子串，查 `"s="` 会命中 `"days="` 里的 `"s="`，
   取到错的值。`query_int()` 先在 query 前补一个 `&` 再按 `&key=` 精确匹配。

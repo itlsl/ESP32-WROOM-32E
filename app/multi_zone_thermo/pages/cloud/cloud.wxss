@@ -1,0 +1,8 @@
+/**
+ * 云端接入页样式。通用部件（.curbox / .frow / .foot）在 app.wxss 里。
+ */
+
+.fl {
+  display: block;
+  margin-top: 8rpx;
+}

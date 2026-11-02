@@ -4,7 +4,7 @@
  * 每路 = 一个 NTC 温度采集 + 一个加热继电器。整机共用一个目标温度：
  * 实测温度低于目标温度就吸合继电器加热，达到或高于目标温度就断开。
  *
- * 模式来自巴法云 010 温控器主题：
+ * 模式来自阿里云物模型的 mode 属性：
  *   0 自动 / 2 制冷 / 3 制热 / 4 通风 / 5 节能
  * 本设备只能加热，因此只有「自动」和「制热」允许加热，其余模式一律停止全部加热。
  */
@@ -27,7 +27,7 @@ extern "C" {
 /** 低于此温度视为读数无效（不可能出现的低温）：无效时该路不加热，屏幕显示为 "--" */
 #define ZONE_TEMP_INVALID  (-50.0f)
 
-/** 巴法云 010 的模式码 */
+/** 模式码（与物模型 mode 属性一致） */
 #define ZONE_MODE_AUTO   0
 #define ZONE_MODE_COLD   2
 #define ZONE_MODE_HEAT   3
@@ -72,7 +72,7 @@ esp_err_t zone_ctrl_init(void);
 void zone_ctrl_update(const float *temps, int n);
 
 /**
- * 设置整机目标温度（网页与巴法云 APP 共用），只取整数；设置后立刻存入 NVS。
+ * 设置整机目标温度（网页与云端 App 共用），只取整数；设置后立刻存入 NVS。
  *
  * 超过上限时自动截到上限 —— 网页与 APP 都从这一个口进，上限因此对两边都生效。
  */
@@ -92,13 +92,13 @@ void zone_ctrl_set_max_target(float max);
 /** 取目标温度上限 */
 float zone_ctrl_get_max_target(void);
 
-/** 设置模式（巴法云 APP 下发用）；设置后立刻存入 NVS */
+/** 设置模式（云端 App 下发用）；设置后立刻存入 NVS */
 void zone_ctrl_set_mode(int mode);
 
 /** 取当前模式 */
 int zone_ctrl_get_mode(void);
 
-/** 设置总开关（巴法云 APP 下发用）；设置后立刻存入 NVS */
+/** 设置总开关（云端 App 下发用）；设置后立刻存入 NVS */
 void zone_ctrl_set_power(bool on);
 
 /** 取总开关状态 */
@@ -112,7 +112,7 @@ const zone_ctrl_state_t *zone_ctrl_get(int zone);
  *
  * 未启用的路完全不参与温控：继电器强制断开，手动接管被解除 ——
  * 也就是整机上「这块加热器不存在」。温度照常采样（调试页仍能看到读数），
- * 但不上报巴法云、不进屏幕轮播、不在主面板显示。
+ * 但不上报云端、不进屏幕轮播、不在主面板显示。
  *
  * @param mask bit0~bit5 对应通道 1~6，1 = 启用；超出 ZONE_ALL_MASK 的位被忽略
  */

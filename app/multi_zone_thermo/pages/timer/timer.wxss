@@ -1,0 +1,220 @@
+/**
+ * 定时设置页样式，与固件网页的 /timer 页保持一致。
+ */
+
+.cardgap {
+  margin-top: 28rpx;
+}
+
+.sec {
+  padding: 32rpx;
+  border-bottom: 1rpx solid #f0f0f0;
+}
+
+.sec:last-child {
+  border-bottom: none;
+}
+
+.sct {
+  display: block;
+  font-size: 28rpx;
+  font-weight: 600;
+  margin-bottom: 20rpx;
+}
+
+/* 已添加的定时：一行。参照 iOS 时钟的闹钟列表 */
+.ti {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  padding: 28rpx 0;
+  border-bottom: 1rpx solid #f0f0f0;
+}
+
+.ti:last-child {
+  border-bottom: none;
+}
+
+/* 停用的整行变灰，一眼能看出哪条没生效 */
+.ti.off {
+  opacity: 0.45;
+}
+
+.tinfo {
+  flex: 1;
+  min-width: 0;
+}
+
+.thead {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+}
+
+.ttime {
+  font-size: 40rpx;
+  font-weight: 600;
+  letter-spacing: 1rpx;
+}
+
+/* 动作小标签：开机橙、关机灰 */
+.tact {
+  flex: none;
+  padding: 4rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  font-weight: 600;
+}
+
+.tact.on {
+  background: #fff3e0;
+  color: #ff6a00;
+}
+
+.tact.off {
+  background: #f2f2f7;
+  color: #86868b;
+}
+
+.tdays {
+  display: block;
+  font-size: 26rpx;
+  color: #86868b;
+  margin-top: 8rpx;
+}
+
+.tbtns {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+}
+
+/* iOS 风格 toggle 开关 */
+.toggle {
+  width: 88rpx;
+  height: 52rpx;
+  border-radius: 999rpx;
+  background: #e8e8ed;
+  position: relative;
+  transition: background 0.2s;
+}
+
+.toggle::after {
+  content: '';
+  position: absolute;
+  top: 4rpx;
+  left: 4rpx;
+  width: 44rpx;
+  height: 44rpx;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2rpx 6rpx rgba(0, 0, 0, 0.2);
+  transition: transform 0.2s;
+}
+
+.toggle.on {
+  background: #34c759;
+}
+
+.toggle.on::after {
+  transform: translateX(36rpx);
+}
+
+/* 删除：小圆形图标按钮，不用文字 */
+.tdel {
+  flex: none;
+  width: 56rpx;
+  height: 56rpx;
+  border-radius: 50%;
+  background: #f2f2f7;
+  color: #c0392b;
+  font-size: 30rpx;
+  line-height: 56rpx;
+  text-align: center;
+}
+
+.tdel.dis {
+  opacity: 0.4;
+}
+
+.empty {
+  padding: 40rpx 0;
+  text-align: center;
+  font-size: 28rpx;
+  color: #86868b;
+}
+
+/* 分段选择 */
+.seg {
+  display: flex;
+  gap: 16rpx;
+}
+
+.seg button {
+  flex: 1;
+  padding: 22rpx 0;
+  font-size: 30rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+}
+
+.seg button.on {
+  background: #0071e3;
+  color: #fff;
+}
+
+/* 星期按钮 */
+.days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16rpx;
+  margin-top: 24rpx;
+}
+
+.days button {
+  flex: none;
+  width: auto;
+  padding: 16rpx 28rpx;
+  font-size: 28rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+}
+
+.days button.on {
+  background: #0071e3;
+  color: #fff;
+}
+
+/* 时间选择：点击弹出三列滚动 */
+.tbox {
+  padding: 28rpx 8rpx;
+  border: 1rpx solid #d2d2d7;
+  border-radius: 20rpx;
+  background: #fff;
+  text-align: center;
+  font-size: 40rpx;
+  font-weight: 600;
+  letter-spacing: 2rpx;
+}
+
+.hint {
+  display: block;
+  margin-top: 20rpx;
+  font-size: 24rpx;
+  color: #86868b;
+  line-height: 1.6;
+}
+
+.secbtn {
+  margin-top: 20rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+}
+
+.refresh {
+  margin: 0 32rpx 28rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+  font-size: 30rpx;
+}

@@ -1,0 +1,17 @@
+<view class="wrap">
+
+  <text class="h1">启用的温室</text>
+  <text class="sub">只启用实际接了加热器的温室</text>
+
+  <view class="card">
+    <view class="zr" wx:for="{{rows}}" wx:key="name">
+      <text class="zi">{{item.name}}</text>
+      <button class="pill {{item.en ? 'on' : ''}}" disabled="{{busy}}" data-idx="{{item.idx}}" bindtap="onToggle">
+        {{item.en ? '已启用' : '未启用'}}
+      </button>
+    </view>
+  </view>
+
+  <text class="hint">点一下按钮就生效：停用的温室会立刻断电，实时数据、屏幕轮播和云端上报都不再显示它。全部停用时，整机不加热。</text>
+
+</view>

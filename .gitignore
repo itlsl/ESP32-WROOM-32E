@@ -10,8 +10,15 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
+# clangd 语言服务器索引缓存（IDE 自动重建，不入库）
+.cache/
+
 # 本地私有配置
 .claude/settings.local.json
 
-# 巴法云私钥（设备身份凭据，不入库）
-multi_zone_thermo/main/bemfa_key.h
+# 阿里云设备三元组（含设备密钥，不入库）
+multi_zone_thermo/main/aliyun_key.h
+
+# 微信小程序的本地密钥与开发者工具私有配置（不入库）
+app/multi_zone_thermo/config/secret.js
+app/multi_zone_thermo/project.private.config.json

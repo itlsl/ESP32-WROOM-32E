@@ -1,6 +1,6 @@
 # main —— 程序入口
 
-固件的装配层：初始化硬件与服务、跑主循环、画 OLED、解析巴法云下行协议。
+固件的装配层：初始化硬件与服务、跑主循环、画 OLED、驱动云端接入。
 
 业务逻辑不在这里，逻辑都在 `components/` 里。这一层只做**编排**。
 
@@ -9,20 +9,25 @@
 | 职责 | 在哪 |
 |------|------|
 | 初始化 OLED / 温度传感器 / 温控 / 定时 / WiFi / HTTP | `app_main()` |
-| 主循环：周期采样、温控判定、OLED 重画、温区轮播、巴法云上报 | `app_main()` 的 `while (1)` |
+| 主循环：周期采样、温控判定、OLED 重画、温区轮播、云端上报 | `app_main()` 的 `while (1)` |
 | OLED 版面绘制 | `oled_draw()` |
-| 巴法云 010 报文解析 | `on_bemfa_command()` |
-| 目标温度回传巴法云 | `sync_state_to_cloud()` |
-| WiFi 状态回调 → 启动 MQTT + SNTP 对时 | `on_wifi_state()` |
+| WiFi 状态回调 → SNTP 对时 | `on_wifi_state()` |
+| 等校时完成后启动阿里云接入、灌入编译期三元组 | `app_main()` 主循环 |
+| 维持云端连接（断线重签重建） | `aliyun_mqtt_ensure_connected()` |
+
+物模型的下行解析在 `components/aliyun_thing`，主循环只负责周期调用上报。
 
 ## 初始化顺序（不能乱）
 
 ```
-OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP 服务
+OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → aliyun_thing → WiFi → HTTP 服务
 ```
 
 **HTTP 必须最后起，而且不能等 WiFi**：配网模式下手机正是靠 `192.168.4.1`
 打开配网页面的，那时还连不上路由器。
+
+**阿里云接入不在初始化阶段启动**：签名里的时间戳取系统时间，没校过时是 1970 年，
+broker 会直接拒。主循环检测到 `scheduler_time_valid()` 后才调 `aliyun_mqtt_start()`。
 
 ## 周期任务
 
@@ -31,7 +36,7 @@ OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP �
 | 采样 + 温控判定 | 2 秒 | `SENSOR_SAMPLE_INTERVAL_MS` |
 | OLED 重画 | 1 秒 | `OLED_REFRESH_INTERVAL_MS` |
 | 温区轮播（切到下一个**启用**的路并定格其温度） | 5 秒 | `OLED_ZONE_ROTATE_MS` |
-| 巴法云上报**启用**的各路温度 | 10 秒 | `MQTT_REPORT_INTERVAL_MS` |
+| 阿里云属性上报（全部属性一条 JSON） | 5 秒 | `MQTT_REPORT_INTERVAL_MS` |
 
 主循环本身不是 FreeRTOS 任务，`app_main` 就是一个永不返回的循环 + `vTaskDelay`。
 
@@ -55,23 +60,21 @@ OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP �
 - 底行的方块黑底反白 = 该路正在加热；**只画启用的路**，位置仍按原编号固定，编号与接线不错位。
 - 一路都没启用时：温区号与温度位都显示 `--`，底行不画方块，`zone_ctrl` 不吸合任何继电器。
 - u8g2 内置字体没有 `°` 字形，用小圆圈 + 字母 C 代替。
+- 底行 `MQTT` 字样由 `aliyun_mqtt_is_connected()` 决定显不显示。
 
-## 巴法云下行协议
+## 云端接入的启动时机
 
-`on_bemfa_command()` 解析 `on#模式#温度` / `off`：
+```
+WiFi 拿到 IP
+  └─ scheduler_time_start()  发起 SNTP 对时
+       └─ scheduler_time_valid() 为真
+            ├─ 读 NVS 三元组；没有则用 main/aliyun_key.h 的编译期值灌进 NVS
+            └─ aliyun_mqtt_start()
+                 └─ 主循环每秒调 aliyun_mqtt_ensure_connected() 维持连接
+```
 
-- `off` → 整机停止加热。
-- `on#<模式>#<温度>` → 开机 + 设模式 + 设目标温度。
-- **温度为 0 视为「未设定」**：APP 的温度初值是 0，直接采纳会把网页设的温度清零；
-  这时强制补发一次当前状态纠正 APP 显示。
-- **温度超过上限时按上限执行并回写**：APP 的 `+` 没有上限概念，
-  `zone_ctrl_set_target()` 会截到设置页里的「最高温度」；此时把 `s_cloud_target`
-  记成 APP 发来的**原值**，下一轮 `sync_state_to_cloud()` 发现不一致，
-  主动发 `on#模式#上限值` 纠正 APP 显示。
-- 下行原文会打进日志（`巴法云下发: [原文]`）——APP 的报文格式只能靠抓包确认。
-
-模式码 `0` 自动 / `2` 制冷 / `3` 制热 / `4` 通风 / `5` 节能，
-但设备只能加热，所以只有自动与制热会让继电器动作（判定在 `zone_ctrl`）。
+三元组两层来源：**NVS（网页录入）优先，编译期常量（`aliyun_key.h`）回退**。
+`aliyun_key.h` 不入库；量产时不用它，网页录入即可。
 
 ## 网络对时与定时
 
@@ -79,27 +82,18 @@ OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP �
 设备本身没有 RTC，时间全靠网络 —— **没对上时间之前定时任务不执行**。
 
 定时到点时 `scheduler` 调 `zone_ctrl_set_power()` 开关整机，
-整机状态随后由 `sync_state_to_cloud()` 同步到巴法云，APP 上的开关跟着变。
-细节见 `components/scheduler/README.md`。
+下一次周期上报把新状态带到云端。细节见 `components/scheduler/README.md`。
 
-## 整机状态的双向同步
+## 状态同步
 
-目标温度、模式、总开关的唯一真源在 `zone_ctrl`，所以「APP 改 → 网页/OLED 显示」
+目标温度、模式、总开关的唯一真源在 `zone_ctrl`，所以「云端改 → 网页/OLED 显示」
 天生就是通的（网页 4 秒轮询 `/api/status`，OLED 每秒重画，都直接读 `zone_ctrl`）。
 
-反过来的「网页改 → APP 显示」需要设备主动回传，`sync_state_to_cloud()` 负责：
+反过来的「网页改 → 云端」靠周期上报：每 5 秒把全部属性打包成一条 ALINK JSON 发出去，
+云端收到最新的 `targetTemp` / `powerSwitch` / `mode` 等，App 显示随之更新。
 
-- 主循环每秒比对一次当前状态与「云端已知的值」，不一致才发；
-- 报文用 APP 自己下发的那套格式：开机 `on#<模式>#<目标温度>`、
-  关机 `off#<模式>#<目标温度>`，发到 `<010主题>/up`；
-- **不能用 `t1=设定温度` 这种写法**：巴法云是把整条数据覆盖存下来的，
-  只报一个字段会把开关和模式一起抹掉，APP 上的温控器就显示成「关闭」了；
-- **关机也必须带模式和温度**：只发 `off` 会把云端存的设定温度一起抹掉，
-  APP 上就变成 0℃（这就是「网页关机 → APP 再开机 → 温度变 0」的成因）；
-- 收到 `on#模式#0`（温度未设定）时不采纳这个 0，而是强制补发一次当前状态，
-  把 APP 上的显示纠正回来；
-- 未连上云时**不更新**记录，连上后自动补发；设备重启后首次连上也会补发一次；
-- 收到 APP 指令时同步更新该记录，**不回传同一个值**，避免回声。
+云端下发 `thing.property.set` 时，`aliyun_thing` 写回 `zone_ctrl` 并用**同一个 id**
+回读上报一次，云端才知道设置已生效。
 
 ## 配置存哪儿
 
@@ -110,29 +104,31 @@ OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP �
 | 模式 | `zone_ctrl` 的 `s_mode` + **NVS** | 恢复上次设定 |
 | 总开关 | `zone_ctrl` 的 `s_power` + **NVS** | 恢复上次设定 |
 | 启用的温室掩码 | `zone_ctrl` 的 `s_enabled` + **NVS**（`mzt_ctrl`/`zones`） | 恢复上次勾选 |
-| 各路实测温度/加热状态 | `zone_ctrl` 的 `s_zone[6]` | 重新采样 |
-
-实测温度为 `-99`（`TEMP_SENSOR_INVALID`）表示读数无效 —— 传感器没接好或采样失败。
-无效值不参与加热判定（该路不吸合继电器），也不往巴法云上报，屏幕显示 `--`。
-
-未启用的温室同样不往巴法云上报。**云端那条主题会停在最后一次的数值**：
-巴法云 004 传感器格式只有 `#温度`，没有「无效」语义，没法把它清空。
 | 定时任务 | `scheduler` 的 `s_tasks[8]` + **NVS**（`mzt_sched`/`tasks`） | 恢复上次设定 |
+| 阿里云三元组 | **NVS**（`mzt_aliyun`/`pk`,`dn`,`ds`） | 保留 |
 | WiFi 凭据 | **NVS**（`mzt_wifi`/`cred`，在 `wifi_prov` 里） | 保留 |
+| 各路实测温度/加热状态 | `zone_ctrl` 的 `s_zone[6]` | 重新采样 |
 
 温控设定项在 setter 里立刻落盘，设备重启后从 NVS 恢复；没有历史记录时用默认值
 25℃/自动/开机。
 
+实测温度低于 `ZONE_TEMP_INVALID`（-50℃）表示读数无效 —— 传感器没接好或采样失败。
+无效值不参与加热判定（该路不吸合继电器），也**不上报**该通道（云端保留上一次读数），
+屏幕显示 `--`。
+
 ## 依赖
 
 `esp_driver_i2c` / `u8g2` / `esp_http_client` / `wifi_prov` / `web_server` /
-`bemfa_mqtt` / `temp_sensors` / `zone_ctrl` / `scheduler`。
+`aliyun_mqtt` / `aliyun_thing` / `temp_sensors` / `zone_ctrl` / `scheduler`。
 
 ## 关键约束
 
-- **`bemfa_key.h` 是本地私有文件，不入库**（已在 `.gitignore`）。
-  它只提供 `BEMFA_CLIENT_ID`（巴法云私钥）。文件缺失会编译失败
-  `bemfa_key.h: No such file or directory`。
+- **`aliyun_key.h` 是本地私有文件，不入库**（已在 `.gitignore`）。
+  它提供 `ALIYUN_PRODUCT_KEY` / `ALIYUN_DEVICE_NAME` / `ALIYUN_DEVICE_SECRET`。
+  **文件必须存在**（没有会编译失败），但三项可以留空 —— 此时回退到网页录入的 NVS 值。
+  模板见 `aliyun_key.h.template`。
+- **主循环任务栈只有 3.5KB**（`CONFIG_ESP_MAIN_TASK_STACK_SIZE=3584`），
+  不要在 `app_main` 调用链上放 KB 级栈缓冲，会栈溢出（表现为后续 malloc 时 panic）。
 - **`app_main` 不做耗时操作**：耗时的事都交给组件内部的 FreeRTOS 任务。
 - **OLED 走 u8g2 的字节层回调**：设备初始化、组包、发送三步由
   `u8x8_byte_i2c_cb()` 代劳，帧缓冲按 u8g2 的分块协议多次 SEND 拼起来。
@@ -142,6 +138,7 @@ OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → WiFi → HTTP �
 | 文件 | 内容 |
 |------|------|
 | `multi_zone_thermo.c` | 本目录的全部实现 |
-| `Kconfig.projbuild` | 菜单配置（巴法云主题、继电器引脚与有效电平） |
+| `Kconfig.projbuild` | 菜单配置（阿里云 broker/端口/直连模式、继电器引脚与有效电平） |
 | `idf_component.yml` | 组件依赖（u8g2 走 git 源，network_provisioning / mqtt 走 registry） |
-| `bemfa_key.h` | 巴法云私钥，**不入库** |
+| `aliyun_key.h` | 编译期三元组，**不入库** |
+| `aliyun_key.h.template` | 三元组模板，入库 |

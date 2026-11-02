@@ -27,7 +27,7 @@
 #define SCHED_NVS_NAMESPACE "mzt_sched"
 #define SCHED_NVS_KEY       "tasks"
 
-/* 检查周期：1 秒。定时精度就是秒级（与巴法云 APP 一致） */
+/* 检查周期：1 秒。定时精度就是秒级（与云端 App 一致） */
 #define SCHED_CHECK_INTERVAL_MS 1000
 
 /* SNTP 服务器：国内可达，做一台挂掉还有另一台 */
@@ -430,5 +430,42 @@ esp_err_t scheduler_update_task(int index, const sched_task_t *task)
     s_tasks[index] = *task;
     store_save();
     unlock();
+    return ESP_OK;
+}
+
+/**
+ * 整体替换定时表。
+ *
+ * 云端下发的是一整张表，不是逐条增量，所以需要一次性覆盖。
+ * 先整体校验，有一条不合法就整批拒绝 —— 宁可让云端那边显示「设置失败」重发，
+ * 也不能让一半生效一半不生效。
+ */
+esp_err_t scheduler_replace_all(const sched_task_t *tasks, int count)
+{
+    if (tasks == NULL && count > 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (count < 0 || count > SCHED_MAX_TASKS) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    for (int i = 0; i < count; i++) {
+        if (tasks[i].hour > 23 || tasks[i].minute > 59 || tasks[i].second > 59) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (tasks[i].days == 0 || (tasks[i].days & ~SCHED_DAILY) != 0) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+
+    lock();
+    s_task_count = count;
+    for (int i = 0; i < count; i++) {
+        s_tasks[i] = tasks[i];
+    }
+    store_save();
+    unlock();
+
+    ESP_LOGI(TAG, "定时表已整体替换，共 %d 条", count);
     return ESP_OK;
 }

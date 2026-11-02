@@ -14,6 +14,12 @@ ESP32 嵌入式固件开发仓库。仓库内可并存多个**相互独立**的 
 
 新增项目：用 `idf idf.py create <name>` 在仓库根初始化，再在上表登记一行。
 
+## 配套应用
+
+| 应用 | 路径 | 说明 |
+|------|------|------|
+| 微信小程序 | [`app/multi_zone_thermo/`](app/multi_zone_thermo/) | 6 路温控的微信小程序，通过阿里云 IoT OpenAPI 远程查看温度与控温。详见 [小程序 README](app/multi_zone_thermo/README.md) |
+
 ## 环境与命令
 
 ESP-IDF 装在 `~/esp/esp-idf`（**不入 git**）。

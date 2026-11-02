@@ -1,0 +1,12 @@
+/*
+ * aliyun_key.h 模板 —— 复制为 aliyun_key.h 后填入真实三元组。
+ *
+ * aliyun_key.h 不入 git（见 .gitignore），每台设备各自持有。
+ * 量产时不用这个文件：在 Web 设置页「阿里云接入」录入，存进 NVS（NVS 优先）。
+ */
+
+#pragma once
+
+#define ALIYUN_PRODUCT_KEY   "你的 ProductKey"
+#define ALIYUN_DEVICE_NAME   "你的 DeviceName"
+#define ALIYUN_DEVICE_SECRET "你的 DeviceSecret（控制台设备详情页那一栏，不是 MQTT password）"

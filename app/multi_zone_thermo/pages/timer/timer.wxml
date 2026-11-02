@@ -1,0 +1,76 @@
+<view class="wrap">
+
+  <text class="h1">定时设置</text>
+  <text class="sub">到点自动开关整机温控</text>
+
+  <!-- 已添加的定时 -->
+  <view class="card cardgap">
+    <view class="sec">
+      <text class="sct">已添加的定时</text>
+      <block wx:if="{{rows.length > 0}}">
+        <view class="ti {{item.enable ? '' : 'off'}}" wx:for="{{rows}}" wx:key="idx">
+          <view class="tinfo">
+            <view class="thead">
+              <text class="ttime">{{item.timeText}}</text>
+              <text class="tact {{item.actCls}}">{{item.actText}}</text>
+            </view>
+            <text class="tdays">{{item.daysText}}</text>
+          </view>
+          <view class="tbtns">
+            <view class="toggle {{item.enable ? 'on' : ''}}" data-idx="{{item.idx}}" bindtap="onEnable"></view>
+            <view class="tdel {{busy ? 'dis' : ''}}" data-idx="{{item.idx}}" bindtap="onDelete">✕</view>
+          </view>
+        </view>
+      </block>
+      <view class="empty" wx:else>还没有定时任务</view>
+    </view>
+  </view>
+
+  <!-- 添加定时 -->
+  <view class="card cardgap">
+    <view class="sec">
+      <text class="sct">选择定时内容</text>
+      <view class="seg">
+        <button class="{{formOn ? 'on' : ''}}" data-v="1" bindtap="onContent">打开设备</button>
+        <button class="{{formOn ? '' : 'on'}}" data-v="0" bindtap="onContent">关闭设备</button>
+      </view>
+    </view>
+
+    <view class="sec">
+      <text class="sct">重复设置</text>
+      <view class="seg">
+        <button class="{{formDaily ? 'on' : ''}}" data-mode="daily" bindtap="onRepeat">每天</button>
+        <button class="{{formDaily ? '' : 'on'}}" data-mode="custom" bindtap="onRepeat">自定义</button>
+      </view>
+      <view class="days" wx:if="{{!formDaily}}">
+        <button class="{{item.on ? 'on' : ''}}" wx:for="{{weekSel}}" wx:key="b"
+                data-b="{{item.b}}" bindtap="onWeekday">{{item.n}}</button>
+      </view>
+    </view>
+
+    <view class="sec">
+      <text class="sct">选择时间</text>
+      <picker mode="multiSelector" range="{{timeRange}}" value="{{timeSel}}"
+              bindcolumnchange="onTimeCol" bindchange="onTimePick">
+        <view class="tbox">{{formHour}} : {{formMinute}} : {{formSecond}}</view>
+      </picker>
+      <text class="hint">点击选择时分秒。设备时间以网络校时为准（北京时间），校时之前定时不会执行。</text>
+    </view>
+
+    <view class="sec">
+      <button disabled="{{busy}}" bindtap="onAdd">添加定时</button>
+      <button class="secbtn" disabled="{{busy}}" bindtap="onTest">1 分钟后测试</button>
+    </view>
+  </view>
+
+  <!-- 状态 -->
+  <view class="card cardgap">
+    <view class="meta">
+      <view><text class="dot {{online ? 'g' : 'r'}}"></text>云端 {{online ? '已连接' : '未连接'}}</view>
+      <view>最多 8 条定时，每次改动会整表下发</view>
+      <view wx:if="{{errorMsg}}">错误：{{errorMsg}}</view>
+    </view>
+    <button class="refresh" bindtap="onRefresh">立即刷新</button>
+  </view>
+
+</view>

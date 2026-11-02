@@ -1,0 +1,262 @@
+/**
+ * 主面板样式，色板与圆角与固件网页保持一致。
+ */
+
+/* 实时数据的一行 */
+.z {
+  padding: 30rpx 32rpx;
+  border-bottom: 1rpx solid #f0f0f0;
+  display: flex;
+  align-items: center;
+  gap: 24rpx;
+}
+
+.z:last-child {
+  border-bottom: none;
+}
+
+.zn {
+  width: 140rpx;
+  font-size: 30rpx;
+  flex: none;
+}
+
+.ztbox {
+  flex: 1;
+  min-width: 0;
+}
+
+.zt {
+  font-size: 60rpx;
+  font-weight: 600;
+  color: #0071e3;
+}
+
+.zt.hot {
+  color: #ff2d55;
+}
+
+.u {
+  font-size: 34rpx;
+  font-weight: 400;
+}
+
+.zbx {
+  margin-left: auto;
+  flex: none;
+}
+
+/* 加热中 / 已达标 */
+.zh {
+  display: inline-block;
+  padding: 6rpx 24rpx;
+  border-radius: 999rpx;
+  background: linear-gradient(135deg, #ff9f0a, #ff2d55);
+  color: #fff;
+  font-size: 40rpx;
+  font-weight: 800;
+  letter-spacing: 2rpx;
+  line-height: 1.3;
+  box-shadow: 0 6rpx 20rpx rgba(255, 45, 85, 0.32);
+}
+
+.zb {
+  display: inline-block;
+  padding: 6rpx 24rpx;
+  border-radius: 999rpx;
+  background: #e8f2ff;
+  color: #0071e3;
+  font-size: 40rpx;
+  font-weight: 700;
+  letter-spacing: 2rpx;
+  line-height: 1.3;
+}
+
+/* 空态 */
+.empty {
+  padding: 72rpx 36rpx;
+  text-align: center;
+  font-size: 28rpx;
+  color: #86868b;
+  line-height: 2.1;
+}
+
+.empty .emt {
+  display: block;
+}
+
+.lnk {
+  display: block;
+  color: #0071e3;
+  margin-top: 8rpx;
+}
+
+/* 温室配置 */
+.cfg {
+  padding: 44rpx 36rpx;
+  text-align: center;
+}
+
+.cst {
+  font-size: 44rpx;
+  font-weight: 800;
+  color: #1d1d1f;
+}
+
+.cbig {
+  font-size: 140rpx;
+  font-weight: 800;
+  color: #0071e3;
+  line-height: 1.05;
+  margin-top: 8rpx;
+  letter-spacing: -4rpx;
+}
+
+.ci {
+  font-size: 52rpx;
+  font-weight: 700;
+  color: #8e8e93;
+  margin-left: 8rpx;
+  letter-spacing: 0;
+}
+
+.clab {
+  font-size: 28rpx;
+  color: #86868b;
+  margin-top: 4rpx;
+  display: block;
+}
+
+.ctime {
+  font-size: 24rpx;
+  color: #c7c7cc;
+  margin-top: 20rpx;
+  display: block;
+}
+
+.cinfo {
+  display: flex;
+  border: 1rpx solid #e5e5ea;
+  border-radius: 28rpx;
+  margin-top: 32rpx;
+  padding: 28rpx 0;
+}
+
+.cinfo view {
+  flex: 1;
+}
+
+.cv {
+  display: block;
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #1d1d1f;
+}
+
+.cs {
+  display: block;
+  font-size: 24rpx;
+  color: #86868b;
+  margin-top: 8rpx;
+}
+
+.cbtns {
+  display: flex;
+  gap: 24rpx;
+  margin-top: 32rpx;
+  align-items: stretch;
+}
+
+.cbtns .pw {
+  flex: 1;
+  padding: 28rpx 16rpx;
+  border-radius: 32rpx;
+  font-size: 32rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+}
+
+.cbtns .pw.on {
+  background: #ff9f0a;
+  color: #fff;
+}
+
+.ctmp {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #f2f2f7;
+  border-radius: 32rpx;
+  padding: 4rpx 12rpx;
+}
+
+.ctmp button {
+  width: auto;
+  background: none;
+  color: #1d1d1f;
+  font-size: 52rpx;
+  line-height: 1;
+  padding: 16rpx 32rpx;
+  border-radius: 24rpx;
+}
+
+.ctlab {
+  font-size: 30rpx;
+  color: #86868b;
+}
+
+.cmodes {
+  display: flex;
+  justify-content: space-around;
+  margin-top: 44rpx;
+}
+
+.cm {
+  text-align: center;
+  font-size: 26rpx;
+  color: #86868b;
+}
+
+.cm .ci {
+  width: 108rpx;
+  height: 108rpx;
+  border-radius: 50%;
+  background: #f2f2f7;
+  color: #8e8e93;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 44rpx;
+  margin: 0 auto 12rpx;
+}
+
+.cm.on {
+  color: #0071e3;
+  font-weight: 600;
+}
+
+.cm.on .ci {
+  background: #a9c0e6;
+  color: #fff;
+}
+
+.cn {
+  display: block;
+}
+
+/* 状态 */
+.metacard {
+  margin-top: 28rpx;
+}
+
+.refresh {
+  margin: 0 32rpx 28rpx;
+  background: #f2f2f7;
+  color: #1d1d1f;
+  font-size: 30rpx;
+}
+
+.warn {
+  color: #8a6d00;
+}
