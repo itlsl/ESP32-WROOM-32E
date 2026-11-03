@@ -72,6 +72,20 @@
   line-height: 1.3;
 }
 
+/* 传感器异常：没读到温度时显示，红色警示（不是状态标签） */
+.ze {
+  display: inline-block;
+  padding: 6rpx 24rpx;
+  border-radius: 999rpx;
+  background: #fff1f0;
+  border: 1rpx solid #ffccc7;
+  color: #cf1322;
+  font-size: 36rpx;
+  font-weight: 700;
+  letter-spacing: 1rpx;
+  line-height: 1.3;
+}
+
 /* 空态 */
 .empty {
   padding: 72rpx 36rpx;

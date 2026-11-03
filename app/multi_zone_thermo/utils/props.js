@@ -28,6 +28,10 @@ var PROP_HEATER = 'heater';
 var TARGET_MIN = -10;
 var TARGET_MAX_LIMIT = 100;
 
+/** 无效温度的判定门槛（℃），与固件的 ZONE_TEMP_INVALID 一致。
+    传感器没插时固件上报 -99 哨兵值，这个门槛以下的都当没有读数。 */
+var TEMP_INVALID_C = -50;
+
 /**
  * 按物模型类型把快照里的原始值转成 JS 值。
  *
@@ -147,9 +151,11 @@ function parseSnapshot(body) {
   var heaters = [];
 
   for (i = 0; i < ZONE_COUNT; i++) {
-    /* 固件在读数无效时整条不上报，快照里就没有这个属性 —— 视为无效 */
+    /* 传感器没插时固件上报 -99 哨兵值，属性缺失或低于门槛都当没有读数，
+       界面显示 '--'。 */
     var temp = map[PROP_TEMP + (i + 1)];
-    temps.push(typeof temp === 'number' && isFinite(temp) ? temp : null);
+    var valid = typeof temp === 'number' && isFinite(temp) && temp > TEMP_INVALID_C;
+    temps.push(valid ? temp : null);
     heaters.push(map[PROP_HEATER + (i + 1)] === true);
   }
 

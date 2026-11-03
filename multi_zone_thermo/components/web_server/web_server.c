@@ -353,6 +353,9 @@ static const char *PAGE_DASHBOARD_HTML =
     ".zb{display:inline-block;padding:3px 12px;border-radius:999px;"
     "background:#e8f2ff;color:#0071e3;"
     "font-size:20px;font-weight:700;letter-spacing:1px;line-height:1.3}" \
+    ".ze{display:inline-block;padding:3px 12px;border-radius:999px;"
+    "background:#fff1f0;border:1px solid #ffccc7;color:#cf1322;"
+    "font-size:20px;font-weight:700;letter-spacing:1px;line-height:1.3}" \
     ".zt{flex:1;font-size:30px;font-weight:600;color:#0071e3}" \
     ".zt.hot{color:#ff2d55}" \
     ".cfg{padding:24px 18px;text-align:center}"
@@ -482,11 +485,13 @@ static const char *PAGE_DASHBOARD_HTML =
        用户在设置里改了启用集合，刷新后行数自动跟着变。 */
     "function rows(list){var h='';"
     "list.forEach(function(z){if(!z.en)return;"
+    "var bad=z.temp<-50;"
     "h+='<div class=\"z\"><div class=\"zn\">'+z.name+'</div>'+"
     "'<div style=\"flex:1\"><div class=\"zt'+(z.hot?' hot':'')+'\">'+"
-    "(z.temp<-50?'--':z.temp.toFixed(0)+'℃')+'</div></div>'+"
-    "'<div style=\"margin-left:auto\">'+(z.hot?"
-    "'<span class=\"zh\">加热中</span>':'<span class=\"zb\">已达标</span>')+'</div></div>';});"
+    "(bad?'--':z.temp.toFixed(0)+'℃')+'</div></div>'+"
+    "'<div style=\"margin-left:auto\">'+(bad?"
+    "'<span class=\"ze\">传感器异常</span>':(z.hot?"
+    "'<span class=\"zh\">加热中</span>':'<span class=\"zb\">已达标</span>'))+'</div></div>';});"
     "if(!h){h='<div class=\"empty\">还没有启用任何温室<br>'+"
     "'<a href=\"/zones\">去启用要使用的温室</a></div>';}"
     "return h;}"

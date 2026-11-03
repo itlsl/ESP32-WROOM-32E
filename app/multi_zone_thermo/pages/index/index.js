@@ -164,10 +164,17 @@ Page({
       if (snap.heaters[i]) {
         anyHot = true;
       }
+      var hasTemp = snap.temps[i] !== null;
       rows.push({
         name: '温室' + (i + 1),
-        temp: snap.temps[i] === null ? '--' : snap.temps[i].toFixed(0),
-        hot: snap.heaters[i]
+        temp: hasTemp ? snap.temps[i].toFixed(0) : '--',
+        /* 没插传感器时没有温度值，单位也不显示，避免出现「--℃」 */
+        hasTemp: hasTemp,
+        hot: snap.heaters[i],
+        /* 三种状态：传感器异常 / 加热中 / 已达标。
+           没有读数时不能显示「已达标」—— 那是在告诉用户这路正常，
+           实际是传感器没接上，属于误导。 */
+        state: !hasTemp ? 'error' : (snap.heaters[i] ? 'hot' : 'ok')
       });
     }
 

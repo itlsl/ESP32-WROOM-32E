@@ -20,10 +20,10 @@
       <view class="z" wx:for="{{zones}}" wx:key="name">
         <text class="zn">{{item.name}}</text>
         <view class="ztbox">
-          <text class="zt {{item.hot ? 'hot' : ''}}">{{item.temp}}<text class="u">℃</text></text>
+          <text class="zt {{item.hot ? 'hot' : ''}}">{{item.temp}}<text class="u" wx:if="{{item.hasTemp}}">℃</text></text>
         </view>
         <view class="zbx">
-          <text class="{{item.hot ? 'zh' : 'zb'}}">{{item.hot ? '加热中' : '已达标'}}</text>
+          <text class="{{item.state === 'error' ? 'ze' : (item.state === 'hot' ? 'zh' : 'zb')}}">{{item.state === 'error' ? '传感器异常' : (item.state === 'hot' ? '加热中' : '已达标')}}</text>
         </view>
       </view>
     </block>
