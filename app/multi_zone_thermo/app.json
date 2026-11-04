@@ -4,7 +4,8 @@
     "pages/zones/zones",
     "pages/timer/timer",
     "pages/settings/settings",
-    "pages/cloud/cloud"
+    "pages/cloud/cloud",
+    "pages/debug/debug"
   ],
   "window": {
     "backgroundTextStyle": "dark",

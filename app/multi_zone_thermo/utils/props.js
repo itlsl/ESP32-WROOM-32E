@@ -23,6 +23,14 @@ var PROP = {
 /** 各路属性 identifier 的前缀，通道号从 1 开始 */
 var PROP_TEMP = 'temp';
 var PROP_HEATER = 'heater';
+var PROP_MANUAL = 'manual';
+
+/** 手动接管状态，与固件的 zone_manual_t 一致 */
+var MANUAL = {
+  AUTO: 0,   /**< 跟随温控逻辑 */
+  ON: 1,     /**< 强制吸合加热 */
+  OFF: 2     /**< 强制断开 */
+};
 
 /** 固件接受的目标温度区间 */
 var TARGET_MIN = -10;
@@ -149,6 +157,7 @@ function parseSnapshot(body) {
 
   var temps = [];
   var heaters = [];
+  var manuals = [];
 
   for (i = 0; i < ZONE_COUNT; i++) {
     /* 传感器没插时固件上报 -99 哨兵值，属性缺失或低于门槛都当没有读数，
@@ -157,11 +166,16 @@ function parseSnapshot(body) {
     var valid = typeof temp === 'number' && isFinite(temp) && temp > TEMP_INVALID_C;
     temps.push(valid ? temp : null);
     heaters.push(map[PROP_HEATER + (i + 1)] === true);
+
+    /* 手动接管状态，缺失就是自动 */
+    var manual = map[PROP_MANUAL + (i + 1)];
+    manuals.push(typeof manual === 'number' ? manual : MANUAL.AUTO);
   }
 
   return {
     temps: temps,
     heaters: heaters,
+    manuals: manuals,
     target: typeof map[PROP.TARGET] === 'number' ? map[PROP.TARGET] : null,
     maxTarget: typeof map[PROP.MAX_TARGET] === 'number' ? map[PROP.MAX_TARGET] : null,
     mode: typeof map[PROP.MODE] === 'number' ? map[PROP.MODE] : null,
@@ -262,6 +276,7 @@ function toScheduleArray(tasks) {
 module.exports = {
   ZONE_COUNT: ZONE_COUNT,
   PROP: PROP,
+  MANUAL: MANUAL,
   TARGET_MIN: TARGET_MIN,
   TARGET_MAX_LIMIT: TARGET_MAX_LIMIT,
   parseSnapshot: parseSnapshot,

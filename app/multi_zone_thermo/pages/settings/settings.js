@@ -135,6 +135,11 @@ Page({
     wx.navigateTo({ url: '/pages/cloud/cloud' });
   },
 
+  /** 去「继电器调试」页 */
+  onDebug: function () {
+    wx.navigateTo({ url: '/pages/debug/debug' });
+  },
+
   /** 立即刷新 */
   onRefresh: function () {
     this._load();

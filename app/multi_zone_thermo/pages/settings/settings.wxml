@@ -34,6 +34,14 @@
       </view>
       <text class="ar">›</text>
     </view>
+    <view class="ent" bindtap="onDebug">
+      <view class="ei">🔌</view>
+      <view class="et">
+        <text class="etb">继电器调试</text>
+        <text class="ets">手动开关各路加热继电器</text>
+      </view>
+      <text class="ar">›</text>
+    </view>
   </view>
 
   <!-- 状态 -->
