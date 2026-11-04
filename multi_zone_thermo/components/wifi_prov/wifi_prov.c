@@ -383,6 +383,32 @@ static void ap_close_task(void *arg)
 /* ------------------------------------------------------------------ */
 
 /**
+ * 收掉配网用的 SoftAP，把射频整个让给 STA。
+ *
+ * ESP32 经典款只有一颗射频，SoftAP 与 STA 不能同时工作：
+ * 目标 AP 在别的信道时射频在两个信道之间来回跳，STA 的 DHCP 收不到应答；
+ * 同信道时 AP 的持续发射也会挤掉 STA 的接收。两种情况的表现都一样 ——
+ * 关联成功（assoc -> run）却拿不到 IP，随后被 IP 丢失事件打断连接，
+ * 陷入「连上 → 拿不到 IP → 热点不关 → 再也拿不到 IP」的死循环。
+ *
+ * 所以用户提交凭据之后必须把热点收掉。
+ */
+static void prov_stop_ap(void)
+{
+    if (s_fallback_ap) {
+        fallback_ap_stop();
+        return;
+    }
+    if (s_provisioning) {
+        s_provisioning = false;
+        ble_prov_stop();
+        captive_dns_stop();
+        ap_stop();
+        ESP_LOGI(TAG, "配网热点已关闭，射频让给 STA");
+    }
+}
+
+/**
  * 进入配网模式：开 SoftAP 热点 + 启动 BLE 配网服务。
  *
  * captive DNS 一并启动，手机连上热点后任意域名探测都会被引到配网页。
@@ -517,6 +543,14 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         if (s_on_state) {
             s_on_state(false, s_on_state_ctx);
         }
+
+        /* 备用热点开着时，STA 的 DHCP 收不到应答（单射频，AP 发射挤掉 STA 接收），
+           于是「关联成功但拿不到 IP」。这里再不断开，retry_task 重连时热点还开着，
+           永远拿不到 IP —— 死循环。先把热点收掉，把射频让给 STA 再重连。 */
+        if (s_fallback_ap) {
+            ESP_LOGW(TAG, "收掉备用热点后再重连，否则拿不到 IP");
+            fallback_ap_stop();
+        }
         esp_wifi_disconnect();
 
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
@@ -591,6 +625,11 @@ static void rollback_task(void *arg)
     if (creds_load(&old) == ESP_OK && old.ssid[0] != '\0') {
         ESP_LOGW(TAG, "新网络 %s 连不上，回滚到原网络 %s", s_pending_ssid, old.ssid);
         sta_reconnect_to(old.ssid, old.password);
+    } else {
+        /* 从来没配过网（首次配网失败），旧网络不存在，无处可退。
+           必须把配网热点重新开回来，否则用户再也进不去配网页面。 */
+        ESP_LOGE(TAG, "新网络 %s 连不上且没有旧网络可退，重新开启配网热点", s_pending_ssid);
+        enter_provisioning_mode();
     }
     s_pending_ssid[0] = '\0';
     s_switching = false;
@@ -602,6 +641,9 @@ static void rollback_task(void *arg)
  * 切换到新网络：先等 1.5 秒让调用方的 HTTP 响应发出去，再断开当前连接改连新网络。
  * 断开与改配置之间留 300 ms，避开重连任务抢跑连回旧网络。
  *
+ * 收掉配网热点也在这一步做：SoftAP 与 STA 共用一颗射频，
+ * 热点开着时连上去多半拿不到 IP（见 prov_stop_ap 的说明）。
+ *
  * 参数里的 switch_args_t 由本任务负责释放。
  */
 static void switch_task(void *arg)
@@ -611,6 +653,9 @@ static void switch_task(void *arg)
     vTaskDelay(pdMS_TO_TICKS(1500));
 
     ESP_LOGI(TAG, "切换 WiFi：断开当前连接，改连 %s", a->ssid);
+
+    /* 先把射频让给 STA，再连新网络 */
+    prov_stop_ap();
     sta_reconnect_to(a->ssid, a->password);
 
     xTaskCreate(rollback_task, "wifi_rollback", 3072, NULL, 5, NULL);
@@ -892,8 +937,9 @@ bool wifi_prov_is_provisioned(void)
  * 提交新的 WiFi 凭据。
  *
  * 凭据先放内存里当「待生效」，真的连上才写进 NVS；密码打错不会覆盖原来能用的凭据。
- * 当前正连着别的网络时，延时 1.5 秒断开再改连新的（让网页的 HTTP 响应先发出去），
- * 20 秒内没连上自动回滚回原网络；没连着别的网络时直接改连，不做回滚。
+ * 只要当前连着别的网络、或者配网热点开着，就走延时切换：
+ * 先等 1.5 秒让网页的 HTTP 响应发出去，再收掉热点、断开、改连新网络。
+ * 20 秒内没连上自动回滚回原网络；从来没配过网时无处可退，重新开启配网热点。
  *
  * 连接结果通过 wifi_prov_start() 的回调通知。
  *
@@ -915,8 +961,10 @@ esp_err_t wifi_prov_submit_credentials(const char *ssid, const char *password)
     ESP_LOGI(TAG, "收到新凭据: %s", ssid);
 
     /* 已经连着别的网络：必须先断开当前连接才能改连新的。
-       延时切换，让调用方（网页）的 HTTP 响应先发出去。 */
-    if (wifi_prov_is_connected()) {
+       配网热点开着时也一样要走这条延时路径 —— switch_task 里会先把热点收掉，
+       把射频让给 STA（单射频下 SoftAP 与 STA 不能同时工作，见 prov_stop_ap）。
+       延时 1.5 秒，让调用方（网页）的 HTTP 响应先发出去。 */
+    if (wifi_prov_is_connected() || s_fallback_ap || s_provisioning) {
         switch_args_t *a = calloc(1, sizeof(switch_args_t));
         if (a != NULL) {
             strncpy(a->ssid, ssid, sizeof(a->ssid) - 1);

@@ -192,7 +192,7 @@ static const char *PAGE_PROVISION_HTML =
     "<p class=\"foot\">也可使用 Espressif App 通过蓝牙 (BLE) 配网。<br>"
     "配网热点：multi-zone-thermo &nbsp; 地址：192.168.4.1</p>"
     "</div><script>"
-    "var list=[];var sel=-1;var selSsid='';var scanning=false;var pwVal='';var wasConn=false;" \
+    "var list=[];var sel=-1;var selSsid='';var scanning=false;var pwVal='';" \
     "var curSsid='';"
     "function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');}"
     "function setCur(s){curSsid=s;var b=document.getElementById('curbox');"
@@ -239,13 +239,16 @@ static const char *PAGE_PROVISION_HTML =
     "fetch('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
     "body:'ssid='+encodeURIComponent(list[sel].ssid)+'&password='+encodeURIComponent(pwVal)})"
     ".then(function(){"
-    "if(wasConn){"
+    /* 提交后设备会收掉配网热点把射频让给 STA，手机随即断线，
+       所以这里不能再跳转（跳过去也刷不出来）。改成就地提示，
+       让用户把手机连回自己的路由器，新 IP 看设备屏幕。 */
     "var w=document.getElementById('warn');w.style.display='block';"
     "w.style.background='#fff8e1';w.style.color='#8a6d00';"
-    "w.textContent='正在切换到新网络，请查看设备屏幕上的新 IP 地址。'+"
-    "'若切换失败，30 秒后设备会开启热点 multi-zone-thermo，可在 192.168.4.1 重新配置。';"
-    "b.textContent='切换中…';return;}"
-    "location.href='/';}).catch(function(){b.textContent='连接';b.style.opacity=1;});}"
+    "w.textContent='正在切换到新网络，手机会断开与设备热点的连接。'+"
+    "'请把手机连回你自己的路由器，设备连上后屏幕上会显示新的 IP 地址。'+"
+    "'若切换失败，30 秒后设备会重新开启热点 multi-zone-thermo，可在 192.168.4.1 重新配置。';"
+    "b.textContent='切换中…';b.disabled=true;})"
+    ".catch(function(){b.textContent='连接';b.style.opacity=1;b.disabled=false;});}"
     "function scan(){var btn=document.getElementById('rf');btn.disabled=true;btn.textContent='扫描中…';"
     "scanning=true;document.getElementById('cnt').textContent='正在扫描附近网络…';draw();"
     "function poll(){fetch('/api/scan').then(function(r){return r.json();}).then(function(d){"
@@ -260,7 +263,7 @@ static const char *PAGE_PROVISION_HTML =
     "poll();}"
     "document.getElementById('rf').onclick=scan;"
     "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
-    "if(d.connected){wasConn=true;document.getElementById('backtop').style.display='block';}"
+    "if(d.connected){document.getElementById('backtop').style.display='block';}"
     "if(d.connected&&d.ssid){setCur(d.ssid);}"
     "if(d.error&&d.error!=='无'){var w=document.getElementById('warn');"
     "w.style.display='block';w.textContent='上次连接失败：'+d.error;}});"
