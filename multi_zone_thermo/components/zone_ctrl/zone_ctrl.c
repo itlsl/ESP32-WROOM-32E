@@ -1,8 +1,9 @@
 /*
  * zone_ctrl —— 多路温控状态机实现
  *
- * 全机共用一个目标温度：实测低于目标就吸合继电器，达到或高于目标就断开。
- * 模式来自阿里云物模型的 mode 属性，设备只能加热，因此只有「自动」和「制热」
+ * 全机共用一个目标温度。加热判据带回差：低于「目标温度 - 模式偏移」才开始加热，
+ * 加热到目标温度才停止。模式偏移：自动 1℃ / 制热 0.5℃ / 节能 2℃。
+ * 模式来自阿里云物模型的 mode 属性，设备只能加热，因此只有「自动」「制热」「节能」
  * 允许加热，其余模式一律停止全部加热。
  *
  * 目标温度 / 目标温度上限 / 模式 / 总开关是用户设定，会立刻写进 NVS（命名空间 mzt_ctrl），
@@ -58,10 +59,26 @@ typedef struct {
     bool  power;       /**< 总开关 */
 } ctrl_store_t;
 
-/** 只有自动和制热允许加热，其余模式（制冷/节能/通风）停止全部加热 */
+/** 自动、制热、节能允许加热，其余模式（制冷/通风）停止全部加热 */
 static bool mode_allows_heat(int mode)
 {
-    return mode == ZONE_MODE_AUTO || mode == ZONE_MODE_HEAT;
+    return mode == ZONE_MODE_AUTO || mode == ZONE_MODE_HEAT || mode == ZONE_MODE_ECO;
+}
+
+/**
+ * 各模式「开始加热」的阈值相对目标温度的偏移（℃）。
+ *
+ * 起始阈值 = 目标温度 - 偏移。自动留 1℃ 余量，避免在目标附近频繁启停；
+ * 制热留 0.5℃ 余量；节能要落后 2℃ 才起步，省电。
+ */
+static float mode_heat_offset(int mode)
+{
+    switch (mode) {
+    case ZONE_MODE_AUTO: return 1.0f;
+    case ZONE_MODE_HEAT: return 0.5f;
+    case ZONE_MODE_ECO:  return 2.0f;
+    default:              return 0.5f;
+    }
 }
 
 /** 模式码是否合法，用于校验从 NVS 读回来的值 */
@@ -229,14 +246,16 @@ esp_err_t zone_ctrl_init(void)
              __builtin_popcount(s_enabled));
 
     ESP_ERROR_CHECK(relay_init());
-    ESP_LOGI(TAG, "温控就绪：%d 路，低于目标温度即加热", ZONE_CTRL_COUNT);
+    ESP_LOGI(TAG, "温控就绪：%d 路，按模式阈值回差加热（自动 -1℃ / 制热 -0.5℃ / 节能 -2℃）",
+             ZONE_CTRL_COUNT);
     return ESP_OK;
 }
 
 /**
  * 灌入各路实测温度并执行加热判定，直接驱动继电器。
  *
- * 判据是「当前温度 < 目标温度 → 加热，≥ 目标温度 → 停止」，没有回差。
+ * 判据带回差：低于「目标温度 - 模式偏移」才开始加热，加热到目标温度才停止；
+ * 两者之间保持上一次的状态，避免在阈值附近反复吸合。
  *
  * @param temps 实测温度数组
  * @param n     有效路数（不足 ZONE_CTRL_COUNT 时其余路沿用上次的温度）
@@ -244,6 +263,8 @@ esp_err_t zone_ctrl_init(void)
 void zone_ctrl_update(const float *temps, int n)
 {
     bool allow = s_power && mode_allows_heat(s_mode);
+    /* 起始加热阈值：低于它才开始加热 */
+    float start_at = s_target - mode_heat_offset(s_mode);
 
     int m = (n < ZONE_CTRL_COUNT) ? n : ZONE_CTRL_COUNT;
     for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
@@ -272,18 +293,22 @@ void zone_ctrl_update(const float *temps, int n)
             /* 读数无效（传感器没接好、采样失败）：宁可不加热，
                也不能拿一个错误温度去动作继电器 */
             s_zone[i].heating = false;
-        } else if (s_zone[i].current < s_target) {
-            /* 低于目标温度就加热 */
+        } else if (s_zone[i].current < start_at) {
+            /* 低于起始阈值：开始加热 */
             s_zone[i].heating = true;
-        } else {
-            /* 等于或高于目标温度一律不加热 */
+        } else if (s_zone[i].current >= s_target) {
+            /* 达到目标温度：停止加热 */
             s_zone[i].heating = false;
+        } else {
+            /* 落在 [起始阈值, 目标温度) 区间：保持上一次的状态。
+               这就是回差 —— 加热到目标温度才停，掉到起始阈值以下才重新开始，
+               不在阈值附近来回吸合。 */
         }
 
         if (s_zone[i].heating != relay_get(i)) {
-            ESP_LOGI(TAG, "通道 %d 继电器 %s（实测 %.1f℃，目标 %.1f℃）",
+            ESP_LOGI(TAG, "通道 %d 继电器 %s（实测 %.1f℃，起始 %.1f℃，目标 %.1f℃）",
                      i + 1, s_zone[i].heating ? "吸合加热" : "断开",
-                     s_zone[i].current, s_target);
+                     s_zone[i].current, start_at, s_target);
         }
         relay_set(i, s_zone[i].heating);
     }
