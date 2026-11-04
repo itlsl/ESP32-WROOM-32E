@@ -28,8 +28,9 @@ extern "C" {
 /** 无效读数：采样失败或换算越界（不可能出现的低温） */
 #define TEMP_SENSOR_INVALID  (-99.0f)
 
-/** 合理温度区间（℃）：超出视为读数错误（引脚悬空、开路、短路等） */
-#define TEMP_SENSOR_MIN_VALID_C  (-50.0f)
+/** 合理温度区间（℃）：超出视为读数错误（引脚悬空、开路、短路等）。
+    下限收到 -10℃：NTC 开路时算出来是 -32℃ 这种假低温，必须挡住。 */
+#define TEMP_SENSOR_MIN_VALID_C  (-10.0f)
 #define TEMP_SENSOR_MAX_VALID_C  (100.0f)
 
 /**

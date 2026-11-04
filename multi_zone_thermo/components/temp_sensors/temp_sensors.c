@@ -45,6 +45,12 @@
 #define RAW_FULL_SCALE    4095
 #define MV_FULL_SCALE     3100
 
+/* NTC 没插时判为开路的等效阻值上限（Ω）。
+   下支路开路 → 引脚被上拉拉到电源轨附近 → 等效阻值无穷大。
+   真实 NTC 在有效温度下限（-10℃）时阻值约 58kΩ，
+   所以 100kΩ 以上一定是没插，不是传感器坏了。 */
+#define R_NTC_OPEN_OHMS   100000.0f
+
 /* 通道顺序 = 温室顺序：通道 1~6 依次对应继电器 GPIO13/14/27/17/18/19 的那 6 个温室 */
 static const adc_channel_t s_channels[TEMP_SENSOR_COUNT] = {
     ADC_CHANNEL_0,   /* GPIO36 —— 温室1 */
@@ -87,23 +93,31 @@ static float simulate_temp(int idx)
  *
  * 注意是「除」不是「乘」：写反了会得到 R_ntc²/Rp，
  * 表现为手握住传感器（温度升高）读数反而往下降。
+ *
+ * NTC 没插时这条路径最容易出错：下支路开路，引脚被上拉拉到电源轨附近
+ * （实测约 3.16V，标称 3.3V 的 96%），反解出的等效阻值高达 234kΩ，
+ * 贝塞尔公式算出来是 -32℃ —— 一个看起来完全合法、实际是假的低温值。
+ * 真让它流下去，温控会以为这路很冷而吸合加热继电器。
+ * 所以用两道判据把开路挡掉：电压接近电源轨、等效阻值超过 NTC 的物理上限。
  */
 static float ntc_mv_to_temp(float mv)
 {
-    if (mv <= 1.0f || mv >= VCC_MV) {
+    /* 太低是短路，接近电源轨是开路（NTC 没插） */
+    if (mv <= 1.0f || mv >= VCC_MV * 0.95f) {
         return TEMP_SENSOR_INVALID;
     }
     /* 反解分压：R_ntc = Rp / (VCC/V - 1) */
     float r_ntc = PULLUP_OHMS / (VCC_MV / mv - 1.0f);
-    if (r_ntc <= 0.0f) {
+    /* 等效阻值过大还是开路：供电电压偏低时电压判据可能漏过，靠阻值兜住 */
+    if (r_ntc <= 0.0f || r_ntc > R_NTC_OPEN_OHMS) {
         return TEMP_SENSOR_INVALID;
     }
     /* 贝塞尔方程 */
     float t_k = 1.0f / (1.0f / NTC_T0_K + logf(r_ntc / NTC_R25_OHMS) / NTC_BETA);
     float t_c = t_k - 273.15f;
 
-    /* 合理区间外一律当无效：引脚悬空时 ADC 读到接近 0V，换算出来是 100℃ 上下的
-       荒谬高温（不会误加热，但会照原样上报到云端，看着像真数据）。 */
+    /* 合理区间外一律当无效：上拉接错、NTC 短路等情况会算出荒唐温度。
+       下限收到 -10℃，既排除开路算出来的负温，也排除室温以下的异常值。 */
     if (t_c < TEMP_SENSOR_MIN_VALID_C || t_c > TEMP_SENSOR_MAX_VALID_C) {
         return TEMP_SENSOR_INVALID;
     }

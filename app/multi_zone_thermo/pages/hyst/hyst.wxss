@@ -1,0 +1,22 @@
+/**
+ * 模式回差页样式。
+ *
+ * 行样式直接用 app.wxss 里的通用部件（.mrow / .lb / .lt / .ls / .val），
+ * 与固件网页的 /hyst 页、设置页的「最高温度」行完全一致，不另起一套。
+ */
+
+.hint {
+  display: block;
+  font-size: 26rpx;
+  color: #86868b;
+  line-height: 1.8;
+  padding: 24rpx 8rpx 0;
+}
+
+.err {
+  display: block;
+  margin-top: 28rpx;
+  font-size: 26rpx;
+  color: #c0392b;
+  line-height: 1.7;
+}

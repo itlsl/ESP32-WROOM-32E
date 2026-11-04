@@ -57,6 +57,36 @@
       }
     },
     {
+      "identifier": "hystAuto",
+      "name": "自动模式回差",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "0", "max": "10", "step": "0.1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
+      "identifier": "hystHeat",
+      "name": "制热模式回差",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "0", "max": "10", "step": "0.1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
+      "identifier": "hystEco",
+      "name": "节能模式回差",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": {
+        "type": "float",
+        "specs": { "min": "0", "max": "10", "step": "0.1", "unit": "℃", "unitName": "摄氏度" }
+      }
+    },
+    {
       "identifier": "temp1",
       "name": "温室1温度",
       "accessMode": "r",

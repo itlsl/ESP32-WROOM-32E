@@ -17,16 +17,39 @@ var PROP = {
   MODE: 'mode',
   MAX_TARGET: 'maxTarget',
   ENABLED_MASK: 'enabledMask',
+  HYST_AUTO: 'hystAuto',
+  HYST_HEAT: 'hystHeat',
+  HYST_ECO: 'hystEco',
   SCHEDULE: 'schedule'
 };
+
+/** 各模式回差（℃）的默认值与可调区间，与固件一致 */
+var HYST_MIN = 0;
+var HYST_MAX = 10;
+var HYST_STEP = 0.1;
+var HYST_DEFAULT_AUTO = 1.0;
+var HYST_DEFAULT_HEAT = 0.5;
+var HYST_DEFAULT_ECO = 2.0;
 
 /** 各路属性 identifier 的前缀，通道号从 1 开始 */
 var PROP_TEMP = 'temp';
 var PROP_HEATER = 'heater';
+var PROP_MANUAL = 'manual';
+
+/** 手动接管状态，与固件的 zone_manual_t 一致 */
+var MANUAL = {
+  AUTO: 0,   /**< 跟随温控逻辑 */
+  ON: 1,     /**< 强制吸合加热 */
+  OFF: 2     /**< 强制断开 */
+};
 
 /** 固件接受的目标温度区间 */
 var TARGET_MIN = -10;
 var TARGET_MAX_LIMIT = 100;
+
+/** 无效温度的判定门槛（℃），与固件的 ZONE_TEMP_INVALID 一致。
+    传感器没插时固件上报 -99 哨兵值，这个门槛以下的都当没有读数。 */
+var TEMP_INVALID_C = -50;
 
 /**
  * 按物模型类型把快照里的原始值转成 JS 值。
@@ -145,22 +168,36 @@ function parseSnapshot(body) {
 
   var temps = [];
   var heaters = [];
+  var manuals = [];
 
   for (i = 0; i < ZONE_COUNT; i++) {
-    /* 固件在读数无效时整条不上报，快照里就没有这个属性 —— 视为无效 */
+    /* 传感器没插时固件上报 -99 哨兵值，属性缺失或低于门槛都当没有读数，
+       界面显示 '--'。 */
     var temp = map[PROP_TEMP + (i + 1)];
-    temps.push(typeof temp === 'number' && isFinite(temp) ? temp : null);
+    var valid = typeof temp === 'number' && isFinite(temp) && temp > TEMP_INVALID_C;
+    temps.push(valid ? temp : null);
     heaters.push(map[PROP_HEATER + (i + 1)] === true);
+
+    /* 手动接管状态，缺失就是自动 */
+    var manual = map[PROP_MANUAL + (i + 1)];
+    manuals.push(typeof manual === 'number' ? manual : MANUAL.AUTO);
   }
 
   return {
     temps: temps,
     heaters: heaters,
+    manuals: manuals,
     target: typeof map[PROP.TARGET] === 'number' ? map[PROP.TARGET] : null,
     maxTarget: typeof map[PROP.MAX_TARGET] === 'number' ? map[PROP.MAX_TARGET] : null,
     mode: typeof map[PROP.MODE] === 'number' ? map[PROP.MODE] : null,
     power: map[PROP.POWER] === true,
     enabledMask: typeof map[PROP.ENABLED_MASK] === 'number' ? map[PROP.ENABLED_MASK] : 0,
+    /* 各模式回差：属性缺失（设备是旧固件或云端还没发布该属性）就用默认值 */
+    hyst: {
+      0: typeof map[PROP.HYST_AUTO] === 'number' ? map[PROP.HYST_AUTO] : HYST_DEFAULT_AUTO,
+      3: typeof map[PROP.HYST_HEAT] === 'number' ? map[PROP.HYST_HEAT] : HYST_DEFAULT_HEAT,
+      5: typeof map[PROP.HYST_ECO] === 'number' ? map[PROP.HYST_ECO] : HYST_DEFAULT_ECO
+    },
     /* 定时任务列表，空数组表示没有 */
     schedule: parseSchedule(map[PROP.SCHEDULE]),
     /* 设备最后一次上报的时间（毫秒时间戳），0 表示没有 */
@@ -256,8 +293,15 @@ function toScheduleArray(tasks) {
 module.exports = {
   ZONE_COUNT: ZONE_COUNT,
   PROP: PROP,
+  MANUAL: MANUAL,
   TARGET_MIN: TARGET_MIN,
   TARGET_MAX_LIMIT: TARGET_MAX_LIMIT,
+  HYST_MIN: HYST_MIN,
+  HYST_MAX: HYST_MAX,
+  HYST_STEP: HYST_STEP,
+  HYST_DEFAULT_AUTO: HYST_DEFAULT_AUTO,
+  HYST_DEFAULT_HEAT: HYST_DEFAULT_HEAT,
+  HYST_DEFAULT_ECO: HYST_DEFAULT_ECO,
   parseSnapshot: parseSnapshot,
   parseSchedule: parseSchedule,
   buildItems: buildItems,

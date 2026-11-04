@@ -1,0 +1,44 @@
+<view class="wrap">
+
+  <text class="h1">继电器调试</text>
+  <text class="sub">手动开关每个温室的加热继电器</text>
+
+  <view class="warn">这是调试功能。手动接管期间该路不受温度判定、模式、整机总开关的控制，整机关机后仍会保持吸合。设备重启后自动恢复温控控制，不会保存。</view>
+
+  <view class="card">
+    <view class="dr" wx:for="{{rows}}" wx:key="name">
+      <view class="dh">
+        <text class="dn">{{item.name}}</text>
+        <text class="dt">{{item.temp}}</text>
+        <text class="st {{item.on ? 'on' : ''}}">{{item.state}}</text>
+      </view>
+
+      <view class="bs" wx:if="{{item.en}}">
+        <button class="{{item.on ? 'on' : ''}}" disabled="{{busy}}" data-idx="{{item.idx}}" bindtap="onToggle">
+          {{item.on ? '已开启 · 点此关闭' : '已关闭 · 点此开启'}}
+        </button>
+      </view>
+
+      <view class="note" wx:else>
+        该温室未启用，不参与加热。要调试请先到「设置 → 启用的温室」启用它。
+      </view>
+    </view>
+  </view>
+
+  <view class="foot" wx:if="{{entered}}">
+    整机温控总开关已在进入调试时关闭，要恢复正常加热请回到设置页重新开启总开关
+    （固件在重新开机时会同时解除所有手动接管）。
+  </view>
+
+  <view class="err" wx:if="{{errorMsg}}">错误：{{errorMsg}}</view>
+
+  <!-- 挡板：点确定之前不轮询、不允许操作继电器 -->
+  <view class="msk" wx:if="{{!entered}}">
+    <view class="bx">
+      <text class="bt">进入继电器调试</text>
+      <text class="bp">接下来要手动操作继电器的通断。为避免温控逻辑同时改变继电器状态，按下确定后会关闭整机温控（若本来就是关闭的则不做处理）。</text>
+      <button disabled="{{busy}}" bindtap="onEnter">确定</button>
+    </view>
+  </view>
+
+</view>

@@ -68,6 +68,30 @@ function parseBody(data) {
 }
 
 /**
+ * 平台只给 Code 不给说明时，把常见错误翻成人话。
+ *
+ * 阿里云不少错误的 ErrorMessage 是空字符串，光看「请求失败」没法定位。
+ *
+ * @param {string} code 平台返回的错误码
+ * @returns {string} 能照着做的提示
+ */
+function explainCode(code) {
+  if (!code) {
+    return '请求失败';
+  }
+  if (code.indexOf('QueryPropertyNotFound') >= 0) {
+    return '云端物模型里没有这个属性，请在控制台导入并发布 cloud/tsl.json';
+  }
+  if (code.indexOf('SignatureDoesNotMatch') >= 0) {
+    return '签名不匹配，请检查 AccessKey 和密钥';
+  }
+  if (code.indexOf('Forbidden') >= 0) {
+    return 'RAM 用户没有这个接口的权限';
+  }
+  return '请求失败（' + code + '）';
+}
+
+/**
  * 调用一个阿里云 IoT OpenAPI。
  *
  * @param {string} action 接口名，如 QueryDevicePropertyStatus
@@ -119,7 +143,8 @@ function request(action, params) {
         if (res.statusCode !== 200 || body.Success === false || body.Code) {
           reject({
             code: body.Code || ('HTTP_' + res.statusCode),
-            message: body.ErrorMessage || body.Message || '请求失败',
+            /* ErrorMessage 常常是空串，这时把 Code 翻成人话，别只丢「请求失败」 */
+            message: body.ErrorMessage || body.Message || explainCode(body.Code),
             requestId: body.RequestId,
             statusCode: res.statusCode
           });

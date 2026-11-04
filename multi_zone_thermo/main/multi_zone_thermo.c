@@ -399,23 +399,40 @@ static void oled_draw(void)
                      OLED_ROW5_TEXT_Y, "HTTP");
     }
 
-    /* ---- 区域 7：各路加热状态，黑底反白 = 正在加热 ----
-       只画启用的温室，位置仍按原编号固定，编号和接线不会错位 */
+    /* ---- 区域 7：各路加热状态 ----
+       四种样子，靠方块的填充与否区分：
+         实心方块 + 暗色路号   正在加热
+         空心方框 + 亮色路号   正常工作，当前没在加热
+         X                    不正常工作（传感器没读数，也不会拿它判断加热）
+         空                    这路没开启
+       位置按原编号固定，编号和接线不会错位 */
     u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
     for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
         if (!zone_ctrl_is_enabled(i)) {
-            continue;
+            continue;               /* 没开启：这格空着 */
         }
         const zone_ctrl_state_t *zi = zone_ctrl_get(i);
         int bx = OLED_COL1_END + 2 + i * 14;
-        u8g2_DrawBox(&s_u8g2, bx, 53, 11, 9);
+
         line[0] = (char)('1' + i);
         line[1] = '\0';
-        if (zi && zi->heating) {
+
+        if (zi == NULL || zi->current < ZONE_TEMP_INVALID) {
+            /* 不正常工作：屏幕上就一个 X */
+            u8g2_DrawStr(&s_u8g2, bx + 2, OLED_ROW5_TEXT_Y, "X");
+        } else if (zi->heating) {
+            /* 正在加热：实心正方形，路号用反白（暗色）画在块上 */
+            for (int yy = 53; yy <= 61; yy++) {
+                u8g2_DrawHLine(&s_u8g2, bx, yy, 9);
+            }
             u8g2_SetFontMode(&s_u8g2, 1);
+            u8g2_DrawStr(&s_u8g2, bx + 2, OLED_ROW5_TEXT_Y, line);
+            u8g2_SetFontMode(&s_u8g2, 0);
+        } else {
+            /* 正常工作但当前没加热：空心正方形 */
+            u8g2_DrawBox(&s_u8g2, bx, 53, 9, 9);
+            u8g2_DrawStr(&s_u8g2, bx + 2, OLED_ROW5_TEXT_Y, line);
         }
-        u8g2_DrawStr(&s_u8g2, bx + 3, OLED_ROW5_TEXT_Y, line);
-        u8g2_SetFontMode(&s_u8g2, 0);
     }
 
     u8g2_SendBuffer(&s_u8g2);

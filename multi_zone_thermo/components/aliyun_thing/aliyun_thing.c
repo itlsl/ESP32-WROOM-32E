@@ -19,7 +19,7 @@
 
 #define TAG "aliyun_thing"
 
-/** 上行报文体上限：23 个属性 + 8 条定时表 */
+/** 上行报文体上限：26 个属性 + 8 条定时表 */
 #define REPORT_BUF_SIZE 4096
 
 /* 物模型属性标识符 */
@@ -31,7 +31,16 @@
 #define PROP_TEMP_BASE    "temp"    /* temp1~temp6 */
 #define PROP_HEATER_BASE  "heater"  /* heater1~heater6 */
 #define PROP_MANUAL_BASE  "manual"  /* manual1~manual6 */
+#define PROP_HYST_AUTO    "hystAuto"
+#define PROP_HYST_HEAT    "hystHeat"
+#define PROP_HYST_ECO     "hystEco"
 #define PROP_SCHEDULE     "schedule"
+
+/** 无效温度的上报哨兵值（℃）。
+    传感器没插时上报这个值，web 与小程序据此显示 '--'。
+    不能整条跳过 —— 跳过的话云端会保留上一次的读数，
+    界面上会一直显示旧温度，而不是 '--'。 */
+#define PROP_TEMP_INVALID (-99.0f)
 
 /** 定时表结构体字段标识符 */
 #define SCHED_FIELD_ENABLE "enable"
@@ -95,15 +104,21 @@ static int build_params(char *out, size_t cap)
     jb_append(&b, ",\"%s\":%.1f", PROP_MAX_TARGET, zone_ctrl_get_max_target());
     jb_append(&b, ",\"%s\":%u", PROP_ENABLED_MASK, zone_ctrl_get_enabled_mask());
 
+    /* 各模式回差：起始加热阈值 = 目标温度 - 回差 */
+    jb_append(&b, ",\"%s\":%.1f", PROP_HYST_AUTO, zone_ctrl_get_hysteresis(ZONE_MODE_AUTO));
+    jb_append(&b, ",\"%s\":%.1f", PROP_HYST_HEAT, zone_ctrl_get_hysteresis(ZONE_MODE_HEAT));
+    jb_append(&b, ",\"%s\":%.1f", PROP_HYST_ECO, zone_ctrl_get_hysteresis(ZONE_MODE_ECO));
+
     for (int i = 0; i < ZONE_CTRL_COUNT; i++) {
         const zone_ctrl_state_t *z = zone_ctrl_get(i);
 
-        /* 读数无效（传感器没接好）时不上报这个通道：
-           报一个 -50 会让云端曲线出现莫名其妙的尖峰。
-           少报一个属性，云端就保留上一次的读数。 */
-        if (z != NULL && z->current > ZONE_TEMP_INVALID) {
-            jb_append(&b, ",\"%s%d\":%.1f", PROP_TEMP_BASE, i + 1, z->current);
+        /* 读数无效（传感器没插）时上报哨兵值 PROP_TEMP_INVALID，
+           web 与小程序据此显示 '--'，同时这路也不参与加热判定。 */
+        float temp = (z != NULL) ? z->current : PROP_TEMP_INVALID;
+        if (temp <= ZONE_TEMP_INVALID) {
+            temp = PROP_TEMP_INVALID;
         }
+        jb_append(&b, ",\"%s%d\":%.1f", PROP_TEMP_BASE, i + 1, temp);
         jb_append(&b, ",\"%s%d\":%d", PROP_HEATER_BASE, i + 1,
                   (z != NULL && z->heating) ? 1 : 0);
         jb_append(&b, ",\"%s%d\":%d", PROP_MANUAL_BASE, i + 1,
@@ -244,6 +259,25 @@ static void apply_params(cJSON *params, bool *changed)
     item = cJSON_GetObjectItemCaseSensitive(params, PROP_ENABLED_MASK);
     if (cJSON_IsNumber(item)) {
         zone_ctrl_set_enabled_mask((uint32_t)item->valuedouble);
+        *changed = true;
+    }
+
+    /* 各模式回差：值不合法时由 zone_ctrl 侧截到 0~10℃ */
+    item = cJSON_GetObjectItemCaseSensitive(params, PROP_HYST_AUTO);
+    if (cJSON_IsNumber(item)) {
+        zone_ctrl_set_hysteresis(ZONE_MODE_AUTO, (float)item->valuedouble);
+        *changed = true;
+    }
+
+    item = cJSON_GetObjectItemCaseSensitive(params, PROP_HYST_HEAT);
+    if (cJSON_IsNumber(item)) {
+        zone_ctrl_set_hysteresis(ZONE_MODE_HEAT, (float)item->valuedouble);
+        *changed = true;
+    }
+
+    item = cJSON_GetObjectItemCaseSensitive(params, PROP_HYST_ECO);
+    if (cJSON_IsNumber(item)) {
+        zone_ctrl_set_hysteresis(ZONE_MODE_ECO, (float)item->valuedouble);
         *changed = true;
     }
 

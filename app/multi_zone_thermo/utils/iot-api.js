@@ -103,6 +103,45 @@ function setEnabledMask(mask) {
 }
 
 /**
+ * 设置某个模式的回差。
+ *
+ * 回差 = 起始加热阈值相对目标温度的落后量，精度 0.1℃。
+ *
+ * @param {number} mode 0 自动 / 3 制热 / 5 节能
+ * @param {number} value 回差（℃）
+ * @returns {Promise<object>} 阿里云响应体
+ */
+function setHysteresis(mode, value) {
+  var items = {};
+  if (mode === 0) {
+    items.hystAuto = { v: value, type: 'float' };
+  } else if (mode === 3) {
+    items.hystHeat = { v: value, type: 'float' };
+  } else if (mode === 5) {
+    items.hystEco = { v: value, type: 'float' };
+  } else {
+    return Promise.reject(new Error('不支持的模式：' + mode));
+  }
+  return setProperties(items);
+}
+
+/**
+ * 设置某一路的手动接管状态。
+ *
+ * 固件收到后立即动作并回读上报，不写 NVS，设备重启后自动回到温控控制。
+ * 未启用的温室会被固件静默忽略。
+ *
+ * @param {number} zone 通道号，1 开始
+ * @param {number} state 0 交回自动 / 1 强制开 / 2 强制关
+ * @returns {Promise<object>} 阿里云响应体
+ */
+function setManual(zone, state) {
+  var items = {};
+  items['manual' + zone] = { v: state, type: 'int' };
+  return setProperties(items);
+}
+
+/**
  * 设置定时任务表。
  *
  * 固件收到后整表替换，不是追加 —— 每次都要把完整的表发过去。
@@ -124,5 +163,7 @@ module.exports = {
   setMode: setMode,
   setMaxTarget: setMaxTarget,
   setEnabledMask: setEnabledMask,
+  setHysteresis: setHysteresis,
+  setManual: setManual,
   setSchedule: setSchedule
 };

@@ -130,9 +130,19 @@ Page({
     wx.navigateTo({ url: '/pages/zones/zones' });
   },
 
+  /** 去「模式回差」页 */
+  onHyst: function () {
+    wx.navigateTo({ url: '/pages/hyst/hyst' });
+  },
+
   /** 去「云端接入」页 */
   onCloud: function () {
     wx.navigateTo({ url: '/pages/cloud/cloud' });
+  },
+
+  /** 去「继电器调试」页 */
+  onDebug: function () {
+    wx.navigateTo({ url: '/pages/debug/debug' });
   },
 
   /** 立即刷新 */

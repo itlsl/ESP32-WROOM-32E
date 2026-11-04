@@ -192,7 +192,7 @@ static const char *PAGE_PROVISION_HTML =
     "<p class=\"foot\">也可使用 Espressif App 通过蓝牙 (BLE) 配网。<br>"
     "配网热点：multi-zone-thermo &nbsp; 地址：192.168.4.1</p>"
     "</div><script>"
-    "var list=[];var sel=-1;var selSsid='';var scanning=false;var pwVal='';var wasConn=false;" \
+    "var list=[];var sel=-1;var selSsid='';var scanning=false;var pwVal='';" \
     "var curSsid='';"
     "function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');}"
     "function setCur(s){curSsid=s;var b=document.getElementById('curbox');"
@@ -239,13 +239,16 @@ static const char *PAGE_PROVISION_HTML =
     "fetch('/wifi',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},"
     "body:'ssid='+encodeURIComponent(list[sel].ssid)+'&password='+encodeURIComponent(pwVal)})"
     ".then(function(){"
-    "if(wasConn){"
+    /* 提交后设备会收掉配网热点把射频让给 STA，手机随即断线，
+       所以这里不能再跳转（跳过去也刷不出来）。改成就地提示，
+       让用户把手机连回自己的路由器，新 IP 看设备屏幕。 */
     "var w=document.getElementById('warn');w.style.display='block';"
     "w.style.background='#fff8e1';w.style.color='#8a6d00';"
-    "w.textContent='正在切换到新网络，请查看设备屏幕上的新 IP 地址。'+"
-    "'若切换失败，30 秒后设备会开启热点 multi-zone-thermo，可在 192.168.4.1 重新配置。';"
-    "b.textContent='切换中…';return;}"
-    "location.href='/';}).catch(function(){b.textContent='连接';b.style.opacity=1;});}"
+    "w.textContent='正在切换到新网络，手机会断开与设备热点的连接。'+"
+    "'请把手机连回你自己的路由器，设备连上后屏幕上会显示新的 IP 地址。'+"
+    "'若切换失败，30 秒后设备会重新开启热点 multi-zone-thermo，可在 192.168.4.1 重新配置。';"
+    "b.textContent='切换中…';b.disabled=true;})"
+    ".catch(function(){b.textContent='连接';b.style.opacity=1;b.disabled=false;});}"
     "function scan(){var btn=document.getElementById('rf');btn.disabled=true;btn.textContent='扫描中…';"
     "scanning=true;document.getElementById('cnt').textContent='正在扫描附近网络…';draw();"
     "function poll(){fetch('/api/scan').then(function(r){return r.json();}).then(function(d){"
@@ -260,7 +263,7 @@ static const char *PAGE_PROVISION_HTML =
     "poll();}"
     "document.getElementById('rf').onclick=scan;"
     "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
-    "if(d.connected){wasConn=true;document.getElementById('backtop').style.display='block';}"
+    "if(d.connected){document.getElementById('backtop').style.display='block';}"
     "if(d.connected&&d.ssid){setCur(d.ssid);}"
     "if(d.error&&d.error!=='无'){var w=document.getElementById('warn');"
     "w.style.display='block';w.textContent='上次连接失败：'+d.error;}});"
@@ -352,6 +355,9 @@ static const char *PAGE_DASHBOARD_HTML =
     "box-shadow:0 3px 10px rgba(255,45,85,.32)}" \
     ".zb{display:inline-block;padding:3px 12px;border-radius:999px;"
     "background:#e8f2ff;color:#0071e3;"
+    "font-size:20px;font-weight:700;letter-spacing:1px;line-height:1.3}" \
+    ".ze{display:inline-block;padding:3px 12px;border-radius:999px;"
+    "background:#fff1f0;border:1px solid #ffccc7;color:#cf1322;"
     "font-size:20px;font-weight:700;letter-spacing:1px;line-height:1.3}" \
     ".zt{flex:1;font-size:30px;font-weight:600;color:#0071e3}" \
     ".zt.hot{color:#ff2d55}" \
@@ -482,11 +488,13 @@ static const char *PAGE_DASHBOARD_HTML =
        用户在设置里改了启用集合，刷新后行数自动跟着变。 */
     "function rows(list){var h='';"
     "list.forEach(function(z){if(!z.en)return;"
+    "var bad=z.temp<-50;"
     "h+='<div class=\"z\"><div class=\"zn\">'+z.name+'</div>'+"
     "'<div style=\"flex:1\"><div class=\"zt'+(z.hot?' hot':'')+'\">'+"
-    "(z.temp<-50?'--':z.temp.toFixed(0)+'℃')+'</div></div>'+"
-    "'<div style=\"margin-left:auto\">'+(z.hot?"
-    "'<span class=\"zh\">加热中</span>':'<span class=\"zb\">已达标</span>')+'</div></div>';});"
+    "(bad?'--':z.temp.toFixed(1)+'℃')+'</div></div>'+"
+    "'<div style=\"margin-left:auto\">'+(bad?"
+    "'<span class=\"ze\">传感器异常</span>':(z.hot?"
+    "'<span class=\"zh\">加热中</span>':'<span class=\"zb\">已达标</span>'))+'</div></div>';});"
     "if(!h){h='<div class=\"empty\">还没有启用任何温室<br>'+"
     "'<a href=\"/zones\">去启用要使用的温室</a></div>';}"
     "return h;}"
@@ -563,6 +571,10 @@ static const char *PAGE_SETTINGS_HTML =
     "<button id=\"mup\" onclick=\"mstep(1)\">+</button>"
     "</div></div>"
     "<div class=\"card\">"
+    "<a class=\"ent\" href=\"/hyst\">"
+    "<div class=\"ei\">🎚</div>"
+    "<div class=\"et\"><b>模式回差</b><span>设置自动 / 制热 / 节能三个模式的回差</span></div>"
+    "<div class=\"ar\">›</div></a>"
     "<a class=\"ent\" href=\"/wifi-setup\">"
     "<div class=\"ei\">📶</div>"
     "<div class=\"et\"><b>WiFi 配置</b><span>查看当前网络、切换到别的路由器</span></div>"
@@ -716,6 +728,70 @@ static const char *PAGE_ZONES_HTML =
     "load();"
     "</script></div></body></html>";
 
+/* -------------------------- 模式回差页 -------------------------- */
+
+/**
+ * GET /hyst ——「模式回差」页：设置三个可加热模式的回差。
+ *
+ * 回差 = 起始加热阈值相对目标温度的落后量：目标 27℃、回差 1℃
+ * 就是在低于 26℃ 时才加热，加热到 27℃ 断开。
+ */
+static const char *PAGE_HYST_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>模式回差 - multi_zone_thermo</title><style>" CSS_COMMON
+    ".mrow{display:flex;align-items:center;gap:12px;padding:16px;"
+    "border-bottom:1px solid #f0f0f0}"
+    ".mrow:last-child{border-bottom:0}"
+    ".mrow .lb{flex:1;min-width:0}"
+    ".mrow .lb b{display:block;font-size:16px;font-weight:600}"
+    ".mrow .lb span{display:block;font-size:13px;color:#86868b;margin-top:3px}"
+    ".mrow .val{font-size:20px;font-weight:600;color:#0071e3;min-width:72px;text-align:right}"
+    /* 公共样式里的 button 是 width:100%，这里必须覆盖成小方块 */
+    ".mrow button{width:40px;height:40px;flex:none;padding:0;font-size:22px;line-height:1;"
+    "background:#f2f2f7;color:#1d1d1f}"
+    ".mrow button[disabled]{color:#c7c7cc}"
+    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
+    "text-decoration:none}"
+    ".hint{font-size:13px;color:#86868b;line-height:1.8;padding:0 4px}"
+    "</style></head><body><div class=\"wrap\">"
+    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
+    "<h1>模式回差</h1>"
+    "<p class=\"sub\">各模式低于「目标 − 回差」才开始加热</p>"
+    "<div class=\"card\">"
+    "<div class=\"mrow\">"
+    "<div class=\"lb\"><b>自动模式</b><span>回差大一点更稳、更省电</span></div>"
+    "<button onclick=\"hstep(0,-0.1)\">−</button>"
+    "<span class=\"val\" id=\"h0\">--</span>"
+    "<button onclick=\"hstep(0,0.1)\">+</button>"
+    "</div>"
+    "<div class=\"mrow\">"
+    "<div class=\"lb\"><b>制热模式</b><span>回差小一点更贴近目标温度</span></div>"
+    "<button onclick=\"hstep(3,-0.1)\">−</button>"
+    "<span class=\"val\" id=\"h3\">--</span>"
+    "<button onclick=\"hstep(3,0.1)\">+</button>"
+    "</div>"
+    "<div class=\"mrow\">"
+    "<div class=\"lb\"><b>节能模式</b><span>回差越大越省电</span></div>"
+    "<button onclick=\"hstep(5,-0.1)\">−</button>"
+    "<span class=\"val\" id=\"h5\">--</span>"
+    "<button onclick=\"hstep(5,0.1)\">+</button>"
+    "</div>"
+    "</div>"
+    "<p class=\"hint\">回差范围 0~10℃，精度 0.1℃。加热到目标温度就会停止，"
+    "掉到「目标 − 回差」才重新开始。设置立即生效并保存。</p>"
+    "<script>"
+    "var hy={0:1.0,3:0.5,5:2.0};"
+    "function hsv(m,v){if(typeof v!=='number')v=hy[m];"
+    "hy[m]=v;document.getElementById('h'+m).textContent=v.toFixed(1)+'℃';}"
+    "function hstep(m,d){var v=Math.round((hy[m]+d)*10)/10;"
+    "if(v<0)v=0;if(v>10)v=10;"
+    "fetch('/api/hyst?mode='+m+'&value='+v).then(load);}"
+    "function load(){fetch('/api/status').then(function(r){return r.json();})"
+    ".then(function(d){hsv(0,d.hystAuto);hsv(3,d.hystHeat);hsv(5,d.hystEco);});}"
+    "load();"
+    "</script></div></body></html>";
+
 /* -------------------------- 继电器调试页 -------------------------- */
 
 /* 调试页：每个温室三个按钮（自动 / 开 / 关）。
@@ -775,7 +851,7 @@ static const char *PAGE_DEBUG_HTML =
     "var on=(m===1)||(m===0&&z.hot);"
     "var tag=m===0?'':(m===1?' · 手动开':' · 手动关');"
     "return '<div class=\"dr\"><div class=\"dh\"><b>'+z.name+'</b>'"
-    "+'<span>'+(z.temp<-50?'--':z.temp.toFixed(0)+'℃')+'</span>'"
+    "+'<span>'+(z.temp<-50?'--':z.temp.toFixed(1)+'℃')+'</span>'"
     "+'<span class=\"st'+(z.hot?' on':'')+'\">'+(z.hot?'继电器吸合':'继电器断开')+tag+'</span></div>'"
     "+'<div class=\"bs\">'"
     "+'<button class=\"'+(on?'on':'')+'\" onclick=\"act('+i+','+(on?2:1)+')\">'+"
@@ -1113,6 +1189,15 @@ static esp_err_t zones_page_handler(httpd_req_t *req)
 }
 
 /**
+ * GET /hyst ——「模式回差」页。
+ */
+static esp_err_t hyst_page_handler(httpd_req_t *req)
+{
+    log_req(req);
+    return send_page(req, PAGE_HYST_HTML);
+}
+
+/**
  * GET /aliyun ——「阿里云接入」页：填写设备三元组。
  */
 static esp_err_t aliyun_page_handler(httpd_req_t *req)
@@ -1313,7 +1398,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
            en：该温室是否启用。数组照旧返回全部 6 条 —— 调试页要能操作每一路，
            主面板自己在渲染时按 en 过滤，不在后端裁剪拼好的 JSON 片段。 */
         snprintf(one, sizeof(one),
-                 "%s{\"name\":\"%s\",\"temp\":%.0f,\"hot\":%s,\"manual\":%d,\"en\":%s}",
+                 "%s{\"name\":\"%s\",\"temp\":%.1f,\"hot\":%s,\"manual\":%d,\"en\":%s}",
                  (i == 0) ? "" : ",", tesc, zstate->current,
                  zstate->heating ? "true" : "false",
                  (int)zone_ctrl_get_manual(i),
@@ -1336,6 +1421,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
              "{\"state\":\"%s\",\"zones\":[%s],\"mqtt\":%s,\"ip\":\"%s\","
              "\"connected\":%s,\"provisioned\":%s,\"ssid\":\"%s\","
              "\"target\":%.0f,\"maxt\":%.0f,\"mode\":%d,\"power\":%s,"
+             "\"hystAuto\":%.1f,\"hystHeat\":%.1f,\"hystEco\":%.1f,"
              "\"error\":\"%s\"}",
              page_state_name(), zones,
              aliyun_mqtt_is_connected() ? "true" : "false", ip,
@@ -1346,6 +1432,9 @@ static esp_err_t status_get_handler(httpd_req_t *req)
              zone_ctrl_get_max_target(),
              zone_ctrl_get_mode(),
              zone_ctrl_get_power() ? "true" : "false",
+             zone_ctrl_get_hysteresis(ZONE_MODE_AUTO),
+             zone_ctrl_get_hysteresis(ZONE_MODE_HEAT),
+             zone_ctrl_get_hysteresis(ZONE_MODE_ECO),
              wifi_prov_reason_text(wifi_prov_get_last_reason()));
 
     httpd_resp_set_type(req, "application/json");
@@ -1598,6 +1687,33 @@ static esp_err_t mode_get_handler(httpd_req_t *req)
 
     char json[32];
     snprintf(json, sizeof(json), "{\"mode\":%d}", mode);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * GET /api/hyst?mode=3&value=0.7 —— 设置某个模式的回差。
+ *
+ * mode 只接受 0 自动 / 3 制热 / 5 节能；回差 0~10℃，精度 0.1℃。
+ */
+static esp_err_t hyst_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    int mode = (int)query_float(req, "mode", ZONE_MODE_AUTO);
+    if (mode != ZONE_MODE_AUTO && mode != ZONE_MODE_HEAT && mode != ZONE_MODE_ECO) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "不支持的模式");
+        return ESP_OK;
+    }
+    float value = query_float(req, "value", zone_ctrl_get_hysteresis(mode));
+    if (value < ZONE_HYST_MIN_C || value > ZONE_HYST_MAX_C) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "回差超出范围");
+        return ESP_OK;
+    }
+    zone_ctrl_set_hysteresis(mode, value);
+
+    char json[32];
+    snprintf(json, sizeof(json), "{\"hyst\":%.1f}", zone_ctrl_get_hysteresis(mode));
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, json);
     return ESP_OK;
@@ -1895,6 +2011,7 @@ esp_err_t web_server_start(void)
         { .uri = "/settings",    .method = HTTP_GET,  .handler = settings_get_handler },
         { .uri = "/debug",       .method = HTTP_GET,  .handler = debug_get_handler },
         { .uri = "/zones",       .method = HTTP_GET,  .handler = zones_page_handler },
+        { .uri = "/hyst",        .method = HTTP_GET,  .handler = hyst_page_handler },
         { .uri = "/timer",       .method = HTTP_GET,  .handler = timer_page_handler },
         { .uri = "/aliyun",      .method = HTTP_GET,  .handler = aliyun_page_handler },
         { .uri = "/wifi",        .method = HTTP_POST, .handler = wifi_post_handler },
@@ -1905,6 +2022,7 @@ esp_err_t web_server_start(void)
         { .uri = "/api/scan",    .method = HTTP_GET,  .handler = scan_get_handler },
         { .uri = "/api/target",  .method = HTTP_GET,  .handler = target_get_handler },
         { .uri = "/api/mode",    .method = HTTP_GET,  .handler = mode_get_handler },
+        { .uri = "/api/hyst",    .method = HTTP_GET,  .handler = hyst_get_handler },
         { .uri = "/api/power",   .method = HTTP_GET,  .handler = power_get_handler },
         { .uri = "/api/relay",   .method = HTTP_GET,  .handler = relay_get_handler },
         { .uri = "/api/zones",   .method = HTTP_GET,  .handler = zones_set_handler },
