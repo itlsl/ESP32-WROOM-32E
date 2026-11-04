@@ -135,7 +135,7 @@ Page({
         idx: i,
         name: '温室' + (i + 1),
         en: !!(snap.enabledMask & (1 << i)),
-        temp: (temp === null) ? '--' : temp.toFixed(0) + '℃',
+        temp: (temp === null) ? '--' : temp.toFixed(1) + '℃',
         hot: !!heater,
         /* 状态文字按继电器实际吸合状态给，与网页逐字一致；
            按钮的开关态按接管状态算（两者在固件里永远同步）。 */

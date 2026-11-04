@@ -491,7 +491,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "var bad=z.temp<-50;"
     "h+='<div class=\"z\"><div class=\"zn\">'+z.name+'</div>'+"
     "'<div style=\"flex:1\"><div class=\"zt'+(z.hot?' hot':'')+'\">'+"
-    "(bad?'--':z.temp.toFixed(0)+'℃')+'</div></div>'+"
+    "(bad?'--':z.temp.toFixed(1)+'℃')+'</div></div>'+"
     "'<div style=\"margin-left:auto\">'+(bad?"
     "'<span class=\"ze\">传感器异常</span>':(z.hot?"
     "'<span class=\"zh\">加热中</span>':'<span class=\"zb\">已达标</span>'))+'</div></div>';});"
@@ -783,7 +783,7 @@ static const char *PAGE_DEBUG_HTML =
     "var on=(m===1)||(m===0&&z.hot);"
     "var tag=m===0?'':(m===1?' · 手动开':' · 手动关');"
     "return '<div class=\"dr\"><div class=\"dh\"><b>'+z.name+'</b>'"
-    "+'<span>'+(z.temp<-50?'--':z.temp.toFixed(0)+'℃')+'</span>'"
+    "+'<span>'+(z.temp<-50?'--':z.temp.toFixed(1)+'℃')+'</span>'"
     "+'<span class=\"st'+(z.hot?' on':'')+'\">'+(z.hot?'继电器吸合':'继电器断开')+tag+'</span></div>'"
     "+'<div class=\"bs\">'"
     "+'<button class=\"'+(on?'on':'')+'\" onclick=\"act('+i+','+(on?2:1)+')\">'+"
@@ -1321,7 +1321,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
            en：该温室是否启用。数组照旧返回全部 6 条 —— 调试页要能操作每一路，
            主面板自己在渲染时按 en 过滤，不在后端裁剪拼好的 JSON 片段。 */
         snprintf(one, sizeof(one),
-                 "%s{\"name\":\"%s\",\"temp\":%.0f,\"hot\":%s,\"manual\":%d,\"en\":%s}",
+                 "%s{\"name\":\"%s\",\"temp\":%.1f,\"hot\":%s,\"manual\":%d,\"en\":%s}",
                  (i == 0) ? "" : ",", tesc, zstate->current,
                  zstate->heating ? "true" : "false",
                  (int)zone_ctrl_get_manual(i),

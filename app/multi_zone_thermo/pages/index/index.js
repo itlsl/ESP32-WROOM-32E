@@ -167,7 +167,7 @@ Page({
       var hasTemp = snap.temps[i] !== null;
       rows.push({
         name: '温室' + (i + 1),
-        temp: hasTemp ? snap.temps[i].toFixed(0) : '--',
+        temp: hasTemp ? snap.temps[i].toFixed(1) : '--',
         /* 没插传感器时没有温度值，单位也不显示，避免出现「--℃」 */
         hasTemp: hasTemp,
         hot: snap.heaters[i],
