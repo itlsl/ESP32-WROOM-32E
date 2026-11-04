@@ -18,6 +18,9 @@
 | `maxTarget` | float | `zone_ctrl_set_max_target()` |
 | `enabledMask` | int | `zone_ctrl_set_enabled_mask()` |
 | `manual1`~`manual6` | int | `zone_ctrl_set_manual()`，`0` 自动 `1` 强制加热 `2` 强制断开 |
+| `hystAuto` | float | `zone_ctrl_set_hysteresis(ZONE_MODE_AUTO, v)` |
+| `hystHeat` | float | `zone_ctrl_set_hysteresis(ZONE_MODE_HEAT, v)` |
+| `hystEco` | float | `zone_ctrl_set_hysteresis(ZONE_MODE_ECO, v)` |
 | `schedule` | array\<struct\> | `scheduler_replace_all()` |
 
 **只读（设备 → 云端）**
@@ -27,6 +30,7 @@
 | `temp1`~`temp6` | float | `zone_ctrl_get(i)->current` |
 | `heater1`~`heater6` | bool | `zone_ctrl_get(i)->heating` |
 | `manual1`~`manual6` | int | `zone_ctrl_get_manual(i)`（可写属性也要回读） |
+| `hystAuto` / `hystHeat` / `hystEco` | float | `zone_ctrl_get_hysteresis()`（可写属性也要回读） |
 | `schedule` | array\<struct\> | `scheduler_get_tasks()` |
 
 ## 为什么 heater 和 manual 要分开

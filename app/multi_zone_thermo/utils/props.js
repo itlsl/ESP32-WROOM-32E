@@ -17,8 +17,19 @@ var PROP = {
   MODE: 'mode',
   MAX_TARGET: 'maxTarget',
   ENABLED_MASK: 'enabledMask',
+  HYST_AUTO: 'hystAuto',
+  HYST_HEAT: 'hystHeat',
+  HYST_ECO: 'hystEco',
   SCHEDULE: 'schedule'
 };
+
+/** 各模式回差（℃）的默认值与可调区间，与固件一致 */
+var HYST_MIN = 0;
+var HYST_MAX = 10;
+var HYST_STEP = 0.1;
+var HYST_DEFAULT_AUTO = 1.0;
+var HYST_DEFAULT_HEAT = 0.5;
+var HYST_DEFAULT_ECO = 2.0;
 
 /** 各路属性 identifier 的前缀，通道号从 1 开始 */
 var PROP_TEMP = 'temp';
@@ -181,6 +192,12 @@ function parseSnapshot(body) {
     mode: typeof map[PROP.MODE] === 'number' ? map[PROP.MODE] : null,
     power: map[PROP.POWER] === true,
     enabledMask: typeof map[PROP.ENABLED_MASK] === 'number' ? map[PROP.ENABLED_MASK] : 0,
+    /* 各模式回差：属性缺失（设备是旧固件或云端还没发布该属性）就用默认值 */
+    hyst: {
+      0: typeof map[PROP.HYST_AUTO] === 'number' ? map[PROP.HYST_AUTO] : HYST_DEFAULT_AUTO,
+      3: typeof map[PROP.HYST_HEAT] === 'number' ? map[PROP.HYST_HEAT] : HYST_DEFAULT_HEAT,
+      5: typeof map[PROP.HYST_ECO] === 'number' ? map[PROP.HYST_ECO] : HYST_DEFAULT_ECO
+    },
     /* 定时任务列表，空数组表示没有 */
     schedule: parseSchedule(map[PROP.SCHEDULE]),
     /* 设备最后一次上报的时间（毫秒时间戳），0 表示没有 */
@@ -279,6 +296,12 @@ module.exports = {
   MANUAL: MANUAL,
   TARGET_MIN: TARGET_MIN,
   TARGET_MAX_LIMIT: TARGET_MAX_LIMIT,
+  HYST_MIN: HYST_MIN,
+  HYST_MAX: HYST_MAX,
+  HYST_STEP: HYST_STEP,
+  HYST_DEFAULT_AUTO: HYST_DEFAULT_AUTO,
+  HYST_DEFAULT_HEAT: HYST_DEFAULT_HEAT,
+  HYST_DEFAULT_ECO: HYST_DEFAULT_ECO,
   parseSnapshot: parseSnapshot,
   parseSchedule: parseSchedule,
   buildItems: buildItems,

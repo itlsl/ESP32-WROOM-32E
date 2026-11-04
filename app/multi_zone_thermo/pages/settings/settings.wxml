@@ -26,6 +26,14 @@
       </view>
       <text class="ar">›</text>
     </view>
+    <view class="ent" bindtap="onHyst">
+      <view class="ei">🎚</view>
+      <view class="et">
+        <text class="etb">模式回差</text>
+        <text class="ets">设置自动 / 制热 / 节能三个模式的回差</text>
+      </view>
+      <text class="ar">›</text>
+    </view>
     <view class="ent" bindtap="onCloud">
       <view class="ei">☁️</view>
       <view class="et">

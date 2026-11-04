@@ -3,8 +3,8 @@
  *
  * 每路 = 一个 NTC 温度采集 + 一个加热继电器。整机共用一个目标温度。
  *
- * 加热判据带回差：低于「目标温度 - 模式偏移」才开始加热，加热到目标温度才停止，
- * 两者之间保持上一次的状态。模式偏移：自动 1℃ / 制热 0.5℃ / 节能 2℃。
+ * 加热判据带回差：低于「目标温度 - 模式回差」才开始加热，加热到目标温度才停止，
+ * 两者之间保持上一次的状态。回差由用户设置，默认自动 1℃ / 制热 0.5℃ / 节能 2℃。
  *
  * 模式来自阿里云物模型的 mode 属性：
  *   0 自动 / 2 制冷 / 3 制热 / 4 通风 / 5 节能
@@ -99,6 +99,34 @@ void zone_ctrl_set_mode(int mode);
 
 /** 取当前模式 */
 int zone_ctrl_get_mode(void);
+
+/** 回差（℃）的合法区间 */
+#define ZONE_HYST_MIN_C  (0.0f)
+#define ZONE_HYST_MAX_C  (10.0f)
+
+/** 各模式回差的默认值 */
+#define ZONE_HYST_DEFAULT_AUTO_C  (1.0f)
+#define ZONE_HYST_DEFAULT_HEAT_C  (0.5f)
+#define ZONE_HYST_DEFAULT_ECO_C   (2.0f)
+
+/**
+ * 设置某个模式的回差（起始加热阈值相对目标温度的落后量）。
+ *
+ * 精度 0.1℃，超出 0 ~ 10℃ 会被截到区间内；设置后立刻存入 NVS。
+ * 只接受 0 自动 / 3 制热 / 5 节能，其余模式忽略。
+ *
+ * @param mode 模式码
+ * @param hyst 回差（℃）
+ */
+void zone_ctrl_set_hysteresis(int mode, float hyst);
+
+/**
+ * 取某个模式的回差。
+ *
+ * @param mode 模式码（0 自动 / 3 制热 / 5 节能）
+ * @return 回差（℃）；制冷 / 通风模式返回 0
+ */
+float zone_ctrl_get_hysteresis(int mode);
 
 /** 设置总开关（云端 App 下发用）；设置后立刻存入 NVS */
 void zone_ctrl_set_power(bool on);

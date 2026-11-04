@@ -1,0 +1,23 @@
+<view class="wrap">
+
+  <text class="h1">模式回差</text>
+  <text class="sub">各模式低于「目标 − 回差」才开始加热</text>
+
+  <!-- 与网页 /hyst 页同款：左边标题+说明，右边 − 值 + -->
+  <view class="card">
+    <view class="mrow" wx:for="{{rows}}" wx:key="mode">
+      <view class="lb">
+        <text class="lt">{{item.name}}</text>
+        <text class="ls">{{item.desc}}</text>
+      </view>
+      <button disabled="{{busy || item.minus}}" data-mode="{{item.mode}}" data-delta="-0.1" bindtap="onStep">−</button>
+      <text class="val">{{item.value}}</text>
+      <button disabled="{{busy || item.plus}}" data-mode="{{item.mode}}" data-delta="0.1" bindtap="onStep">+</button>
+    </view>
+  </view>
+
+  <text class="hint">回差范围 0~10℃，精度 0.1℃。加热到目标温度就会停止，掉到「目标 − 回差」才重新开始。设置立即生效并保存。</text>
+
+  <view class="err" wx:if="{{errorMsg}}">错误：{{errorMsg}}</view>
+
+</view>

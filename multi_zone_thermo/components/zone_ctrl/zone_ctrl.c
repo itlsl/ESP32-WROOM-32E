@@ -1,8 +1,9 @@
 /*
  * zone_ctrl —— 多路温控状态机实现
  *
- * 全机共用一个目标温度。加热判据带回差：低于「目标温度 - 模式偏移」才开始加热，
- * 加热到目标温度才停止。模式偏移：自动 1℃ / 制热 0.5℃ / 节能 2℃。
+ * 全机共用一个目标温度。加热判据带回差：低于「目标温度 - 模式回差」才开始加热，
+ * 加热到目标温度才停止。回差由用户在网页 / 小程序里设（0~10℃，精度 0.1℃），
+ * 默认自动 1℃ / 制热 0.5℃ / 节能 2℃。
  * 模式来自阿里云物模型的 mode 属性，设备只能加热，因此只有「自动」「制热」「节能」
  * 允许加热，其余模式一律停止全部加热。
  *
@@ -34,6 +35,17 @@
    没有这个键就当六路全启用。 */
 #define CTRL_NVS_KEY_ZONES "zones"
 
+/* 各模式回差单独放一个键：塞进上面的 blob 会改结构体尺寸，
+   长度校验判旧数据非法，老设备一升级设定就全丢。 */
+#define CTRL_NVS_KEY_HYST  "hyst"
+
+/* 回差（℃）的合法区间与默认值：起始加热阈值 = 目标温度 - 回差 */
+#define HYST_MIN_C           0.0f
+#define HYST_MAX_C           10.0f
+#define HYST_DEFAULT_AUTO_C  1.0f
+#define HYST_DEFAULT_HEAT_C  0.5f
+#define HYST_DEFAULT_ECO_C   2.0f
+
 /* 目标温度的绝对下限；上限由用户设定的 s_max_target 决定（见 ZONE_MAX_TARGET_*） */
 #define TARGET_MIN_C  (-10.0f)
 
@@ -59,6 +71,20 @@ typedef struct {
     bool  power;       /**< 总开关 */
 } ctrl_store_t;
 
+/** 各模式回差（℃），单独存一个键 */
+typedef struct {
+    float auto_hyst;   /**< 自动模式回差 */
+    float heat_hyst;   /**< 制热模式回差 */
+    float eco_hyst;    /**< 节能模式回差 */
+} hyst_store_t;
+
+/* 各模式回差：起始加热阈值 = 目标温度 - 回差 */
+static hyst_store_t s_hyst = {
+    .auto_hyst = HYST_DEFAULT_AUTO_C,
+    .heat_hyst = HYST_DEFAULT_HEAT_C,
+    .eco_hyst  = HYST_DEFAULT_ECO_C
+};
+
 /** 自动、制热、节能允许加热，其余模式（制冷/通风）停止全部加热 */
 static bool mode_allows_heat(int mode)
 {
@@ -68,16 +94,16 @@ static bool mode_allows_heat(int mode)
 /**
  * 各模式「开始加热」的阈值相对目标温度的偏移（℃）。
  *
- * 起始阈值 = 目标温度 - 偏移。自动留 1℃ 余量，避免在目标附近频繁启停；
- * 制热留 0.5℃ 余量；节能要落后 2℃ 才起步，省电。
+ * 起始阈值 = 目标温度 - 回差。回差由用户在网页 / 小程序里设，默认：
+ * 自动 1℃、制热 0.5℃、节能 2℃。
  */
 static float mode_heat_offset(int mode)
 {
     switch (mode) {
-    case ZONE_MODE_AUTO: return 1.0f;
-    case ZONE_MODE_HEAT: return 0.5f;
-    case ZONE_MODE_ECO:  return 2.0f;
-    default:              return 0.5f;
+    case ZONE_MODE_AUTO: return s_hyst.auto_hyst;
+    case ZONE_MODE_HEAT: return s_hyst.heat_hyst;
+    case ZONE_MODE_ECO:  return s_hyst.eco_hyst;
+    default:              return 0.0f;
     }
 }
 
@@ -198,6 +224,62 @@ static uint32_t store_load_zones(void)
 }
 
 /**
+ * 把各模式回差写进 NVS。
+ *
+ * 单独一个键：塞进 ctrl_store_t 会改 blob 尺寸，老设备升级后
+ * 目标温度 / 模式 / 开关会被整块判为非法而丢失。
+ */
+static void store_save_hyst(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(CTRL_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "打开 NVS 失败: %s", esp_err_to_name(err));
+        return;
+    }
+
+    err = nvs_set_blob(h, CTRL_NVS_KEY_HYST, &s_hyst, sizeof(s_hyst));
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "保存回差设置失败: %s", esp_err_to_name(err));
+    }
+}
+
+/**
+ * 从 NVS 读回各模式回差。
+ *
+ * @param out 读到的回差
+ * @return true 表示读到且内容合法
+ */
+static bool store_load_hyst(hyst_store_t *out)
+{
+    nvs_handle_t h;
+    if (nvs_open(CTRL_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+
+    size_t len = sizeof(*out);
+    esp_err_t err = nvs_get_blob(h, CTRL_NVS_KEY_HYST, out, &len);
+    nvs_close(h);
+
+    if (err != ESP_OK || len != sizeof(*out)) {
+        return false;
+    }
+    /* 超出区间就当没记录，用默认值 */
+    if (out->auto_hyst < HYST_MIN_C || out->auto_hyst > HYST_MAX_C ||
+        out->heat_hyst < HYST_MIN_C || out->heat_hyst > HYST_MAX_C ||
+        out->eco_hyst  < HYST_MIN_C || out->eco_hyst  > HYST_MAX_C) {
+        ESP_LOGW(TAG, "NVS 里的回差不合法，忽略并使用默认值");
+        return false;
+    }
+    return true;
+}
+
+/**
  * 初始化温控状态机与继电器。
  *
  * 上电先从 NVS 恢复上次的目标温度/模式/开关（持久化，用户改过的设定不丢）；
@@ -245,9 +327,15 @@ esp_err_t zone_ctrl_init(void)
     ESP_LOGI(TAG, "启用的温室掩码 0x%02x（%d 路）", (unsigned)s_enabled,
              __builtin_popcount(s_enabled));
 
+    hyst_store_t hy;
+    if (store_load_hyst(&hy)) {
+        s_hyst = hy;
+    }
+    ESP_LOGI(TAG, "各模式回差：自动 %.1f℃ / 制热 %.1f℃ / 节能 %.1f℃",
+             s_hyst.auto_hyst, s_hyst.heat_hyst, s_hyst.eco_hyst);
+
     ESP_ERROR_CHECK(relay_init());
-    ESP_LOGI(TAG, "温控就绪：%d 路，按模式阈值回差加热（自动 -1℃ / 制热 -0.5℃ / 节能 -2℃）",
-             ZONE_CTRL_COUNT);
+    ESP_LOGI(TAG, "温控就绪：%d 路，按模式阈值回差加热", ZONE_CTRL_COUNT);
     return ESP_OK;
 }
 
@@ -401,6 +489,59 @@ void zone_ctrl_set_mode(int mode)
 int zone_ctrl_get_mode(void)
 {
     return s_mode;
+}
+
+/**
+ * 设置某个模式的回差。
+ *
+ * 回差 = 起始加热阈值相对目标温度的落后量：目标 27℃、回差 1.0℃
+ * 就是在低于 26℃ 时才加热，加热到 27℃ 断开。
+ *
+ * 精度 0.1℃，超出 0 ~ 10℃ 的值会被截到区间内；设置后立刻存入 NVS。
+ *
+ * @param mode 模式码，只接受 0 自动 / 3 制热 / 5 节能
+ * @param hyst 回差（℃）
+ */
+void zone_ctrl_set_hysteresis(int mode, float hyst)
+{
+    float *slot;
+
+    switch (mode) {
+    case ZONE_MODE_AUTO: slot = &s_hyst.auto_hyst; break;
+    case ZONE_MODE_HEAT: slot = &s_hyst.heat_hyst; break;
+    case ZONE_MODE_ECO:  slot = &s_hyst.eco_hyst;  break;
+    default:
+        ESP_LOGW(TAG, "模式 %d 没有回差设置，忽略", mode);
+        return;
+    }
+
+    float v = roundf(hyst * 10.0f) / 10.0f;
+    if (v < HYST_MIN_C) {
+        v = HYST_MIN_C;
+    }
+    if (v > HYST_MAX_C) {
+        v = HYST_MAX_C;
+    }
+    *slot = v;
+
+    ESP_LOGI(TAG, "模式 %d 的回差设为 %.1f℃", mode, v);
+    store_save_hyst();
+}
+
+/**
+ * 取某个模式的回差。
+ *
+ * @param mode 模式码（0 自动 / 3 制热 / 5 节能）
+ * @return 回差（℃）；制冷 / 通风模式返回 0
+ */
+float zone_ctrl_get_hysteresis(int mode)
+{
+    switch (mode) {
+    case ZONE_MODE_AUTO: return s_hyst.auto_hyst;
+    case ZONE_MODE_HEAT: return s_hyst.heat_hyst;
+    case ZONE_MODE_ECO:  return s_hyst.eco_hyst;
+    default:              return 0.0f;
+    }
 }
 
 /**

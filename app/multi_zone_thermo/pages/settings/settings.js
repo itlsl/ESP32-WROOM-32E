@@ -130,6 +130,11 @@ Page({
     wx.navigateTo({ url: '/pages/zones/zones' });
   },
 
+  /** 去「模式回差」页 */
+  onHyst: function () {
+    wx.navigateTo({ url: '/pages/hyst/hyst' });
+  },
+
   /** 去「云端接入」页 */
   onCloud: function () {
     wx.navigateTo({ url: '/pages/cloud/cloud' });
