@@ -15,6 +15,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include "esp_err.h"
 #include "esp_wifi.h"
 
@@ -119,6 +120,33 @@ esp_err_t wifi_prov_submit_credentials(const char *ssid, const char *password);
  * @return ESP_OK 表示清除成功
  */
 esp_err_t wifi_prov_clear_credentials(void);
+
+/**
+ * 取已保存的 WiFi 凭据（SSID 与密码）。
+ *
+ * 设备自己存的密码是明文，这里原样取出。
+ * 用来在配网页里显示「连的是哪个网络、密码是什么」。
+ *
+ * @param ssid          SSID 输出缓冲，可为 NULL
+ * @param ssid_size     SSID 缓冲长度
+ * @param password      密码输出缓冲，可为 NULL
+ * @param password_size 密码缓冲长度
+ * @return true 表示取到了
+ */
+bool wifi_prov_get_credentials(char *ssid, size_t ssid_size,
+                               char *password, size_t password_size);
+
+/**
+ * 断开当前 WiFi 连接，设备回到配网模式。
+ *
+ * **会连已保存的凭据一起清掉** —— 不清的话重连任务会把你又连回去。
+ * 之后设备没有网络可用，要用手机连它的热点重新配网。
+ *
+ * 断开是延时执行的（1.5 秒），给调用方的 HTTP 响应留出发送时间。
+ *
+ * @return ESP_OK 表示已安排断开
+ */
+esp_err_t wifi_prov_disconnect(void);
 
 #ifdef __cplusplus
 }

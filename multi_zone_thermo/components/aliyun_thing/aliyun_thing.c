@@ -358,6 +358,12 @@ static void on_cloud_command(const char *payload, int len, void *ctx)
         return;
     }
 
+    /* 记一条 INFO：云端改的是用户设置，改完就落盘（NVS）。
+       这一句不是日志好看 —— 设备上的目标温度/模式/定时**只**可能被
+       「云端下发属性」或「网页改」这两条路改掉，日志里没有痕迹的话，
+       出了「设置被莫名重置」就完全查不出是谁干的。 */
+    ESP_LOGI(TAG, "云端下发了属性设置，已应用到设备");
+
     /* 回读一次并用同一个 id 上报，云端才知道这次设置真的生效了。
        report 在 MQTT 事件任务里调用（该任务串行处理事件），用 static 安全，
        且和 aliyun_thing_report 的 static report 是不同变量，互不干扰。 */

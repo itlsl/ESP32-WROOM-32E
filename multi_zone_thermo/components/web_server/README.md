@@ -91,9 +91,11 @@
 | GET | `/hyst` | 「模式回差」页：自动 / 制热 / 节能三个回差，0~10℃、精度 0.1℃ |
 | GET | `/timer` | 定时设置页：列表 + 添加（开关整机 / 每天或指定星期 / 时分秒），带「1 分钟后测试」。**入口只在主面板「温室配置」页签内** |
 | POST | `/wifi` | 提交 WiFi 凭据（`ssid`、`password`） |
-| GET | `/wifi-setup` | 「切换 WiFi」入口，返回配网页面 |
+| GET | `/wifi-setup` | 「切换 WiFi」入口，返回配网页面。点**已连接**的那个网络时，密码框里预填已保存的密码（默认密文，点「显示」才看得到），按钮是「断开连接」而不是「连接」 |
 | GET | `/wifi-cancel` | 放弃切换，302 跳回 `/settings`（配网页从设置页进来） |
 | GET | `/api/status` | JSON：页面状态、各温区温度与加热状态、是否启用（`en`）、目标温度、目标温度上限（`maxt`）、模式、开关、连接状态、SSID、IP、MQTT 状态、最后断线原因、每路手动接管状态 |
+| GET | `/api/wifi` | JSON：`ssid`、`password`（已保存的 WiFi 密码，明文）、`connected`。配网页用它显示「连的是哪个、密码是什么」 |
+| POST | `/api/wifi/disconnect` | 断开当前 WiFi 连接并清掉凭据，设备回到配网模式 |
 | GET | `/api/scan` | JSON：附近热点列表（`scanning` 为 true 表示还在扫） |
 | POST | `/api/target` | 提交 `value`：设置整机目标温度（-10 ~ 上限，只取整数） |
 | POST | `/api/maxt` | 提交 `value`：设置目标温度上限（0~100，只取整数），调低时目标一起降下来 |

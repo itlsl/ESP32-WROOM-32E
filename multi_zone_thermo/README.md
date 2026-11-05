@@ -181,6 +181,7 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 | `/api/auth` | JSON：是否仍在用初始口令、是否已登录 |
 | `/api/factory-reset` | JSON：长按 BOOT 是否已触发。`POST` 提交 `action`（`cancel` / `password` / `factory`）。**免登录** |
 | `/api/status` | 状态 JSON（温度、加热状态、目标、模式、开关、IP、MQTT 状态、最后一次断线原因、每路手动接管状态） |
+| `/api/wifi` | 已保存的 WiFi 凭据（SSID + 密码）。`POST /api/wifi/disconnect` 断开连接并清掉凭据，设备回到配网模式 |
 | `/api/scan` | 扫描附近热点（**一次只扫一轮**，反复刷新累积列表） |
 | `POST /api/target` | 提交 `value`：设置整机目标温度（-10 ~ 用户设的上限，只取整数），5 秒内上报到云端 |
 | `POST /api/maxt` | 提交 `value`：设置目标温度上限（0 ~ 100，只取整数），调低时目标温度一起降下来 |

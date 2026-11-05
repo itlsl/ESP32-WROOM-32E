@@ -136,7 +136,7 @@ static const char *page_state_name(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 页面样式（四个页面共用）                                              */
+/* 页面样式与脚本（各页面共用）                                          */
 /* ------------------------------------------------------------------ */
 
 /* 基础样式抽成宏由各页面拼接复用，避免每个页面重复几百字节 CSS */
@@ -172,6 +172,27 @@ static const char *page_state_name(void)
     "return r.json();});}" \
     "function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;')" \
     ".replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}"
+
+/* 密码框右侧的「显示 / 隐藏」按钮 —— 登录页、改密码页、配网页共用。
+   密码输入框默认是密文，长密码和特殊字符没法核对，
+   加个眼睛按钮（这里是文字按钮，省掉 SVG 的引号转义）。
+
+   margin:0 必须写死：配网页里输入框外面套着 .apform，
+   而 .apform button{margin-top:10px} 的优先级比 .pw .eye 低 ——
+   那条 margin-top 会作用到这个绝对定位的按钮上，把整个按钮往下推 10px，
+   按钮就跟输入框对不齐了。 */
+#define CSS_PWD \
+    ".pw{position:relative}" \
+    ".pw input{padding-right:56px}" \
+    ".pw .eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);" \
+    "width:46px;height:32px;padding:0;margin:0;font-size:13px;" \
+    "background:transparent;color:#0071e3;border-radius:8px;cursor:pointer}" \
+    ".pw .eye:active{opacity:.6}"
+
+#define JS_PWD \
+    "function togglePwd(id,btn){var i=document.getElementById(id);" \
+    "var s=(i.type==='password');i.type=s?'text':'password';" \
+    "btn.textContent=s?'隐藏':'显示';}"
 
 /* 长按 BOOT 键的确认框。
  *
@@ -243,7 +264,7 @@ static const char *HTML_FACTORY_RESET =
 static const char *PAGE_PROVISION_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>配置网络 - multi_zone_thermo</title><style>" CSS_COMMON
+    "<title>配置网络 - multi_zone_thermo</title><style>" CSS_COMMON CSS_PWD
     ".top{display:flex;align-items:center;gap:10px;padding:12px 16px;"
     "border-bottom:1px solid #f0f0f0;background:#fafafc}" \
     ".top span{flex:1;font-size:13px;color:#86868b}" \
@@ -258,13 +279,6 @@ static const char *PAGE_PROVISION_HTML =
     ".apform label{margin-top:12px}" \
     ".apform button{margin-top:10px}" \
     ".apform .sec{background:#e8e8ed;color:#1d1d1f}" \
-    ".pwbox{position:relative}" \
-    ".pwbox input{padding-right:58px}" \
-    ".eye{position:absolute;right:2px;top:50%;transform:translateY(-50%);"
-    "width:52px;height:40px;padding:0;margin:0;border:0;border-radius:8px;"
-    "background:transparent;color:#0071e3;font-size:13px;line-height:40px;"
-    "text-align:center;cursor:pointer}" \
-    ".eye:active{opacity:.5}" \
     ".nm{flex:1;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" \
     ".rs{font-size:13px;color:#86868b}" \
     ".badge{flex:none;font-size:11px;color:#248a3d;background:#e3f7e9;" \
@@ -295,7 +309,7 @@ static const char *PAGE_PROVISION_HTML =
     "配网热点：multi-zone-thermo &nbsp; 地址：192.168.4.1</p>"
     "</div><script>"
     "var list=[];var sel=-1;var selSsid='';var scanning=false;var pwVal='';" \
-    "var curSsid='';"
+    "var curSsid='';var curPw='';"
     "function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');}"
     "function setCur(s){curSsid=s;var b=document.getElementById('curbox');"
     "if(s){b.style.display='block';document.getElementById('curssid').textContent=s;}"
@@ -310,9 +324,12 @@ static const char *PAGE_PROVISION_HTML =
     "h+='<span class=\"rs\">'+a.rssi+' dBm</span></div>';"
     "if(i===sel){h+='<div class=\"apform\">';"
     "h+='<label>WiFi 密码</label>';"
-    "h+='<div class=\"pwbox\"><input id=\"pw\" type=\"password\" value=\"'+esc(pwVal)+'\" placeholder=\"若加密网络请输入密码\" autocomplete=\"off\">';"
+    "h+='<div class=\"pw\"><input id=\"pw\" type=\"password\" value=\"'+esc(pwVal)+'\" placeholder=\"'+(isCur?'已保存的密码':'若加密网络请输入密码')+'\" autocomplete=\"off\">';"
     "h+='<button type=\"button\" class=\"eye\" id=\"eye\" aria-label=\"显示密码\">显示</button></div>';"
-    "h+='<button id=\"go\">连接</button>';"
+    /* 已经连着的那个网络：给「断开连接」，不给「连接」——
+       再点一次连接只是把同样的凭据重连一遍，没有意义。 */
+    "if(isCur){h+='<button id=\"disc\">断开连接</button>';}"
+    "else{h+='<button id=\"go\">连接</button>';}"
     "h+='<button id=\"back\" class=\"sec\">取消</button></div>';}"
     "h+='</div>';}"
     "if(!list.length){h='<div class=\"ap\"><div class=\"aprow\"><span class=\"nm\" style=\"color:#86868b\">'+(scanning?'正在扫描附近网络…':'未扫描到无线网络，点击右上角刷新重试')+'</span></div></div>';}"
@@ -323,7 +340,14 @@ static const char *PAGE_PROVISION_HTML =
     "if(ev.target.closest('.apform'))return;"
     "var i=parseInt(el.getAttribute('data-i'),10);"
     "if(isNaN(i)||i>=list.length)return;"
-    "if(i!==sel)pwVal='';sel=i;selSsid=list[i].ssid;draw();};})(rows[k]);}"
+    "if(i!==sel)pwVal='';sel=i;selSsid=list[i].ssid;"
+    /* 点已连接的那个网络：把已保存的密码取回来预填进密码框。
+       默认仍是密文，点「显示」才看得到明文。 */
+    "if(curSsid&&list[i].ssid===curSsid){"
+    "if(curPw){pwVal=curPw;}"
+    "else{fetch('/api/wifi').then(function(r){return r.json();}).then(function(d){"
+    "curPw=d.password||'';pwVal=curPw;draw();});}}"
+    "draw();};})(rows[k]);}"
     "var pw=document.getElementById('pw');"
     "if(pw){pw.onclick=function(ev){ev.stopPropagation();};pw.oninput=function(){pwVal=this.value;};}"
     "var eye=document.getElementById('eye');"
@@ -333,6 +357,15 @@ static const char *PAGE_PROVISION_HTML =
     "p.focus();};}"
     "var go=document.getElementById('go');"
     "if(go){go.onclick=function(ev){ev.stopPropagation();submit();};}"
+    /* 断开连接：设备会清掉凭据、回到配网模式，手机随即连不上它了 */
+    "var disc=document.getElementById('disc');"
+    "if(disc){disc.onclick=function(ev){ev.stopPropagation();"
+    "disc.disabled=true;disc.textContent='正在断开…';"
+    "fetch('/api/wifi/disconnect',{method:'POST'}).then(function(r){return r.json();})"
+    ".then(function(d){var w=document.getElementById('warn');w.style.display='block';"
+    "w.style.background='#fff8e1';w.style.color='#8a6d00';"
+    "w.textContent='已断开连接。手机请改连设备热点 multi-zone-thermo（192.168.4.1）重新配网。';})"
+    ".catch(function(){disc.disabled=false;disc.textContent='断开连接';});};}"
     "var back=document.getElementById('back');"
     "if(back){back.onclick=function(ev){ev.stopPropagation();sel=-1;selSsid='';pwVal='';draw();};}"
     "}"
@@ -799,21 +832,6 @@ static const char *PAGE_ALIYUN_HTML =
     "</script></body></html>";
 
 /* -------------------------- 登录页 -------------------------- */
-
-/* 密码框右侧的「显示 / 隐藏」按钮 —— 登录页和改密码页共用。
-   密码输入框默认是密文，长密码和特殊字符没法核对，
-   加个眼睛按钮（这里是文字按钮，省掉 SVG 的引号转义）。 */
-#define CSS_PWD \
-    ".pw{position:relative}" \
-    ".pw input{padding-right:56px}" \
-    ".pw .eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);" \
-    "width:46px;height:32px;padding:0;font-size:13px;background:transparent;" \
-    "color:#0071e3;border-radius:8px}"
-
-#define JS_PWD \
-    "function togglePwd(id,btn){var i=document.getElementById(id);" \
-    "var s=(i.type==='password');i.type=s?'text':'password';" \
-    "btn.textContent=s?'隐藏':'显示';}"
 
 /* 登录页：设备的所有页面与接口都要先过这一关。
    用户名固定 admin，初始密码 123456，登录后到「设置 → 管理密码」改掉。
@@ -2654,6 +2672,66 @@ static esp_err_t api_auth_handler(httpd_req_t *req)
 }
 
 /**
+ * GET /api/wifi —— 当前连着的 WiFi 的凭据。
+ *
+ * 用来在配网页里显示「连的是哪个网络、密码是什么」。
+ * 密码是回显给已登录的机主的 —— 局域网内的凭据，风险比能远程操控加热器的
+ * 阿里云 DeviceSecret 低得多（后者是坚决不回显的）。
+ */
+static esp_err_t api_wifi_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    char ssid[33] = { 0 };
+    char password[64] = { 0 };
+
+    if (!wifi_prov_get_credentials(ssid, sizeof(ssid), password, sizeof(password))) {
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"没有已保存的 WiFi 凭据\"}");
+        return ESP_OK;
+    }
+
+    /* 密码里可能有引号、反斜杠、控制字符，必须转义后再拼进 JSON。
+       缓冲按「每个字符最坏展开成 6 字节的 \\uXXXX」留足。 */
+    char sesc[200];
+    char pesc[400];
+    json_escape(sesc, sizeof(sesc), ssid);
+    json_escape(pesc, sizeof(pesc), password);
+
+    char json[768];
+    snprintf(json, sizeof(json),
+             "{\"ok\":true,\"ssid\":\"%s\",\"password\":\"%s\",\"connected\":%s}",
+             sesc, pesc, wifi_prov_is_connected() ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * POST /api/wifi/disconnect —— 断开当前 WiFi 连接。
+ *
+ * 断开后会连已保存的凭据一起清掉（否则重连任务会把你连回去），
+ * 设备回到配网模式，要用手机连它的热点重新配网。
+ */
+static esp_err_t api_wifi_disconnect_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    esp_err_t err = wifi_prov_disconnect();
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, err == ESP_OK
+                        ? "{\"ok\":true,\"msg\":\"已断开，设备回到配网模式\"}"
+                        : "{\"ok\":false,\"msg\":\"断开失败\"}");
+    return ESP_OK;
+}
+
+/**
  * GET /api/factory-reset —— 查询「长按 BOOT」是否已触发。
  *
  * 登录前也要能问（见 path_is_public），忘了密码的人正停在登录页。
@@ -2784,6 +2862,8 @@ esp_err_t web_server_start(void)
         { .uri = "/wifi-cancel", .method = HTTP_GET,  .handler = wifi_cancel_handler },
         { .uri = "/api/status",  .method = HTTP_GET,  .handler = status_get_handler },
         { .uri = "/api/scan",    .method = HTTP_GET,  .handler = scan_get_handler },
+        { .uri = "/api/wifi",    .method = HTTP_GET,  .handler = api_wifi_get_handler },
+        { .uri = "/api/wifi/disconnect", .method = HTTP_POST, .handler = api_wifi_disconnect_handler },
         { .uri = "/api/timer",   .method = HTTP_GET,  .handler = timer_list_handler },
         { .uri = "/api/auth",    .method = HTTP_GET,  .handler = api_auth_handler },
         { .uri = "/api/factory-reset", .method = HTTP_GET,  .handler = api_factory_reset_get_handler },
