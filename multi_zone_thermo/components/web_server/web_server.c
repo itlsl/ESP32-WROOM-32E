@@ -739,7 +739,9 @@ static const char *PAGE_SETTINGS_HTML =
     "<div class=\"ei\">🔑</div>"
     "<div class=\"et\"><b>管理密码</b><span>修改网页登录密码</span></div>"
     "<div class=\"ar\">›</div></a>"
-    "<a class=\"ent\" href=\"/logout\">"
+    /* 退出登录会作废当前会话、要求重新输密码 —— 点之前先问一句，
+       免得误触就把人踢出去了。confirm 取消时返回 false，链接不跳转。 */
+    "<a class=\"ent\" href=\"/logout\" onclick=\"return confirm('确定要退出登录吗？退出后需要重新输入密码。')\">"
     "<div class=\"ei\">🚪</div>"
     "<div class=\"et\"><b>退出登录</b><span>退出后需要重新输入密码</span></div>"
     "<div class=\"ar\">›</div></a>"
