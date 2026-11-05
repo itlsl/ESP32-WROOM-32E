@@ -10,6 +10,7 @@
 | [`scheduler/`](scheduler/) | 定时任务（到点开关整机）+ SNTP 网络对时 | [README](scheduler/README.md) |
 | [`wifi_prov/`](wifi_prov/) | WiFi 连接与配网（BLE + SoftAP 网页），含断网兜底热点 | [README](wifi_prov/README.md) |
 | [`web_server/`](web_server/) | HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal | [README](web_server/README.md) |
+| [`factory_reset/`](factory_reset/) | 长按 BOOT 键恢复出厂（忘了密码的物理兜底） | [README](factory_reset/README.md) |
 | [`aliyun_mqtt/`](aliyun_mqtt/) | 阿里云 MQTT 接入：签名、连接、凭据 NVS 存取 | [README](aliyun_mqtt/README.md) |
 | [`aliyun_thing/`](aliyun_thing/) | 物模型映射：`zone_ctrl` / `scheduler` ⇄ ALINK JSON | [README](aliyun_thing/README.md) |
 
@@ -34,6 +35,9 @@
            └───────────────────────┼───────────► web_server
                             （只读 zone_ctrl 的状态）
                                    │
+                                   ├──► factory_reset ──► wifi_prov
+                                   │    （清 WiFi 凭据）    （擦 NVS / 复位）
+                                   │
                                    └──► aliyun_thing ──► scheduler
                                         （云端 schedule 属性 ↔ 本地任务表）
 ```
@@ -50,6 +54,10 @@
   这样换云平台只需替换 `aliyun_*` 两个组件，业务层不动。
 - **定时表整体替换**：云端下发的是完整的 `schedule` 数组，`aliyun_thing` 调
   `scheduler_replace_all()` 一次性覆盖；一条不合法就整批拒绝。
+- **`factory_reset` 擦的是别人的 NVS**：「恢复出厂设置」是整机级的操作，
+  跨组件，所以由它集中列出要擦的键（`mzt_ctrl` / `mzt_sched` / `mzt_wifi`）。
+  擦完重启，各组件的 `init()` 自己回默认值 —— 所以不需要给每个组件加 reset 接口。
+  管理口令（`mzt_auth`）不在它的擦除表里，那个命名空间归 `web_auth` 管。
 
 ## 约定
 

@@ -294,7 +294,9 @@ esp_err_t zone_ctrl_init(void)
     s_target = DEFAULT_TARGET_C;
     s_max_target = ZONE_MAX_TARGET_DEFAULT_C;
     s_mode = ZONE_MODE_AUTO;
-    s_power = true;
+    /* 出厂默认是关机：恢复出厂设置之后如果默认是开机，
+       设备会立刻按 25℃ 开始加热 —— 没人看着的时候这很危险。 */
+    s_power = false;
     s_enabled = ZONE_ALL_MASK;
 
     /* NVS 可能还没初始化过（zone_ctrl 比 wifi_prov 先跑），这里先确保它可用。
@@ -318,8 +320,8 @@ esp_err_t zone_ctrl_init(void)
         ESP_LOGI(TAG, "恢复上次设定：目标 %.0f℃，上限 %.0f℃，模式 %d，%s",
                  s_target, s_max_target, s_mode, s_power ? "开机" : "关机");
     } else {
-        ESP_LOGI(TAG, "无历史设定，使用默认值：目标 %.0f℃，上限 %.0f℃，模式 %d，开机",
-                 s_target, s_max_target, s_mode);
+        ESP_LOGI(TAG, "无历史设定，使用默认值：目标 %.0f℃，上限 %.0f℃，模式 %d，%s",
+                 s_target, s_max_target, s_mode, s_power ? "开机" : "关机");
         store_save();
     }
 

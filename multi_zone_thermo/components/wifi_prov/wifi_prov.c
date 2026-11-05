@@ -934,6 +934,38 @@ bool wifi_prov_is_provisioned(void)
 }
 
 /**
+ * 清掉已保存的 WiFi 凭据。
+ *
+ * 用于「恢复出厂设置」：清掉之后设备下次启动没有凭据可读，会重新进配网模式。
+ *
+ * 必须连 esp_wifi 自己那份 STA 配置一起清 —— 它也往 flash 里存了一份，
+ * 不清的话 wifi_prov_start() 会把它当成「官方 BLE 配网存的」收编回来，
+ * 设备照样连上旧网络，等于没清。
+ *
+ * 调用后当前连接会断掉，调用方一般紧接着就重启设备。
+ */
+esp_err_t wifi_prov_clear_credentials(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(CREDS_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        nvs_erase_key(h, CREDS_NVS_KEY);
+        nvs_commit(h);
+        nvs_close(h);
+        ESP_LOGI(TAG, "已清除 WiFi 凭据");
+    } else {
+        ESP_LOGW(TAG, "打开 NVS %s 失败: %s", CREDS_NVS_NAMESPACE, esp_err_to_name(err));
+    }
+
+    esp_err_t r = esp_wifi_restore();
+    if (r != ESP_OK) {
+        ESP_LOGW(TAG, "恢复 esp_wifi 默认配置失败: %s", esp_err_to_name(r));
+    }
+
+    return err;
+}
+
+/**
  * 提交新的 WiFi 凭据。
  *
  * 凭据先放内存里当「待生效」，真的连上才写进 NVS；密码打错不会覆盖原来能用的凭据。

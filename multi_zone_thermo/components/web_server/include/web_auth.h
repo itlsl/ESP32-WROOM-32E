@@ -102,6 +102,19 @@ bool web_auth_change_password(httpd_req_t *req, const char *new_pass);
  */
 bool web_auth_password_is_default(void);
 
+/**
+ * 把口令恢复成出厂初始口令，立即生效，不需要重启。
+ *
+ * 这是「忘了密码」时的救命通道：由物理长按 BOOT 键触发，
+ * 所以调用方必须先确认这个请求确实来自设备旁边的人。
+ *
+ * 会把口令哈希写回 NVS、更新内存里的哈希，并作废**全部**会话 ——
+ * 口令回到初始值之后还留着旧会话，等于「初始口令谁都能猜」只对一部分人生效。
+ *
+ * @return true 表示恢复成功
+ */
+bool web_auth_reset_to_default(void);
+
 #ifdef __cplusplus
 }
 #endif

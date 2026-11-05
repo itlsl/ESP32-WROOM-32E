@@ -402,3 +402,52 @@ bool web_auth_password_is_default(void)
     xSemaphoreGive(s_lock);
     return def;
 }
+
+bool web_auth_reset_to_default(void)
+{
+    if (s_lock == NULL) {
+        return false;
+    }
+
+    char default_hash[HASH_HEX_LEN + 1];
+    sha256_hex(WEB_AUTH_DEFAULT_PASS, default_hash);
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "打开 NVS 失败: %s", esp_err_to_name(err));
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+
+    err = nvs_set_str(h, NVS_KEY_PWD, default_hash);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, NVS_KEY_DEF, 1);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "恢复初始口令失败: %s", esp_err_to_name(err));
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+
+    /* 内存里的哈希也要一起换掉，否则这次请求之后还会拿旧口令去比对 */
+    memcpy(s_pwd_hash, default_hash, sizeof(s_pwd_hash));
+    s_pwd_is_default = true;
+
+    /* 全部会话作废。口令回到初始值之后还留着旧会话，
+       等于「初始口令谁都能猜」这件事只对一部分人生效。 */
+    for (int i = 0; i < WEB_AUTH_SESSION_MAX; i++) {
+        s_sessions[i].token[0] = '\0';
+    }
+
+    xSemaphoreGive(s_lock);
+    ESP_LOGW(TAG, "管理口令已恢复为出厂初始口令，全部会话已作废");
+    return true;
+}

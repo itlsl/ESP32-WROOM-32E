@@ -31,6 +31,7 @@
 #include "web_server.h"
 #include "web_auth.h"
 #include "aliyun_mqtt.h"
+#include "factory_reset.h"
 #include "scheduler.h"
 #include "zone_ctrl.h"
 
@@ -171,6 +172,69 @@ static const char *page_state_name(void)
     "return r.json();});}" \
     "function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;')" \
     ".replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}"
+
+/* 长按 BOOT 键的确认框。
+ *
+ * 这段内容由 send_page() 注入到每个页面的 </body> 之前，所以任何页面都能弹出来。
+ * send_page() 是全部页面的唯一出口，改这一处即可全覆盖 ——
+ * 包括未登录的登录页：忘了密码的人正停在那一页，确认框必须出现在那里。
+ *
+ * 写成变量而不是宏，是为了让 tools/check_page_js.py 能把它当成一个页面
+ * 一块儿做 JS 语法检查（那个工具只认 static const char * 的形式）。
+ *
+ * 遮罩样式沿用 /debug 页的写法（display 切换），保持视觉一致。
+ *
+ * 三个按钮对应三种动作：
+ *   只恢复初始密码 —— 只动口令，其它设置和 WiFi 都不碰，不重启
+ *   恢复出厂设置   —— 清掉用户改过的设置与 WiFi，设备会重启
+ *   取消           —— 什么都不做
+ */
+static const char *HTML_FACTORY_RESET =
+    "<style>"
+    ".frmsk{position:fixed;left:0;top:0;right:0;bottom:0;z-index:200;"
+    "background:rgba(0,0,0,.5);display:none;align-items:center;"
+    "justify-content:center;padding:24px}"
+    ".frmsk.frshow{display:flex}"
+    ".frbox{width:100%;max-width:360px;background:#fff;border-radius:16px;padding:22px 20px}"
+    ".frbox h2{font-size:18px;margin:0 0 10px;color:#1d1d1f}"
+    ".frbox p{font-size:14px;color:#666;line-height:1.7;margin:0 0 16px}"
+    /* 按钮样式必须写全，而且类名要带自己的前缀。
+       各页面都定义了 .warn / .sec 这类通用类名：登录页的 .warn 是橙色提示条的
+       样式（会把字染成深黄），配网页的 .warn 干脆是 display:none（按钮会消失），
+       定时页的 .sec 又带 padding 和 border-bottom。共用类名必被页面样式盖掉。 */
+    ".frbox button{display:block;width:100%;margin-top:10px;font-family:inherit;"
+    "font-size:16px;border:0;border-radius:10px;padding:13px 18px;"
+    "background:#0071e3;color:#fff;cursor:pointer}"
+    ".frbox button.frwarn{background:#c0392b;color:#fff}"
+    ".frbox button.frsec{background:#e8e8ed;color:#1d1d1f}"
+    "</style>"
+    "<div class=\"frmsk\" id=\"frmsk\"><div class=\"frbox\">"
+    "<h2>检测到长按 BOOT 键</h2>"
+    "<p>设备上的 BOOT 键被长按了。要执行哪个操作？</p>"
+    "<button id=\"frPwd\">只恢复初始密码</button>"
+    "<button id=\"frFac\" class=\"frwarn\">恢复出厂设置</button>"
+    "<button id=\"frCancel\" class=\"frsec\">取消</button>"
+    "</div></div>"
+    "<script>"
+    "(function(){"
+    "var sk=document.getElementById('frmsk');if(!sk)return;"
+    "var shown=false;"
+    "function show(){if(shown)return;shown=true;sk.className='frmsk frshow';}"
+    "function hide(){shown=false;sk.className='frmsk';}"
+    "function act(a){return fetch('/api/factory-reset',{method:'POST',"
+    "headers:{'Content-Type':'application/x-www-form-urlencoded'},"
+    "body:new URLSearchParams({action:a})}).then(function(r){return r.json();});}"
+    "document.getElementById('frCancel').onclick=function(){"
+    "act('cancel').then(function(){hide();});};"
+    "document.getElementById('frPwd').onclick=function(){act('password').then(function(d){"
+    "hide();alert(d.ok?'密码已恢复为初始口令 123456':(d.msg||'操作失败'));});};"
+    "document.getElementById('frFac').onclick=function(){act('factory').then(function(d){"
+    "hide();alert(d.ok?'设备正在恢复出厂设置，即将重启':(d.msg||'操作失败'));});};"
+    "function poll(){fetch('/api/factory-reset').then(function(r){return r.json();})"
+    ".then(function(d){if(d&&d.pending)show();}).catch(function(){});}"
+    "poll();setInterval(poll,2000);"
+    "})();"
+    "</script>";
 
 /* -------------------------- 配网页 -------------------------- */
 
@@ -1328,12 +1392,36 @@ static void log_req(httpd_req_t *req)
  * 必须带 no-store：固件一更新，浏览器手里还留着旧 HTML，
  * 点按钮时执行的还是旧脚本（表现为「点了没反应」「跳到旧页面」）。
  * 这类问题极难从代码上查出来 —— 页面是浏览器缓存的，服务端根本不知道。
+ *
+ * 页面末尾会注入长按 BOOT 键的确认框，这样任何页面都能弹出来，
+ * 包括忘了密码时正停着的登录页。注入失败就发原页面 —— 总比不响应强。
  */
 static esp_err_t send_page(httpd_req_t *req, const char *page)
 {
+    const char *body_end = "</body>";
+    const char *at = strstr(page, body_end);
+    size_t head_len = at ? (size_t)(at - page) : strlen(page);
+    size_t tail_len = at ? strlen(body_end) : 0;
+    size_t inject_len = strlen(HTML_FACTORY_RESET);
+
+    char *html = malloc(head_len + inject_len + tail_len + 1);
+    if (html == NULL) {
+        ESP_LOGW(TAG, "注入确认框时内存不足，发原页面");
+        httpd_resp_set_type(req, "text/html; charset=utf-8");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
+        httpd_resp_sendstr(req, page);
+        return ESP_OK;
+    }
+
+    memcpy(html, page, head_len);
+    memcpy(html + head_len, HTML_FACTORY_RESET, inject_len);
+    memcpy(html + head_len + inject_len, page + head_len, tail_len);
+    html[head_len + inject_len + tail_len] = '\0';
+
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
-    httpd_resp_sendstr(req, page);
+    httpd_resp_send(req, html, head_len + inject_len + tail_len);
+    free(html);
     return ESP_OK;
 }
 
@@ -1353,7 +1441,11 @@ static bool path_is_public(const char *uri)
 {
     if (strcmp(uri, "/login") == 0 ||
         strcmp(uri, "/logout") == 0 ||
-        strcmp(uri, "/api/auth") == 0) {
+        strcmp(uri, "/api/auth") == 0 ||
+        /* 恢复出厂的确认框必须出现在未登录的登录页上 ——
+           忘了密码的人正停在那一页。安全性靠「只有物理长按 BOOT 才能触发」，
+           不靠登录。 */
+        strcmp(uri, "/api/factory-reset") == 0) {
         return true;
     }
 
@@ -2561,6 +2653,80 @@ static esp_err_t api_auth_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/**
+ * GET /api/factory-reset —— 查询「长按 BOOT」是否已触发。
+ *
+ * 登录前也要能问（见 path_is_public），忘了密码的人正停在登录页。
+ * 只回一个布尔值。
+ */
+static esp_err_t api_factory_reset_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    char json[48];
+    snprintf(json, sizeof(json), "{\"pending\":%s}",
+             factory_reset_pending() ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * POST /api/factory-reset —— 执行长按 BOOT 触发的操作。
+ *
+ * 表单字段 action：cancel / password / factory。
+ *
+ * 这个接口不要求登录 —— 它就是「忘了密码」的救命通道，要登录就自相矛盾了。
+ * 安全性靠 factory_reset_pending()：那个标志只有物理长按 BOOT 8 秒才能置位，
+ * 也就是必须有人站在设备旁边，而且 60 秒后就失效。
+ */
+static esp_err_t api_factory_reset_post_handler(httpd_req_t *req)
+{
+    log_req(req);
+
+    char *body = body_read(req);
+    char action[16] = "";
+    if (body != NULL) {
+        body_get(body, "action", action, sizeof(action));
+        free(body);
+    }
+
+    bool ok = false;
+    const char *msg = "";
+
+    if (strcmp(action, "cancel") == 0) {
+        factory_reset_clear_pending();
+        ok = true;
+    } else if (!factory_reset_pending()) {
+        msg = "已超时，请重新长按设备上的 BOOT 键";
+    } else if (strcmp(action, "password") == 0) {
+        /* 只动口令：立即生效，不重启，WiFi 和其它设置都不碰 */
+        ok = web_auth_reset_to_default();
+        msg = ok ? "" : "恢复初始口令失败";
+        /* 一次长按只给一次机会：用掉了就作废这次触发，
+           否则同一次长按还能接着点「恢复出厂设置」。 */
+        if (ok) {
+            factory_reset_clear_pending();
+        }
+    } else if (strcmp(action, "factory") == 0) {
+        /* 口令先恢复（web_auth 管的命名空间），其余由 factory_reset 清，
+           清完等 BOOT 松开再重启。 */
+        ok = web_auth_reset_to_default();
+        if (ok) {
+            ok = (factory_reset_apply() == ESP_OK);
+        }
+        msg = ok ? "" : "恢复出厂设置失败";
+    } else {
+        msg = "未知操作";
+    }
+
+    char json[160];
+    snprintf(json, sizeof(json), "{\"ok\":%s,\"msg\":\"%s\"}",
+             ok ? "true" : "false", msg);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
 /* ------------------------------------------------------------------ */
 
 /**
@@ -2573,6 +2739,10 @@ esp_err_t web_server_start(void)
 {
     /* 会话表与口令要在 httpd 起来之前就绪 */
     web_auth_init();
+
+    /* BOOT 键监测也要早于 httpd：长按一旦触发，网页端要能立刻查到这个状态。
+       失败不阻断启动 —— 只是没有「忘了密码」的兜底通道而已。 */
+    factory_reset_init();
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     /* 通配匹配：captive portal 靠它接住所有没注册的路径 */
@@ -2616,6 +2786,8 @@ esp_err_t web_server_start(void)
         { .uri = "/api/scan",    .method = HTTP_GET,  .handler = scan_get_handler },
         { .uri = "/api/timer",   .method = HTTP_GET,  .handler = timer_list_handler },
         { .uri = "/api/auth",    .method = HTTP_GET,  .handler = api_auth_handler },
+        { .uri = "/api/factory-reset", .method = HTTP_GET,  .handler = api_factory_reset_get_handler },
+        { .uri = "/api/factory-reset", .method = HTTP_POST, .handler = api_factory_reset_post_handler },
         { .uri = "/api/aliyun",   .method = HTTP_GET,  .handler = aliyun_api_get_handler },
         { .uri = "/api/maxt",    .method = HTTP_POST, .handler = maxt_post_handler },
         { .uri = "/api/target",  .method = HTTP_POST, .handler = target_post_handler },

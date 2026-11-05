@@ -108,6 +108,18 @@ const char *wifi_prov_reason_text(int reason);
  */
 esp_err_t wifi_prov_submit_credentials(const char *ssid, const char *password);
 
+/**
+ * 清掉已保存的 WiFi 凭据，让设备回到「没配过网」的状态。
+ *
+ * 用于恢复出厂设置：清掉之后设备下次启动没有凭据可读，会重新进配网模式。
+ * 会连 esp_wifi 自己那份 STA 配置一起清掉，否则下次启动会被收编回来、等于没清。
+ *
+ * 当前连接会断掉，调用方一般紧接着就重启设备。
+ *
+ * @return ESP_OK 表示清除成功
+ */
+esp_err_t wifi_prov_clear_credentials(void);
+
 #ifdef __cplusplus
 }
 #endif

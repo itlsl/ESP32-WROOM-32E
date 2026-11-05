@@ -19,6 +19,7 @@
 | 定时开关 | 到点自动开关整机温控（每天或指定星期），时间取自网络 SNTP 对时；**网页与云端两端的定时表双向同步** |
 | 云端控制 | 阿里云物联网平台：手机 APP 可改模式 / 目标温度 / 开关机 / 手动接管某路继电器，6 路温度与加热状态一并上报 |
 | 自恢复 | 断网自动退避重连；连续断网 30 秒自动开备用热点供重新填凭据 |
+| 忘记密码的兜底 | 开机后长按 **BOOT 键 8 秒** → 网页任何页面弹确认框 → 只恢复初始口令，或完整恢复出厂设置 |
 
 温控判据（**带回差**）：低于「目标温度 − 模式回差」才开始加热，加热到目标温度才停止，两者之间保持上次状态。
 **回差可在网页设置页 / 小程序设置页里按 0.1℃ 调（0~10℃）**，默认：**自动 1℃ / 制热 0.5℃ / 节能 2℃**。
@@ -84,6 +85,7 @@ multi_zone_thermo/
 │   ├── wifi_prov/            WiFi 连接与配网（BLE + SoftAP 网页 + 断网兜底热点）
 │   │   └── captive_dns.c     captive portal 的 DNS 劫持
 │   ├── web_server/           HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal
+│   ├── factory_reset/        长按 BOOT 键恢复出厂（忘了密码的物理兜底）
 │   ├── aliyun_mqtt/          阿里云 MQTT 接入：签名、连接、凭据 NVS 存取
 │   └── aliyun_thing/         物模型映射：zone_ctrl / scheduler ⇄ ALINK JSON
 ├── partitions.csv            分区表（app 3MB，BLE 协议栈装不进 1MB）
@@ -102,7 +104,8 @@ multi_zone_thermo/
 | [`components/zone_ctrl/README.md`](components/zone_ctrl/README.md) | 温控判据、模式规则、唯一真源约定 |
 | [`components/scheduler/README.md`](components/scheduler/README.md) | 定时任务模型、SNTP 对时、触发判定 |
 | [`components/wifi_prov/README.md`](components/wifi_prov/README.md) | 三条恢复路径、单射频约束、备用热点 |
-| [`components/web_server/README.md`](components/web_server/README.md) | 路由表、页面状态机、httpd 限制 |
+| [`components/web_server/README.md`](components/web_server/README.md) | 路由表、页面状态机、httpd 限制、长按 BOOT 恢复出厂 |
+| [`components/factory_reset/README.md`](components/factory_reset/README.md) | BOOT 键监测、恢复出厂清了什么、GPIO0 的三个坑 |
 | [`components/aliyun_mqtt/README.md`](components/aliyun_mqtt/README.md) | 阿里云签名规则、连接生命周期、凭据存储 |
 | [`components/aliyun_thing/README.md`](components/aliyun_thing/README.md) | 物模型属性表、下发处理、上报打包 |
 | [`main/README.md`](main/README.md) | 初始化顺序、周期任务、OLED 版面、协议解析 |
@@ -147,6 +150,22 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 写操作的接口一律是 **POST**（旧版的 GET 写法已全部失效）。
 未登录访问页面会跳 `/login`，未登录访问 `/api/*` 返回 401。
 
+### 忘了密码怎么办
+
+**开机后长按板子上的 BOOT 键 8 秒**，网页的**任何页面**（包括登录页）都会弹出确认框：
+
+| 按钮 | 做什么 | 是否重启 |
+|------|--------|----------|
+| **只恢复初始密码** | 口令回到 `123456`，立即生效；其它设置和 WiFi 都不动 | 不重启 |
+| **恢复出厂设置** | 目标温度 / 上限 / 模式 / 回差 / 启用的温室 / 定时任务 / 口令 / WiFi 全部清掉 | 重启，WiFi 需重新配网 |
+| **取消** | 什么都不做 | 不重启 |
+
+阿里云三元组**不清**（那是设备身份，清了连不上云）。出厂默认是**关机**，
+恢复出厂后不会一上来就按 25℃ 开始加热。
+
+这两个接口免登录（否则就自相矛盾了），安全性靠「只有物理长按 BOOT 8 秒才能触发」，
+而且 60 秒后就失效。
+
 | 页面/接口 | 说明 |
 |------|------|
 | `/` | 仪表盘：6 个温室的实时温度与加热状态（加热中=红字，已达标=蓝字，传感器异常=红色警示）、整机目标温度 |
@@ -160,6 +179,7 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 | `/logout` | 退出登录 |
 | `/password` | 修改管理密码页。`POST /api/password` 只提交 `new1`（不需要旧口令），改完全部会话作废，需重新登录 |
 | `/api/auth` | JSON：是否仍在用初始口令、是否已登录 |
+| `/api/factory-reset` | JSON：长按 BOOT 是否已触发。`POST` 提交 `action`（`cancel` / `password` / `factory`）。**免登录** |
 | `/api/status` | 状态 JSON（温度、加热状态、目标、模式、开关、IP、MQTT 状态、最后一次断线原因、每路手动接管状态） |
 | `/api/scan` | 扫描附近热点（**一次只扫一轮**，反复刷新累积列表） |
 | `POST /api/target` | 提交 `value`：设置整机目标温度（-10 ~ 用户设的上限，只取整数），5 秒内上报到云端 |
@@ -387,6 +407,13 @@ NVS（namespace `mzt_aliyun`，优先于编译期值）。仓库里永远不会�
 - **`PULLUP_OHMS`（分压上拉）按 10kΩ 假定**，待原理图确认。
 - **初始密码 `123456` 是公开的**：拿到设备 IP 就能登录并操作加热器，
   直到用户在「设置 → 管理密码」改掉。页面会一直提醒，但挡不住不读提示的人。
+- **改完密码忘了**：有物理兜底 —— 开机后长按 BOOT 键 8 秒，网页任何页面（包括登录页）
+  都会弹出确认框，可以只恢复初始口令，也可以恢复出厂设置。
+  但这条通道要有人在设备旁边按那一下：人不在现场就只剩 `idf.py erase-flash`，
+  而那会把 WiFi 配置、阿里云三元组、定时任务、口令全擦掉。
+- **恢复出厂设置会清掉 WiFi**：设备重启后开热点 `multi-zone-thermo`（192.168.4.1），需重新配网。
+  阿里云三元组**不清**（那是设备身份，清了连不上云）。
+  出厂默认是**关机**，不会一恢复就按 25℃ 开始加热。
 - **备用热点没有密码**：`wifi_prov` 的 SoftAP 是开放网络（断网 30 秒后自动开的那张也是）。
   配网模式下网页不给登录，所以拿到控制权有限；但设备仍可被改连到别人的热点（流量被劫持）。
 - **网页是明文 HTTP**：会话 Cookie 与口令在局域网里是明文传输。
