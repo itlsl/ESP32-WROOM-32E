@@ -48,9 +48,9 @@ app/multi_zone_thermo/
 ├── app.js / app.json / app.wxss
 ├── config/
 │   ├── default.js          ProductKey / DeviceName / 实例 ID / 域名（入库）
-│   ├── secret.example.js   AccessKey 配置模板（入库）
-│   ├── secret.js           实际密钥（不入库）
-│   └── index.js            合并上面两份
+│   ├── secret.example.js   AccessKey 配置模板（入库，已废弃，仅留作参考）
+│   ├── secret.js           实际密钥（不入库，已废弃）
+│   └── index.js            合并默认配置 + 读本机沙箱里的 AccessKey
 ├── cloud/
 │   └── tsl.json            云端物模型定义，控制台可导入
 ├── utils/
@@ -78,11 +78,25 @@ app/multi_zone_thermo/
 
 ### 4.1 填 AccessKey
 
-编辑 `config/secret.js`，把 `accessKeyId` / `accessKeySecret` 换成 RAM 用户的值。
+**在小程序里填，不要填文件。**
 
-> `secret.js` 已被仓库根的 `.gitignore` 挡住，不会进版本库。
-> 如果是新克隆的仓库，这个文件不存在，先 `cp config/secret.example.js config/secret.js` ——
-> 小程序的 `require` 是编译期静态解析的，**缺这个文件会直接编译失败**，不是运行时才报错。
+打开小程序的「**云端接入**」页 → 填 `AccessKeyId` 和 `AccessKeySecret` → 点「保存到本机」。
+密钥存在小程序的本地沙箱（`wx.storage`）里，只在这台手机上，**不写进任何文件**。
+
+这样做的两个原因：
+
+1. **不进小程序包**。小程序包可被反编译，密钥在里面等于公开。
+   存沙箱里就只在本机，也不用再依赖 `config/secret.js` 这个文件。
+2. **不依赖「文件在不在」**。微信开发者工具在编译期生成「模块表」，
+   `require('./secret.js')` 的目标必须在那张表里。
+   新增的文件在 WSL 路径下（`\\wsl.localhost\...`，9p 协议）不一定触发
+   依赖重扫，运行时就会报 `module 'config/secret.js' is not defined`，
+   哪怕文件明明就在那儿。存沙箱没有这个问题。
+
+> 老的 `config/secret.js` 仍然支持（文件在模块表里时会自动把它搬进沙箱），
+> 但**不要再依赖它**。它已被仓库根的 `.gitignore` 挡住，不会进版本库。
+
+在阿里云 RAM 里给这个用户授两个 action 就够：
 
 在阿里云 RAM 里给这个用户授两个 action 就够：
 
@@ -124,8 +138,9 @@ node tools/verify-api.js     # 返回的 PropertyStatusInfo 为空就是没定�
 # 离线自检：确认签名实现与阿里云官方文档逐字符一致（不需要任何密钥）
 node tools/check-signature.js
 
-# 真实验证：用 config/secret.js 里的 AccessKey 打一次阿里云接口，确认能拿到设备属性
-node tools/verify-api.js
+# 真实验证：打一次阿里云接口，确认能拿到设备属性
+#   AccessKey 从环境变量读，或从 config/secret.js 读（两者都没有会提示）
+ALIBABA_CLOUD_ACCESS_KEY_ID=xxx ALIBABA_CLOUD_ACCESS_KEY_SECRET=yyy node tools/verify-api.js
 ```
 
 `verify-api.js` 会依次试几种「规范化查询串」的写法并告诉你阿里云接受哪一种。
@@ -201,12 +216,14 @@ node tools/verify-api.js
 | `pollIntervalMs` | `4000` | 轮询间隔。设备每 5 秒上报一次，快照滞后最多 5 秒 |
 | `requestTimeoutMs` | `10000` | 单次请求超时 |
 
-`config/secret.js`（**不入库**）：
+AccessKey 存在**小程序的本地沙箱**（`wx.storage`）里，在「云端接入」页填一次：
 
 | 配置 | 说明 |
 |------|------|
 | `accessKeyId` | RAM 用户的 AccessKeyId |
 | `accessKeySecret` | RAM 用户的 AccessKeySecret |
+
+只在这台手机上，不写文件、不进小程序包、不进版本库。
 
 ---
 
@@ -253,13 +270,23 @@ node tools/verify-api.js
    定时页只显示本机时间作为参考。
 5. **AccessKeySecret 会打进小程序包**。小程序包可被反编译，等于把这组密钥公开。
    自用场景可以接受；要发布的话请走第 10 节的代理方案。
-6. **没插传感器的通道显示 `--` 与「传感器异常」徽标**。固件识别出开路时上报 `-99` 哨兵值，
+   **这把 AK 已经泄漏过**：仓库的 git 历史里提交过真实密钥（引入于 `03364c1`），
+   `main` 分支的 tip 上还带着。必须在阿里云 RAM 控制台**禁用并轮换**这对 AK，
+   并清掉 git 历史（`git filter-repo`）。该 AK 有 `iot:SetDeviceProperty` 权限，
+   泄漏等于把加热目标温度的控制权交出去。
+   轮换后请把新 AK 填进小程序的「云端接入」页（存在本机沙箱里）。
+6. **小程序的写入不需要登录**。局域网网页已经加了登录门禁（用户名 `admin`），
+   但小程序走的是阿里云云端接口，不经过设备的网页，
+   因此**不受网页登录保护** —— 它的安全性完全取决于那把 RAM AK 的权限范围。
+   要收紧就给 RAM 用户只授 `iot:QueryDevicePropertyStatus` + `iot:SetDeviceProperty` 两个 action，
+   不要给 `AliyunIOTFullAccess`。
+7. **没插传感器的通道显示 `--` 与「传感器异常」徽标**。固件识别出开路时上报 `-99` 哨兵值，
    小程序把它当没有读数（`utils/props.js` 里的 `TEMP_INVALID_C` 门槛），温度显示 `--`，
    徽标显示红色的「传感器异常」而不是「已达标」—— 后者会误导用户以为这路正常。
    该路同时不参与加热判定。web 端行为一致。
-7. **云端温度曲线会有 `-99` 尖刺**。没插传感器的通道每轮都上报哨兵值，
+8. **云端温度曲线会有 `-99` 尖刺**。没插传感器的通道每轮都上报哨兵值，
    控制台曲线上看得到。将来做曲线功能时要过滤掉 `<= -50` 的点。
-8. **回差设置依赖云端物模型已发布**。`hystAuto` / `hystHeat` / `hystEco` 是后加的三个属性，
+9. **回差设置依赖云端物模型已发布**。`hystAuto` / `hystHeat` / `hystEco` 是后加的三个属性，
    云端没导入并发布新物模型之前，设备上报的这三个值会被平台丢掉，
    小程序设置页读不到就显示默认值（自动 1.0 / 制热 0.5 / 节能 2.0），也写不进去 ——
    写的时候平台会回 `iot.prod.QueryPropertyNotFound`，
@@ -272,12 +299,20 @@ node tools/verify-api.js
 
 **明明填了 AccessKey，界面还提示「未配置」**
 
-小程序的 `require` 是编译期静态打包的。在 WSL 里改完 `config/secret.js` 后，
-Windows 侧的开发者工具常常收不到文件变更通知，跑的还是旧编译产物。
+先看控制台这两行，它们能直接指认问题在哪：
 
-1. 点一次「编译」（`Ctrl+B`）；
-2. 还不行就「工具 → 清缓存 → 全部清除」再编译；
-3. 编译后看控制台，应该有一行 `[config] AccessKey 已配置: true`。
+```
+[build] 版本: 2026-11-05-a
+[config] AccessKey 已配置: true | 来自本机沙箱: true
+```
+
+- **版本号对不上** → 跑的是旧编译产物。点一次「编译」（`Ctrl+B`），
+  还不行就「工具 → 清缓存 → 全部清除」再编译。
+  WSL 下的文件变更通知本来就不可靠，改完代码必须手动触发编译。
+- **`AccessKey 已配置: false`** → 沙箱里没有值。
+  去「云端接入」页填一次，注意要点「保存到本机」，光填不保存不生效。
+- **`来自本机沙箱: false` 且已配置为 true** → 老版本的 `config/secret.js` 被读到了，
+  启动时会自动把它搬进沙箱，重启一次小程序即可。
 
 **界面全是 `--`，控制台也没有数据**
 

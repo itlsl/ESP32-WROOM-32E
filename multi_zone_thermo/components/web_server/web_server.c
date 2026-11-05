@@ -29,6 +29,7 @@
 
 #include "wifi_prov.h"
 #include "web_server.h"
+#include "web_auth.h"
 #include "aliyun_mqtt.h"
 #include "scheduler.h"
 #include "zone_ctrl.h"
@@ -62,6 +63,12 @@ static int64_t s_success_at;          /* 进入成功页的时刻 */
 /**
  * 把字符串安全地放进 JSON：转义引号与反斜杠，控制字符转成 \uXXXX。
  *
+ * 边界必须按「每个分支实际要写几个字节」来算，不能统一按 2 字节：
+ * 控制字符展开成 \uXXXX 是 6 个字节，而 snprintf 截断时返回的是
+ * 「本应写入的长度」而不是实际写入的长度 —— 把它直接加到 o 上，
+ * o 就会算出超出缓冲的下标，最后那一句 dst[o] = '\0' 就是越界写。
+ * 恶意 SSID 只要带上几个控制字符就能触发。
+ *
  * @param dst      输出缓冲
  * @param dst_size 输出缓冲长度
  * @param src      输入串
@@ -69,13 +76,28 @@ static int64_t s_success_at;          /* 进入成功页的时刻 */
 static void json_escape(char *dst, size_t dst_size, const char *src)
 {
     size_t o = 0;
-    for (size_t i = 0; src[i] != '\0' && o + 2 < dst_size; i++) {
+
+    for (size_t i = 0; src[i] != '\0'; i++) {
         if (src[i] == '"' || src[i] == '\\') {
+            if (o + 2 > dst_size) {
+                break;
+            }
             dst[o++] = '\\';
             dst[o++] = src[i];
         } else if ((unsigned char)src[i] < 0x20) {
-            o += snprintf(dst + o, dst_size - o, "\\u%04x", src[i]);
+            /* \uXXXX 是 6 个字节，末尾还要留一个 '\0' */
+            if (o + 7 > dst_size) {
+                break;
+            }
+            int n = snprintf(dst + o, dst_size - o, "\\u%04x", src[i]);
+            if (n < 0 || (size_t)n >= dst_size - o) {
+                break;
+            }
+            o += (size_t)n;
         } else {
+            if (o + 2 > dst_size) {
+                break;
+            }
             dst[o++] = src[i];
         }
     }
@@ -134,6 +156,22 @@ static const char *page_state_name(void)
     "border:1px solid #d2d2d7;border-radius:10px;background:#fff}" \
     "label{display:block;font-size:13px;color:#86868b;margin:16px 0 6px}"
 
+/* 各页面共用的前端小工具：统一发 POST、统一处理 401、统一转义。
+   放在宏里是因为六个页面各写一遍太啰嗦，改一处漏一处更难查。
+
+   api() 遇到 401 会跳登录页，并返回一个永不结束的 Promise ——
+   页面正在跳转，后面的回调不执行，也不会弹出「请求失败」之类的报错。 */
+#define JS_HELPERS \
+    "function post(u,o){return api(u,{method:'POST'," \
+    "headers:{'Content-Type':'application/x-www-form-urlencoded'}," \
+    "body:new URLSearchParams(o)});}" \
+    "function api(u,o){return fetch(u,o).then(function(r){" \
+    "if(r.status===401){location.href='/login';" \
+    "return new Promise(function(){});}" \
+    "return r.json();});}" \
+    "function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;')" \
+    ".replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}"
+
 /* -------------------------- 配网页 -------------------------- */
 
 /* 列出附近热点的配网页。已连上路由器时这个页面兼作「切换 WiFi」入口，
@@ -157,10 +195,10 @@ static const char *PAGE_PROVISION_HTML =
     ".apform button{margin-top:10px}" \
     ".apform .sec{background:#e8e8ed;color:#1d1d1f}" \
     ".pwbox{position:relative}" \
-    ".pwbox input{padding-right:46px}" \
+    ".pwbox input{padding-right:58px}" \
     ".eye{position:absolute;right:2px;top:50%;transform:translateY(-50%);"
-    "width:42px;height:40px;padding:0;margin:0;border:0;border-radius:8px;"
-    "background:transparent;color:#86868b;font-size:17px;line-height:40px;"
+    "width:52px;height:40px;padding:0;margin:0;border:0;border-radius:8px;"
+    "background:transparent;color:#0071e3;font-size:13px;line-height:40px;"
     "text-align:center;cursor:pointer}" \
     ".eye:active{opacity:.5}" \
     ".nm{flex:1;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" \
@@ -209,7 +247,7 @@ static const char *PAGE_PROVISION_HTML =
     "if(i===sel){h+='<div class=\"apform\">';"
     "h+='<label>WiFi 密码</label>';"
     "h+='<div class=\"pwbox\"><input id=\"pw\" type=\"password\" value=\"'+esc(pwVal)+'\" placeholder=\"若加密网络请输入密码\" autocomplete=\"off\">';"
-    "h+='<button type=\"button\" class=\"eye\" id=\"eye\" aria-label=\"显示密码\">👁</button></div>';"
+    "h+='<button type=\"button\" class=\"eye\" id=\"eye\" aria-label=\"显示密码\">显示</button></div>';"
     "h+='<button id=\"go\">连接</button>';"
     "h+='<button id=\"back\" class=\"sec\">取消</button></div>';}"
     "h+='</div>';}"
@@ -227,7 +265,7 @@ static const char *PAGE_PROVISION_HTML =
     "var eye=document.getElementById('eye');"
     "if(eye){eye.onclick=function(ev){ev.stopPropagation();var p=document.getElementById('pw');"
     "if(!p)return;var show=p.type==='password';p.type=show?'text':'password';"
-    "this.textContent=show?'🙈':'👁';this.setAttribute('aria-label',show?'隐藏密码':'显示密码');"
+    "this.textContent=show?'隐藏':'显示';this.setAttribute('aria-label',show?'隐藏密码':'显示密码');"
     "p.focus();};}"
     "var go=document.getElementById('go');"
     "if(go){go.onclick=function(ev){ev.stopPropagation();submit();};}"
@@ -413,6 +451,10 @@ static const char *PAGE_DASHBOARD_HTML =
     ".head{display:flex;align-items:center;justify-content:space-between;gap:12px}" \
     ".headl{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}" \
     ".head h1{margin-bottom:0}" \
+    /* 还在用初始口令时的提醒条 */
+    ".pwarn{margin-bottom:14px;padding:11px 14px;border-radius:10px;"
+    "background:#fff8e1;color:#8a6d00;font-size:13px;line-height:1.6}" \
+    ".pwarn a{color:#8a6d00}" \
     ".gear{flex:none;width:40px;height:40px;padding:0;border-radius:50%;" \
     "background:#e8e8ed;color:#1d1d1f;font-size:19px;line-height:40px;"
     "font-variant-emoji:text;text-align:center}"
@@ -422,6 +464,8 @@ static const char *PAGE_DASHBOARD_HTML =
     "</div>"
     "<button id=\"sw\" class=\"gear\" title=\"切换 WiFi\" aria-label=\"切换 WiFi\">⚙︎</button></div>"
     "<p class=\"sub\">multi_zone_thermo</p>"
+    "<div class=\"pwarn\" id=\"pw\" style=\"display:none\">"
+    "还在使用初始密码 123456，<a href=\"/password\">点这里改掉</a></div>"
     "<div class=\"tabs\">"
     "<button id=\"t1\" class=\"on\" onclick=\"tab('d')\">实时数据</button>"
     "<button id=\"t2\" onclick=\"tab('c')\">温室配置</button>"
@@ -462,7 +506,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "<div><span class=\"dot\" id=\"dm\"></span>MQTT <span id=\"mm\">--</span></div>"
     "<div>IP <span id=\"mi\">--</span></div>"
     "</div></div>"
-    "</div><script>"
+    "</div><script>" JS_HELPERS
     "var cur={};"
     "var MODES={0:'自动',2:'制冷',3:'制热',4:'通风',5:'节能'};"
     "function tab(k){"
@@ -475,21 +519,21 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('t1').className=(k==='d'?'on':'');"
     "document.getElementById('t2').className=(k==='c'?'on':'');"
     "document.getElementById('tg').style.display=(k==='c'?'none':'');}"
-    "function setmode(m){fetch('/api/mode?mode='+m).then(load);}"
+    "function setmode(m){post('/api/mode',{mode:m}).then(load);}"
     /* 主面板的整机开关直接生效，不弹二次确认（调试页那边有单独的确认挡板） */
     "function tpower(){"
     "if(cur.power===undefined)return;"   /* 状态还没拿到，别猜 */
-    "fetch('/api/power?on='+(cur.power?0:1)).then(load);}"
+    "post('/api/power',{on:(cur.power?0:1)}).then(load);}"
     /* 到上限就不再发请求：用户再怎么按「+」也加不上去 */
     "function tstep(d){"
     "if(d>0&&cur.target>=cur.maxt)return;"
-    "fetch('/api/target?value='+(cur.target+d)).then(load);}"
+    "post('/api/target',{value:(cur.target+d)}).then(load);}"
     /* 只渲染启用的温室。每次轮询整块重画（最多 6 行、没有可交互控件），
        用户在设置里改了启用集合，刷新后行数自动跟着变。 */
     "function rows(list){var h='';"
     "list.forEach(function(z){if(!z.en)return;"
     "var bad=z.temp<-50;"
-    "h+='<div class=\"z\"><div class=\"zn\">'+z.name+'</div>'+"
+    "h+='<div class=\"z\"><div class=\"zn\">'+esc(z.name)+'</div>'+"
     "'<div style=\"flex:1\"><div class=\"zt'+(z.hot?' hot':'')+'\">'+"
     "(bad?'--':z.temp.toFixed(1)+'℃')+'</div></div>'+"
     "'<div style=\"margin-left:auto\">'+(bad?"
@@ -498,7 +542,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "if(!h){h='<div class=\"empty\">还没有启用任何温室<br>'+"
     "'<a href=\"/zones\">去启用要使用的温室</a></div>';}"
     "return h;}"
-    "function load(){fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "function load(){api('/api/status').then(function(d){"
     "cur=d;"
     "document.getElementById('zones').innerHTML=rows(d.zones);"
     "var hot=d.zones.some(function(z){return z.hot;});"
@@ -527,6 +571,9 @@ static const char *PAGE_DASHBOARD_HTML =
     "if(d.state==='success'||d.state==='connecting'){location.href='/'+d.state;}"
     "});}"
     "load();setInterval(load,4000);"
+    /* 口令还是初始值时提醒一次 */
+    "api('/api/auth').then(function(a){"
+    "if(a&&a.default_password){document.getElementById('pw').style.display='block';}});"
     /* 带 ?tab=c 进来时直接切到「温室配置」页签（定时设置页的返回链接用得上） */
     "if(/[?&]tab=c/.test(location.search)){tab('c');}"
     "document.getElementById('sw').onclick=function(){location.href='/settings';};"
@@ -591,14 +638,21 @@ static const char *PAGE_SETTINGS_HTML =
     "<div class=\"ei\">☁️</div>"
     "<div class=\"et\"><b>阿里云接入</b><span>填写设备三元组，连接物联网平台</span></div>"
     "<div class=\"ar\">›</div></a>"
+    "<a class=\"ent\" href=\"/password\">"
+    "<div class=\"ei\">🔑</div>"
+    "<div class=\"et\"><b>管理密码</b><span>修改网页登录密码</span></div>"
+    "<div class=\"ar\">›</div></a>"
+    "<a class=\"ent\" href=\"/logout\">"
+    "<div class=\"ei\">🚪</div>"
+    "<div class=\"et\"><b>退出登录</b><span>退出后需要重新输入密码</span></div>"
+    "<div class=\"ar\">›</div></a>"
     "</div>"
-    "<script>"
+    "<script>" JS_HELPERS
     "var mx=0;"
     "function sv(v){mx=v;document.getElementById('mv').textContent=v+'℃';"
     "document.getElementById('mup').disabled=(v>=100);}"
-    "function load(){fetch('/api/status').then(function(r){return r.json();})"
-    ".then(function(d){sv(d.maxt);});}"
-    "function mstep(d){fetch('/api/maxt?value='+(mx+d)).then(load);}"
+    "function load(){api('/api/status').then(function(d){sv(d.maxt);});}"
+    "function mstep(d){post('/api/maxt',{value:(mx+d)}).then(load);}"
     "load();"
     "</script>"
     "</div></body></html>";
@@ -617,12 +671,12 @@ static const char *PAGE_ALIYUN_HTML =
     ".apform label{margin-top:12px}" \
     ".apform button{margin-top:14px}" \
     ".pwbox{position:relative}" \
-    ".pwbox input{padding-right:52px}" \
-    /* 眼睛按钮放在输入框内右侧。用 .apform .eye 提高优先级，
+    ".pwbox input{padding-right:58px}" \
+    /* 显示/隐藏按钮放在输入框内右侧。用 .apform .eye 提高优先级，
        否则会被 .apform button 的 margin-top / width:100% 污染。 */
     ".apform .eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);"
-    "width:38px;height:36px;padding:0;margin:0;border:0;border-radius:9px;"
-    "background:#f2f2f7;color:#6e6e73;font-size:16px;line-height:36px;"
+    "width:48px;height:36px;padding:0;margin:0;border:0;border-radius:9px;"
+    "background:#f2f2f7;color:#0071e3;font-size:13px;line-height:36px;"
     "text-align:center;cursor:pointer}" \
     ".apform .eye:active{opacity:.6}" \
     ".apform .eye.on{background:#e8f2ff;color:#0071e3}" \
@@ -643,40 +697,180 @@ static const char *PAGE_ALIYUN_HTML =
     "<input id=\"dn\" placeholder=\"如 SmartHub6\">"
     "<label>DeviceSecret（设备密钥）</label>"
     "<div class=\"pwbox\"><input id=\"ds\" type=\"password\""
-    " placeholder=\"控制台设备详情页的 DeviceSecret\">"
-    "<button type=\"button\" id=\"eye\" class=\"eye\" onclick=\"tog()\">👁</button></div>"
+    " placeholder=\"已配置则留空即可；换密钥时粘贴新的\">"
+    "<button type=\"button\" id=\"eye\" class=\"eye\" onclick=\"tog()\">显示</button></div>"
     "<button id=\"sb\" onclick=\"save()\">保存并重连</button>"
     "</div></div>"
     "<p class=\"foot\">三项只存在设备本地（NVS），不会上传到任何服务器。<br>"
     "设备密钥是敏感信息，不要截图或转发。<br>"
     "密钥留空表示沿用已保存的那一份（编译期写入或上次录入的）。</p>"
-    "</div><script>"
-    "function load(){fetch('/api/aliyun').then(function(r){return r.json();})"
-    ".then(function(d){"
+    "<script>" JS_HELPERS
+    "function load(){api('/api/aliyun').then(function(d){"
     "if(d.pk)document.getElementById('pk').value=d.pk;"
     "if(d.dn)document.getElementById('dn').value=d.dn;"
-    "if(d.ds)document.getElementById('ds').value=d.ds;"
     "var st=document.getElementById('st');"
     "st.style.display='block';"
     "st.className='curbox'+(d.configured?'':' warn');"
-    "st.textContent=d.configured?'已配置，保存后将用新值重连':'尚未配置';});}"
+    /* 密钥不再回显，只告诉用户「已经配过了」 */
+    "st.textContent=d.configured?"
+    "(d.ds_set?'设备密钥已配置，留空即不修改':'已配置，保存后将用新值重连')"
+    ":'尚未配置';});}"
     /* 明文/密文切换，同时用高亮底色告诉用户现在是哪种状态 */
     "function tog(){var i=document.getElementById('ds');"
     "var e=document.getElementById('eye');"
-    "if(i.type==='password'){i.type='text';e.className='eye on';e.textContent='🙈';}"
-    "else{i.type='password';e.className='eye';e.textContent='👁';}}"
+    "if(i.type==='password'){i.type='text';e.className='eye on';e.textContent='隐藏';}"
+    "else{i.type='password';e.className='eye';e.textContent='显示';}}"
     "function save(){var b=document.getElementById('sb');b.disabled=true;"
     "var st=document.getElementById('st');st.className='curbox';"
     "st.textContent='保存中…';"
-    "fetch('/api/aliyun',{method:'POST',body:new URLSearchParams({"
+    "post('/api/aliyun',{"
     "pk:document.getElementById('pk').value.trim(),"
     "dn:document.getElementById('dn').value.trim(),"
-    "ds:document.getElementById('ds').value.trim()})})"
-    ".then(function(r){return r.json();}).then(function(d){"
+    "ds:document.getElementById('ds').value.trim()})"
+    ".then(function(d){"
     "st.className='curbox'+(d.ok?'':' warn');"
     "st.textContent=d.ok?'已保存，正在重连':'保存失败：'+(d.msg||'');"
     "b.disabled=false;});}"
     "load();"
+    "</script></body></html>";
+
+/* -------------------------- 登录页 -------------------------- */
+
+/* 密码框右侧的「显示 / 隐藏」按钮 —— 登录页和改密码页共用。
+   密码输入框默认是密文，长密码和特殊字符没法核对，
+   加个眼睛按钮（这里是文字按钮，省掉 SVG 的引号转义）。 */
+#define CSS_PWD \
+    ".pw{position:relative}" \
+    ".pw input{padding-right:56px}" \
+    ".pw .eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);" \
+    "width:46px;height:32px;padding:0;font-size:13px;background:transparent;" \
+    "color:#0071e3;border-radius:8px}"
+
+#define JS_PWD \
+    "function togglePwd(id,btn){var i=document.getElementById(id);" \
+    "var s=(i.type==='password');i.type=s?'text':'password';" \
+    "btn.textContent=s?'隐藏':'显示';}"
+
+/* 登录页：设备的所有页面与接口都要先过这一关。
+   用户名固定 admin，初始密码 123456，登录后到「设置 → 管理密码」改掉。
+   页面上明写初始密码 —— 设备刚出厂时用户只有这一条线索，
+   靠猜是猜不出来的。 */
+static const char *PAGE_LOGIN_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>登录 - multi_zone_thermo</title><style>" CSS_COMMON
+    ".box{background:#fff;border-radius:14px;padding:22px 20px;"
+    "box-shadow:0 1px 3px rgba(0,0,0,.07)}"
+    ".err{color:#c0392b;font-size:14px;min-height:20px;margin-top:12px;"
+    "line-height:1.6}"
+    ".hint{font-size:12px;color:#86868b;margin-top:16px;line-height:1.8}"
+    ".warn{margin-bottom:14px;padding:11px 14px;border-radius:10px;"
+    "background:#fff8e1;color:#8a6d00;font-size:13px;line-height:1.6}"
+    CSS_PWD
+    "</style></head><body><div class=\"wrap\">"
+    "<h1>多温区温控</h1>"
+    "<p class=\"sub\">请先登录</p>"
+    "<div class=\"box\">"
+    "<div class=\"warn\" id=\"w\" style=\"display:none\">"
+    "当前仍在使用出厂初始密码 123456，谁都猜得到，请登录后立刻改掉。</div>"
+    "<label>用户名</label>"
+    "<input id=\"u\" value=\"admin\" readonly>"
+    "<label>密码</label>"
+    "<div class=\"pw\"><input id=\"p\" type=\"password\" placeholder=\"请输入管理密码\">"
+    "<button class=\"eye\" type=\"button\" onclick=\"togglePwd('p',this)\">显示</button></div>"
+    "<button id=\"sb\" style=\"margin-top:18px\" onclick=\"login()\">登录</button>"
+    "<div class=\"err\" id=\"e\"></div>"
+    "</div>"
+    "<p class=\"hint\">用户名是 admin，初始密码是 123456。<br>"
+    "登录后请到「设置 → 管理密码」改成自己的密码。</p>"
+    "</div><script>"
+    JS_PWD
+    "function login(){"
+    "var b=document.getElementById('sb');"
+    "var e=document.getElementById('e');"
+    "b.disabled=true;e.textContent='';"
+    "fetch('/login',{method:'POST',"
+    "headers:{'Content-Type':'application/x-www-form-urlencoded'},"
+    "body:new URLSearchParams({u:document.getElementById('u').value,"
+    "p:document.getElementById('p').value})})"
+    ".then(function(r){return r.json();})"
+    ".then(function(d){"
+    "if(d.ok){location.href='/';return;}"
+    /* 分号不能出现在 .catch 前面 —— 拼出来是 "...;});.catch(...)"，
+       分号把 Promise 链切断，".catch" 变成一条以点开头的非法语句，
+       整段 script 直接抛 SyntaxError 不执行，按钮点了毫无反应。 */
+    "b.disabled=false;e.textContent=d.msg||'登录失败';})"
+    ".catch(function(){b.disabled=false;e.textContent='请求失败，请重试';});}"
+    "document.getElementById('p').addEventListener('keydown',function(ev){"
+    "if(ev.key==='Enter'){login();}});"
+    /* 初始密码还在用就提醒一句 —— 这个提示本身不含任何敏感信息 */
+    "fetch('/api/auth').then(function(r){return r.json();}).then(function(d){"
+    "if(d&&d.default_password){document.getElementById('w').style.display='block';}});"
+    "</script></body></html>";
+
+/* -------------------------- 修改管理密码页 -------------------------- */
+
+/* 改密码页：要填当前密码，改完当前会话保留、其它会话全部作废。 */
+static const char *PAGE_PASSWORD_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>管理密码 - multi_zone_thermo</title><style>" CSS_COMMON
+    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
+    "text-decoration:none}"
+    ".card{padding:4px 20px 20px}"
+    ".err{color:#c0392b;font-size:14px;min-height:20px;margin-top:12px;"
+    "line-height:1.6}"
+    ".ok{color:#248a3d;font-size:14px;min-height:20px;margin-top:12px;"
+    "line-height:1.6}"
+    ".hint{font-size:12px;color:#86868b;margin-top:16px;line-height:1.8}"
+    CSS_PWD
+    "</style></head><body><div class=\"wrap\">"
+    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
+    "<h1>管理密码</h1>"
+    "<p class=\"sub\">网页登录用的密码</p>"
+    "<div class=\"card\">"
+    "<label>新密码（至少 4 位）</label>"
+    "<div class=\"pw\"><input id=\"n1\" type=\"password\" placeholder=\"新密码\">"
+    "<button class=\"eye\" type=\"button\" onclick=\"togglePwd('n1',this)\">显示</button></div>"
+    "<label>确认新密码</label>"
+    "<div class=\"pw\"><input id=\"n2\" type=\"password\" placeholder=\"再输一遍新密码\">"
+    "<button class=\"eye\" type=\"button\" onclick=\"togglePwd('n2',this)\">显示</button></div>"
+    "<button id=\"sb\" style=\"margin-top:18px\" onclick=\"save()\">保存新密码</button>"
+    "<div class=\"err\" id=\"e\"></div>"
+    "<div class=\"ok\" id=\"k\"></div>"
+    "</div>"
+    "<p class=\"hint\">用户名固定是 admin，改不了。<br>"
+    "改完密码所有设备都要重新登录，请记住新密码 —— 忘了只能擦 flash 重来。</p>"
+    "</div><script>"
+    JS_PWD
+    "function save(){"
+    "var b=document.getElementById('sb');"
+    "var e=document.getElementById('e');"
+    "var k=document.getElementById('k');"
+    "var n1=document.getElementById('n1').value;"
+    "var n2=document.getElementById('n2').value;"
+    "e.textContent='';k.textContent='';"
+    "if(n1!==n2){e.textContent='两次输入的新密码不一致';return;}"
+    "if(n1.length<4){e.textContent='新密码至少 4 位';return;}"
+    "b.disabled=true;"
+    "fetch('/api/password',{method:'POST',"
+    "headers:{'Content-Type':'application/x-www-form-urlencoded'},"
+    "body:new URLSearchParams({new1:n1})})"
+    /* 会话过期时接口回 401，页面要跳登录页而不是提示「修改失败」 */
+    ".then(function(r){"
+    "if(r.status===401){location.href='/login';return null;}"
+    "return r.json();})"
+    ".then(function(d){"
+    "if(!d)return;"
+    "b.disabled=false;"
+    "if(d.ok){k.textContent='已修改，请用新密码重新登录';"
+    "document.getElementById('n1').value='';"
+    "document.getElementById('n2').value='';"
+    /* 后端改完会作废全部会话，这里跳回登录页重新用新口令登录 */
+    "setTimeout(function(){location.href='/login';},1200);}"
+    /* 分号不能出现在 .catch 前面（理由同登录页） */
+    "else{e.textContent=d.msg||'修改失败';}})"
+    ".catch(function(){b.disabled=false;e.textContent='请求失败，请重试';});}"
     "</script></body></html>";
 
 /* -------------------------- 启用的温室页 -------------------------- */
@@ -709,22 +903,21 @@ static const char *PAGE_ZONES_HTML =
     "<div class=\"card\" id=\"list\"></div>"
     "<p class=\"hint\">点一下按钮就生效：停用的温室会立刻断电，"
     "实时数据、屏幕轮播和云端上报都不再显示它。全部停用时，整机不加热。</p>"
-    "<script>"
+    "<script>" JS_HELPERS
     "var zones=[];"
     "function render(){var h='';"
     "zones.forEach(function(z,i){"
-    "h+='<div class=\"zr\"><div class=\"zi\">'+z.name+'</div>'+"
+    "h+='<div class=\"zr\"><div class=\"zi\">'+esc(z.name)+'</div>'+"
     "'<button class=\"pill'+(z.en?' on':'')+'\" onclick=\"tog('+i+')\">'+"
     "(z.en?'已启用':'未启用')+'</button></div>';});"
     "document.getElementById('list').innerHTML=h;}"
     /* 状态以用户这次点出来的为准，先本地翻转再整体提交掩码 */
     "function tog(i){zones[i].en=!zones[i].en;var m=0;"
     "zones.forEach(function(z,j){if(z.en)m|=(1<<j);});"
-    "fetch('/api/zones?mask='+m).then(function(r){return r.json();})"
+    "post('/api/zones',{mask:m})"
     ".then(function(d){if(!d.ok)alert(d.msg||'保存失败');load();})"
     ".catch(function(){alert('请求超时，请重试');load();});}"
-    "function load(){fetch('/api/status').then(function(r){return r.json();})"
-    ".then(function(d){zones=d.zones;render();});}"
+    "function load(){api('/api/status').then(function(d){zones=d.zones;render();});}"
     "load();"
     "</script></div></body></html>";
 
@@ -780,15 +973,15 @@ static const char *PAGE_HYST_HTML =
     "</div>"
     "<p class=\"hint\">回差范围 0~10℃，精度 0.1℃。加热到目标温度就会停止，"
     "掉到「目标 − 回差」才重新开始。设置立即生效并保存。</p>"
-    "<script>"
+    "<script>" JS_HELPERS
     "var hy={0:1.0,3:0.5,5:2.0};"
     "function hsv(m,v){if(typeof v!=='number')v=hy[m];"
     "hy[m]=v;document.getElementById('h'+m).textContent=v.toFixed(1)+'℃';}"
     "function hstep(m,d){var v=Math.round((hy[m]+d)*10)/10;"
     "if(v<0)v=0;if(v>10)v=10;"
-    "fetch('/api/hyst?mode='+m+'&value='+v).then(load);}"
-    "function load(){fetch('/api/status').then(function(r){return r.json();})"
-    ".then(function(d){hsv(0,d.hystAuto);hsv(3,d.hystHeat);hsv(5,d.hystEco);});}"
+    "post('/api/hyst',{mode:m,value:v}).then(load);}"
+    "function load(){api('/api/status').then(function(d){"
+    "hsv(0,d.hystAuto);hsv(3,d.hystHeat);hsv(5,d.hystEco);});}"
     "load();"
     "</script></div></body></html>";
 
@@ -838,26 +1031,26 @@ static const char *PAGE_DEBUG_HTML =
     "<p>接下来要手动操作继电器的通断。为避免温控逻辑同时改变继电器状态，"
     "按下确定后会关闭整机温控（若本来就是关闭的则不做处理）。</p>"
     "<button id=\"mskok\">确定</button>"
-    "</div></div><script>"
+    "</div></div><script>" JS_HELPERS
     /* zone 从 1 开始（跟页面上的「温室N」一致），后端接口也是 1~6 */
-    "function act(i,s){fetch('/api/relay?zone='+(i+1)+'&state='+s).then(load);}"
+    "function act(i,s){post('/api/relay',{zone:(i+1),state:s}).then(load);}"
     "function row(i,z){"
     /* 未启用的温室不给操作按钮：点了也会被后端拒绝，不如直接说清楚 */
-    "if(!z.en)return '<div class=\"dr\"><div class=\"dh\"><b>'+z.name+'</b>'"
+    "if(!z.en)return '<div class=\"dr\"><div class=\"dh\"><b>'+esc(z.name)+'</b>'"
     "+'<span class=\"st\">未启用</span></div>'"
     "+'<div style=\"font-size:13px;color:#86868b;line-height:1.7\">"
     "该温室未启用，不参与加热。要调试请先到「设置 → 启用的温室」启用它。</div></div>';"
     "var m=z.manual||0;"
     "var on=(m===1)||(m===0&&z.hot);"
     "var tag=m===0?'':(m===1?' · 手动开':' · 手动关');"
-    "return '<div class=\"dr\"><div class=\"dh\"><b>'+z.name+'</b>'"
+    "return '<div class=\"dr\"><div class=\"dh\"><b>'+esc(z.name)+'</b>'"
     "+'<span>'+(z.temp<-50?'--':z.temp.toFixed(1)+'℃')+'</span>'"
     "+'<span class=\"st'+(z.hot?' on':'')+'\">'+(z.hot?'继电器吸合':'继电器断开')+tag+'</span></div>'"
     "+'<div class=\"bs\">'"
     "+'<button class=\"'+(on?'on':'')+'\" onclick=\"act('+i+','+(on?2:1)+')\">'+"
     "(on?'已开启 · 点此关闭':'已关闭 · 点此开启')+'</button>'"
     "+'</div></div>';}"
-    "function load(){fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "function load(){api('/api/status').then(function(d){"
     "var h='';d.zones.forEach(function(z,i){h+=row(i,z);});"
     "document.getElementById('dbg').innerHTML=h;});}"
     /* 确定后才开始轮询：挡板没点掉，页面不会动继电器 */
@@ -865,8 +1058,8 @@ static const char *PAGE_DEBUG_HTML =
     "load();setInterval(load,3000);}"
     "document.getElementById('mskok').onclick=function(){"
     "var b=this;b.disabled=true;"
-    "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
-    "if(d.power){return fetch('/api/power?on=0');}return null;"
+    "api('/api/status').then(function(d){"
+    "if(d.power){return post('/api/power',{on:0});}return null;"
     "}).then(begin,function(){b.disabled=false;});};"
     "</script></body></html>";
 
@@ -970,7 +1163,7 @@ static const char *PAGE_TIMER_HTML =
     "<div class=\"pcol\" id=\"cm\"></div>"
     "<div class=\"pcol\" id=\"cs\"></div></div>"
     "</div></div>"
-    "<script>"
+    "<script>" JS_HELPERS
     /* 星期位掩码：bit0=周日 … bit6=周六，与 scheduler 组件一致 */
     "var WD=[{n:'周一',b:2},{n:'周二',b:4},{n:'周三',b:8},{n:'周四',b:16},"
     "{n:'周五',b:32},{n:'周六',b:64},{n:'周日',b:1}];"
@@ -1026,7 +1219,7 @@ static const char *PAGE_TIMER_HTML =
     "+'<button class=\"sw'+(t.en?' on':'')+'\" onclick=\"tog(this,'+t.i+','+(t.en?0:1)+')\">'+"
     "(t.en?'已启用':'已停用')+'</button>'"
     "+'<button class=\"del\" onclick=\"del(this,'+t.i+')\">删除</button></div>';}"
-    "function load(){if(busy)return;fetch('/api/timer').then(function(r){return r.json();}).then(function(d){"
+    "function load(){if(busy)return;api('/api/timer').then(function(d){"
     "dev=d;"
     "document.getElementById('ctime').textContent=d.valid?d.time:'尚未校时';"
     "document.getElementById('cstate').textContent=d.valid?"
@@ -1039,8 +1232,7 @@ static const char *PAGE_TIMER_HTML =
     "var days=daysVal();"
     "if(!days){alert('请至少选择一个星期');return;}"
     "lock(b,'添加中…');"
-    "fetch('/api/timer/add?on='+actv+'&hour='+curH+'&min='+curM+'&sec='+curS+"
-    "'&days='+days).then(function(r){return r.json();})"
+    "post('/api/timer/add',{on:actv,hour:curH,min:curM,sec:curS,days:days})"
     ".then(function(d){done(d,'添加失败');}).catch(fail);}"
     /* 1 分钟后测试：用设备自己的时间算，避免手机与设备有时差 */
     "function test1(b){"
@@ -1049,14 +1241,14 @@ static const char *PAGE_TIMER_HTML =
     "var s=(parseInt(p[0],10)*3600+parseInt(p[1],10)*60+parseInt(p[2],10)+60)%86400;"
     "var h=Math.floor(s/3600),m=Math.floor(s%3600/60),c=s%60;"
     "lock(b,'添加中…');"
-    "fetch('/api/timer/add?on='+actv+'&hour='+h+'&min='+m+'&sec='+c+'&days='+DAILY)"
-    ".then(function(r){return r.json();}).then(function(d){"
+    "post('/api/timer/add',{on:actv,hour:h,min:m,sec:c,days:DAILY})"
+    ".then(function(d){"
     "busy=0;if(d.ok){alert('已添加测试定时：'+pad(h)+':'+pad(m)+':'+pad(c)+' 将执行');}"
     "else{alert(d.msg||'添加失败');}load();}).catch(fail);}"
-    "function del(b,i){lock(b,'删除中…');fetch('/api/timer/del?index='+i)"
-    ".then(function(r){return r.json();}).then(function(d){done(d,'删除失败');}).catch(fail);}"
-    "function tog(b,i,en){lock(b,'处理中…');fetch('/api/timer/toggle?index='+i+'&en='+en)"
-    ".then(function(r){return r.json();}).then(function(d){done(d,'操作失败');}).catch(fail);}"
+    "function del(b,i){lock(b,'删除中…');post('/api/timer/del',{index:i})"
+    ".then(function(d){done(d,'删除失败');}).catch(fail);}"
+    "function tog(b,i,en){lock(b,'处理中…');post('/api/timer/toggle',{index:i,en:en})"
+    ".then(function(d){done(d,'操作失败');}).catch(fail);}"
     "init();load();setInterval(load,5000);"
     "</script></body></html>";
 
@@ -1145,12 +1337,187 @@ static esp_err_t send_page(httpd_req_t *req, const char *page)
     return ESP_OK;
 }
 
+/* ------------------------------------------------------------------ */
+/* 登录门禁                                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 判断某个路径当前是否免登录。
+ *
+ * 登录页、退出、鉴权状态查询永远放行 —— 否则未登录访问首页会自己跳自己。
+ * 配网模式（设备自己在开热点）下额外放行配网页与热点扫描：
+ * 这时候连上热点的多半是正在配网的人，但也可能是邻居，
+ * 不能让他们顺带拿到设备密钥或吸合继电器。
+ */
+static bool path_is_public(const char *uri)
+{
+    if (strcmp(uri, "/login") == 0 ||
+        strcmp(uri, "/logout") == 0 ||
+        strcmp(uri, "/api/auth") == 0) {
+        return true;
+    }
+
+    if (!wifi_prov_is_provisioning()) {
+        return false;
+    }
+
+    /* 配网模式：只放行配网页、热点扫描与状态查询 */
+    if (strcmp(uri, "/") == 0 ||
+        strcmp(uri, "/wifi-setup") == 0 ||
+        strcmp(uri, "/wifi") == 0 ||
+        strcmp(uri, "/api/scan") == 0 ||
+        strcmp(uri, "/api/status") == 0) {
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * 门禁：未登录就拦下来。
+ *
+ * 页面跳登录页，接口回 401（前端据此跳登录页）。
+ *
+ * @return true 表示已登录，可以继续处理
+ */
+static bool require_login(httpd_req_t *req)
+{
+    if (path_is_public(req->uri)) {
+        return true;
+    }
+    if (web_auth_check(req)) {
+        return true;
+    }
+
+    if (strncmp(req->uri, "/api/", 5) == 0) {
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"unauthorized\",\"msg\":\"请先登录\"}");
+    } else {
+        httpd_resp_set_status(req, "302 Found");
+        httpd_resp_set_hdr(req, "Location", "/login");
+        httpd_resp_send(req, NULL, 0);
+    }
+    return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* POST 请求体解析                                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 读一次 POST 请求体。
+ *
+ * 缓冲从堆上分配：httpd 每个连接一个任务，静态缓冲会被并发写坏。
+ *
+ * @param req 请求
+ * @return malloc 出来的请求体串（调用者负责 free）；失败返回 NULL
+ */
+static char *body_read(httpd_req_t *req)
+{
+    int len = req->content_len;
+    if (len <= 0 || len >= HTTP_MAX_REQ_LEN) {
+        return NULL;
+    }
+
+    char *buf = malloc((size_t)len + 1);
+    if (buf == NULL) {
+        return NULL;
+    }
+
+    int ret = httpd_req_recv(req, buf, len);
+    if (ret <= 0) {
+        free(buf);
+        return NULL;
+    }
+    buf[ret] = '\0';
+    return buf;
+}
+
+/**
+ * 从 urlencoded 请求体里精确取一个参数的值（已 URL 解码）。
+ *
+ * 按 '&' 分段后逐段比对参数名，不能用 strstr 找子串 ——
+ * 找 "on=" 会命中 "days=" 里的 "on="，取到错的值。
+ *
+ * @return true 表示找到了
+ */
+static bool body_get(const char *body, const char *key, char *out, size_t out_size)
+{
+    size_t klen = strlen(key);
+    const char *p = body;
+
+    while (*p != '\0') {
+        const char *amp = strchr(p, '&');
+        size_t seg = amp ? (size_t)(amp - p) : strlen(p);
+
+        if (seg > klen && p[klen] == '=' && strncmp(p, key, klen) == 0) {
+            /* 先截出这一段再解码 —— 直接把 p 交给 url_decode
+               会把后面的参数（&xxx=yyy）一起吃进来 */
+            char raw[192];
+            size_t n = seg - klen - 1;
+            if (n >= sizeof(raw)) {
+                n = sizeof(raw) - 1;
+            }
+            memcpy(raw, p + klen + 1, n);
+            raw[n] = '\0';
+            url_decode(out, out_size, raw);
+            return true;
+        }
+
+        if (amp == NULL) {
+            break;
+        }
+        p = amp + 1;
+    }
+    return false;
+}
+
+/**
+ * 取请求体里的一个数值参数。
+ *
+ * @param body 请求体
+ * @param key  参数名
+ * @param def  参数缺失时的默认值
+ */
+static float body_float(const char *body, const char *key, float def)
+{
+    char v[64];
+
+    if (!body_get(body, key, v, sizeof(v)) || v[0] == '\0') {
+        return def;
+    }
+    return (float)atof(v);
+}
+
+/**
+ * 取请求体里的一个整数参数。
+ */
+static int body_int(const char *body, const char *key, int def)
+{
+    char v[64];
+
+    if (!body_get(body, key, v, sizeof(v)) || v[0] == '\0') {
+        return def;
+    }
+    return atoi(v);
+}
+
 /**
  * GET / —— 按当前状态返回配网页、连接中页、成功页或主面板。
  */
 static esp_err_t root_get_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    /* 配网模式下只给配网页：面板上的写操作都要过登录，
+       给一个点不动、还会把人引到登录页的半截界面没有意义。 */
+    if (wifi_prov_is_provisioning()) {
+        return send_page(req, PAGE_PROVISION_HTML);
+    }
+
     const char *page;
     switch (current_page()) {
     case PAGE_CONNECTING: page = PAGE_CONNECTING_HTML; break;
@@ -1167,6 +1534,9 @@ static esp_err_t root_get_handler(httpd_req_t *req)
 static esp_err_t settings_get_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     return send_page(req, PAGE_SETTINGS_HTML);
 }
 
@@ -1176,6 +1546,9 @@ static esp_err_t settings_get_handler(httpd_req_t *req)
 static esp_err_t debug_get_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     return send_page(req, PAGE_DEBUG_HTML);
 }
 
@@ -1185,6 +1558,9 @@ static esp_err_t debug_get_handler(httpd_req_t *req)
 static esp_err_t zones_page_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     return send_page(req, PAGE_ZONES_HTML);
 }
 
@@ -1194,6 +1570,9 @@ static esp_err_t zones_page_handler(httpd_req_t *req)
 static esp_err_t hyst_page_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     return send_page(req, PAGE_HYST_HTML);
 }
 
@@ -1203,30 +1582,42 @@ static esp_err_t hyst_page_handler(httpd_req_t *req)
 static esp_err_t aliyun_page_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     return send_page(req, PAGE_ALIYUN_HTML);
 }
 
 /**
  * GET /api/aliyun —— 读取当前配置的阿里云三元组。
  *
- * 三项都回传，包括设备密钥：页面要显示已保存的完整配置，
- * 否则用户每次进来都只能看到两个空框，还得凭记忆重新粘贴密钥。
- * 密钥在输入框里默认是掩码的，点了眼睛才明文显示。
+ * 只回 ProductKey 与 DeviceName，**不回设备密钥**：
+ * 密钥回显等于把一份能直接远程操控加热器的凭据送到任何打开这个页面的人眼前，
+ * 哪怕这个页面有登录，它也会被顺手截图、被浏览器历史记住。
+ * 页面上要改密钥就重新粘贴一次，留空表示沿用已保存的那份。
  */
 static esp_err_t aliyun_api_get_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
 
     aliyun_credentials_t cred;
     bool configured = (aliyun_credentials_load(&cred) == ESP_OK);
 
+    /* 拼进 JSON 前先转义，否则密钥里带引号就能把响应结构弄坏 */
+    char pk[ALIYUN_PK_MAX + 8] = { 0 };
+    char dn[ALIYUN_DN_MAX + 8] = { 0 };
+    json_escape(pk, sizeof(pk), configured ? cred.product_key : "");
+    json_escape(dn, sizeof(dn), configured ? cred.device_name : "");
+
     char json[256];
     snprintf(json, sizeof(json),
-             "{\"pk\":\"%s\",\"dn\":\"%s\",\"ds\":\"%s\",\"configured\":%s}",
-             configured ? cred.product_key : "",
-             configured ? cred.device_name : "",
-             configured ? cred.device_secret : "",
-             configured ? "true" : "false");
+             "{\"pk\":\"%s\",\"dn\":\"%s\",\"configured\":%s,\"ds_set\":%s}",
+             pk, dn,
+             configured ? "true" : "false",
+             (configured && cred.device_secret[0] != '\0') ? "true" : "false");
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, json);
@@ -1242,6 +1633,9 @@ static esp_err_t aliyun_api_get_handler(httpd_req_t *req)
 static esp_err_t aliyun_api_post_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
 
     char buf[HTTP_MAX_REQ_LEN] = { 0 };
     int len = req->content_len;
@@ -1306,6 +1700,9 @@ static esp_err_t aliyun_api_post_handler(httpd_req_t *req)
 static esp_err_t wifi_setup_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     if (wifi_prov_is_connected()) {
         s_page = PAGE_PROVISION;
     }
@@ -1321,6 +1718,9 @@ static esp_err_t wifi_setup_handler(httpd_req_t *req)
  */
 static esp_err_t wifi_cancel_handler(httpd_req_t *req)
 {
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     if (wifi_prov_is_connected()) {
         s_page = PAGE_DASHBOARD;
     }
@@ -1338,6 +1738,9 @@ static esp_err_t wifi_cancel_handler(httpd_req_t *req)
  */
 static esp_err_t wifi_post_handler(httpd_req_t *req)
 {
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     char buf[HTTP_MAX_REQ_LEN] = { 0 };
     int len = req->content_len;
     if (len <= 0 || len >= HTTP_MAX_REQ_LEN) {
@@ -1383,6 +1786,9 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
  */
 static esp_err_t status_get_handler(httpd_req_t *req)
 {
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     char json[1024];
     char zones[512] = "";
     const char *ip = wifi_prov_get_ip();
@@ -1513,6 +1919,9 @@ static void scan_task(void *arg)
  */
 static esp_err_t scan_get_handler(httpd_req_t *req)
 {
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     /* 没有正在进行的扫描、也没有待取的结果时，才发起新的一轮。
        否则扫描刚结束就会被下一次 GET 立刻重启，结果永远传不到前端。 */
     if (!s_scan_running && !s_scan_has_result) {
@@ -1562,72 +1971,23 @@ static esp_err_t scan_get_handler(httpd_req_t *req)
 }
 
 /**
- * 取出 URL 查询串里的某个数值参数。
- *
- * 找不到参数或分配失败时返回默认值 def。
- */
-static float query_float(httpd_req_t *req, const char *key, float def)
-{
-    size_t len = httpd_req_get_url_query_len(req) + 1;
-    char *query = malloc(len);
-    if (query == NULL) {
-        return def;
-    }
-    httpd_req_get_url_query_str(req, query, len);
-
-    char pattern[24];
-    snprintf(pattern, sizeof(pattern), "%s=", key);
-    float val = def;
-    char *p = strstr(query, pattern);
-    if (p) {
-        val = atof(p + strlen(pattern));
-    }
-    free(query);
-    return val;
-}
-
-/**
- * 取一个整数查询参数。
- *
- * 与 query_float 不同，这里按 '&' 分段精确匹配，不能用 strstr 直接找子串 ——
- * 找 "s=" 会命中 "days=" 里的 "s="，取到错的值。
- *
- * @param req 请求
- * @param key 参数名
- * @param def 参数缺失时的默认值
- * @return 参数的整数值
- */
-static int query_int(httpd_req_t *req, const char *key, int def)
-{
-    size_t qlen = httpd_req_get_url_query_len(req);
-    char *query = malloc(qlen + 2);
-    if (query == NULL) {
-        return def;
-    }
-    httpd_req_get_url_query_str(req, query + 1, qlen + 2);
-    /* 前置一个 '&'，让第一个参数也能被统一匹配到 */
-    query[0] = '&';
-
-    char pattern[24];
-    snprintf(pattern, sizeof(pattern), "&%s=", key);
-    int val = def;
-    char *p = strstr(query, pattern);
-    if (p) {
-        val = atoi(p + strlen(pattern));
-    }
-    free(query);
-    return val;
-}
-
-/**
  * GET /api/target?value=25 —— 设置整机目标温度（整机只有一个，不是每路一个）。
  *
  * 超出 -10℃ ~ 用户设的上限 直接拒绝，避免把非法值写进 zone_ctrl。
  */
-static esp_err_t target_get_handler(httpd_req_t *req)
+static esp_err_t target_post_handler(httpd_req_t *req)
 {
     log_req(req);
-    float value = query_float(req, "value", zone_ctrl_get_target());
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体无效");
+        return ESP_OK;
+    }
+    float value = body_float(body, "value", zone_ctrl_get_target());
+    free(body);
     if (value < -10.0f || value > zone_ctrl_get_max_target()) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "目标温度超出范围");
         return ESP_OK;
@@ -1648,10 +2008,19 @@ static esp_err_t target_get_handler(httpd_req_t *req)
  *
  * 合法区间 0~100℃。调低到当前目标温度以下时 zone_ctrl 会把目标一起拉下来。
  */
-static esp_err_t maxt_get_handler(httpd_req_t *req)
+static esp_err_t maxt_post_handler(httpd_req_t *req)
 {
     log_req(req);
-    float value = query_float(req, "value", zone_ctrl_get_max_target());
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体无效");
+        return ESP_OK;
+    }
+    float value = body_float(body, "value", zone_ctrl_get_max_target());
+    free(body);
     if (value < ZONE_MAX_TARGET_MIN_C || value > ZONE_MAX_TARGET_MAX_C) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "温度上限超出范围");
         return ESP_OK;
@@ -1674,10 +2043,19 @@ static esp_err_t maxt_get_handler(httpd_req_t *req)
  * 只接受 0 自动 / 3 制热 / 5 节能：物模型里还有 2 制冷、4 通风，
  * 但本机只有加热继电器，放行这两档没有意义。
  */
-static esp_err_t mode_get_handler(httpd_req_t *req)
+static esp_err_t mode_post_handler(httpd_req_t *req)
 {
     log_req(req);
-    int mode = (int)query_float(req, "mode", zone_ctrl_get_mode());
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体无效");
+        return ESP_OK;
+    }
+    int mode = (int)body_float(body, "mode", zone_ctrl_get_mode());
+    free(body);
     if (mode != ZONE_MODE_AUTO && mode != ZONE_MODE_HEAT && mode != ZONE_MODE_ECO) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "不支持的模式");
         return ESP_OK;
@@ -1697,15 +2075,24 @@ static esp_err_t mode_get_handler(httpd_req_t *req)
  *
  * mode 只接受 0 自动 / 3 制热 / 5 节能；回差 0~10℃，精度 0.1℃。
  */
-static esp_err_t hyst_get_handler(httpd_req_t *req)
+static esp_err_t hyst_post_handler(httpd_req_t *req)
 {
     log_req(req);
-    int mode = (int)query_float(req, "mode", ZONE_MODE_AUTO);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体无效");
+        return ESP_OK;
+    }
+    int mode = (int)body_float(body, "mode", ZONE_MODE_AUTO);
     if (mode != ZONE_MODE_AUTO && mode != ZONE_MODE_HEAT && mode != ZONE_MODE_ECO) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "不支持的模式");
         return ESP_OK;
     }
-    float value = query_float(req, "value", zone_ctrl_get_hysteresis(mode));
+    float value = body_float(body, "value", zone_ctrl_get_hysteresis(mode));
+    free(body);
     if (value < ZONE_HYST_MIN_C || value > ZONE_HYST_MAX_C) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "回差超出范围");
         return ESP_OK;
@@ -1722,10 +2109,19 @@ static esp_err_t hyst_get_handler(httpd_req_t *req)
 /**
  * GET /api/power?on=1 —— 整机温控总开关，关掉后所有加热模块都不工作。
  */
-static esp_err_t power_get_handler(httpd_req_t *req)
+static esp_err_t power_post_handler(httpd_req_t *req)
 {
     log_req(req);
-    int on = (int)query_float(req, "on", zone_ctrl_get_power() ? 1 : 0);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体无效");
+        return ESP_OK;
+    }
+    int on = (int)body_float(body, "on", zone_ctrl_get_power() ? 1 : 0);
+    free(body);
     zone_ctrl_set_power(on != 0);
     ESP_LOGI(TAG, "温控总开关 %s", on ? "开启" : "关闭");
 
@@ -1742,10 +2138,19 @@ static esp_err_t power_get_handler(httpd_req_t *req)
  * mask 是位掩码：bit0 = 温室1 …… bit5 = 温室6，取值 0 ~ 63。
  * 0 是合法值（一个都不启用，整机不加热），页面会引导用户去设置里勾选。
  */
-static esp_err_t zones_set_handler(httpd_req_t *req)
+static esp_err_t zones_post_handler(httpd_req_t *req)
 {
     log_req(req);
-    int mask = query_int(req, "mask", -1);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体无效");
+        return ESP_OK;
+    }
+    int mask = body_int(body, "mask", -1);
+    free(body);
 
     /* 用 JSON 回错误而不是 httpd_resp_send_err：页面统一按 JSON 解析，
        回 HTML 错误页会让前端走到 catch 分支，提示变成「请求超时」。 */
@@ -1774,11 +2179,20 @@ static esp_err_t zones_set_handler(httpd_req_t *req)
  *
  * 手动接管不写 NVS，重启后自动恢复温控控制。
  */
-static esp_err_t relay_get_handler(httpd_req_t *req)
+static esp_err_t relay_post_handler(httpd_req_t *req)
 {
     log_req(req);
-    int zone = (int)query_float(req, "zone", 0);
-    int state = (int)query_float(req, "state", 0);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体无效");
+        return ESP_OK;
+    }
+    int zone = (int)body_float(body, "zone", 0);
+    int state = (int)body_float(body, "state", 0);
+    free(body);
 
     if (zone < 0 || zone > ZONE_COUNT) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "温室编号超出范围");
@@ -1822,6 +2236,9 @@ static esp_err_t relay_get_handler(httpd_req_t *req)
 static esp_err_t timer_page_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
     return send_page(req, PAGE_TIMER_HTML);
 }
 
@@ -1833,6 +2250,9 @@ static esp_err_t timer_page_handler(httpd_req_t *req)
 static esp_err_t timer_list_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
 
     sched_task_t tasks[SCHED_MAX_TASKS];
     int n = scheduler_get_tasks(tasks, SCHED_MAX_TASKS);
@@ -1874,15 +2294,25 @@ static esp_err_t timer_list_handler(httpd_req_t *req)
 static esp_err_t timer_add_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体无效");
+        return ESP_OK;
+    }
 
     sched_task_t t = {
-        .on = query_int(req, "on", 1) != 0,
-        .hour = (uint8_t)query_int(req, "hour", 0),
-        .minute = (uint8_t)query_int(req, "min", 0),
-        .second = (uint8_t)query_int(req, "sec", 0),
-        .days = (uint8_t)query_int(req, "days", SCHED_DAILY),
+        .on = body_int(body, "on", 1) != 0,
+        .hour = (uint8_t)body_int(body, "hour", 0),
+        .minute = (uint8_t)body_int(body, "min", 0),
+        .second = (uint8_t)body_int(body, "sec", 0),
+        .days = (uint8_t)body_int(body, "days", SCHED_DAILY),
         .enabled = true,
     };
+    free(body);
 
     esp_err_t err = scheduler_add_task(&t);
     if (err != ESP_OK) {
@@ -1910,8 +2340,17 @@ static esp_err_t timer_add_handler(httpd_req_t *req)
 static esp_err_t timer_del_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
 
-    int index = query_int(req, "index", -1);
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体无效");
+        return ESP_OK;
+    }
+    int index = body_int(body, "index", -1);
+    free(body);
     esp_err_t err = scheduler_remove_task(index);
     if (err != ESP_OK) {
         char json[96];
@@ -1935,9 +2374,18 @@ static esp_err_t timer_del_handler(httpd_req_t *req)
 static esp_err_t timer_toggle_handler(httpd_req_t *req)
 {
     log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
 
-    int index = query_int(req, "index", -1);
-    int en = query_int(req, "en", 1);
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "请求体无效");
+        return ESP_OK;
+    }
+    int index = body_int(body, "index", -1);
+    int en = body_int(body, "en", 1);
+    free(body);
     esp_err_t err = scheduler_set_enabled(index, en != 0);
     if (err != ESP_OK) {
         char json[96];
@@ -1975,6 +2423,144 @@ static esp_err_t captive_portal_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+
+/* ------------------------------------------------------------------ */
+/* 登录相关                                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * GET /login —— 登录页。
+ */
+static esp_err_t login_page_handler(httpd_req_t *req)
+{
+    log_req(req);
+    return send_page(req, PAGE_LOGIN_HTML);
+}
+
+/**
+ * POST /login —— 校验用户名与口令。
+ *
+ * 成功时 web_auth_login() 已经把会话 Cookie 写进了响应头。
+ */
+static esp_err_t login_post_handler(httpd_req_t *req)
+{
+    log_req(req);
+
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"请求无效\"}");
+        return ESP_OK;
+    }
+
+    char user[32] = { 0 };
+    char pass[64] = { 0 };
+    body_get(body, "u", user, sizeof(user));
+    body_get(body, "p", pass, sizeof(pass));
+    free(body);
+
+    /* 配网模式（设备自己在开热点）下不给登录。
+       备用热点是开放网络，任何人都能连上来；
+       初始密码 123456 是公开的，放开登录等于把加热器交出去。
+       配网时也不需要登录 —— 配网页不归登录管。 */
+    if (wifi_prov_is_provisioning()) {
+        httpd_resp_set_status(req, "403 Forbidden");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"配网模式下不能登录，请连上路由器后再试\"}");
+        return ESP_OK;
+    }
+
+    bool ok = web_auth_login(req, user, pass);
+
+    char json[96];
+    snprintf(json, sizeof(json), "{\"ok\":%s,\"msg\":\"%s\"}",
+             ok ? "true" : "false",
+             ok ? "" : "用户名或密码不对");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * GET /logout —— 退出登录，跳回登录页。
+ */
+static esp_err_t logout_handler(httpd_req_t *req)
+{
+    log_req(req);
+    web_auth_logout(req);
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", "/login");
+    httpd_resp_send(req, NULL, 0);
+    return ESP_OK;
+}
+
+/**
+ * GET /password —— 修改管理密码页。
+ */
+static esp_err_t password_page_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    return send_page(req, PAGE_PASSWORD_HTML);
+}
+
+/**
+ * POST /api/password —— 修改管理密码。
+ *
+ * 不需要旧密码 —— 已经登录本身就证明了身份。
+ * 改完之后全部会话作废（含当前），要重新用新口令登录。
+ */
+static esp_err_t api_password_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"请求无效\"}");
+        return ESP_OK;
+    }
+
+    char new_pass[64] = { 0 };
+    body_get(body, "new1", new_pass, sizeof(new_pass));
+    free(body);
+
+    bool ok = web_auth_change_password(req, new_pass);
+
+    char json[96];
+    snprintf(json, sizeof(json), "{\"ok\":%s,\"msg\":\"%s\"}",
+             ok ? "true" : "false",
+             ok ? "" : "新密码太短（至少 4 位）");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * GET /api/auth —— 鉴权状态查询。
+ *
+ * 登录前也要能问，所以这个路径不在门禁里。
+ * 只回两个布尔值，不含任何密钥。
+ */
+static esp_err_t api_auth_handler(httpd_req_t *req)
+{
+    log_req(req);
+    char json[64];
+    snprintf(json, sizeof(json), "{\"default_password\":%s,\"logged_in\":%s}",
+             web_auth_password_is_default() ? "true" : "false",
+             web_auth_check(req) ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
 /* ------------------------------------------------------------------ */
 
 /**
@@ -1985,10 +2571,13 @@ static esp_err_t captive_portal_handler(httpd_req_t *req)
  */
 esp_err_t web_server_start(void)
 {
+    /* 会话表与口令要在 httpd 起来之前就绪 */
+    web_auth_init();
+
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     /* 通配匹配：captive portal 靠它接住所有没注册的路径 */
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 30;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
+    cfg.max_uri_handlers = 40;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
     cfg.stack_size = 6144;   /* handler 里要拼 1KB 以上的 JSON 缓冲，比默认栈大 */
     /* 并发连接数收到 4：lwIP 的 socket 数有限（见 sdkconfig 的 LWIP_MAX_SOCKETS），
        httpd 占太多会让 MQTT / captive DNS 没 socket 用，新连接直接被拒。
@@ -2006,6 +2595,8 @@ esp_err_t web_server_start(void)
        表条数必须小于等于 max_uri_handlers。
        顺序有讲究：通配匹配是「按注册顺序取第一条命中的」，
        所以具体路径必须排在通配路由（斜杠星号）前面，否则会被它抢走。 */
+    /* 写操作一律用 POST：GET 会被浏览器的预取、图片标签、跨站表单触发，
+       那就是一条不需要任何凭据就能远程操控加热器的路。 */
     static const httpd_uri_t routes[] = {
         { .uri = "/",            .method = HTTP_GET,  .handler = root_get_handler },
         { .uri = "/settings",    .method = HTTP_GET,  .handler = settings_get_handler },
@@ -2014,24 +2605,30 @@ esp_err_t web_server_start(void)
         { .uri = "/hyst",        .method = HTTP_GET,  .handler = hyst_page_handler },
         { .uri = "/timer",       .method = HTTP_GET,  .handler = timer_page_handler },
         { .uri = "/aliyun",      .method = HTTP_GET,  .handler = aliyun_page_handler },
+        { .uri = "/password",    .method = HTTP_GET,  .handler = password_page_handler },
+        { .uri = "/login",       .method = HTTP_GET,  .handler = login_page_handler },
+        { .uri = "/login",       .method = HTTP_POST, .handler = login_post_handler },
+        { .uri = "/logout",      .method = HTTP_GET,  .handler = logout_handler },
         { .uri = "/wifi",        .method = HTTP_POST, .handler = wifi_post_handler },
         { .uri = "/wifi-setup",  .method = HTTP_GET,  .handler = wifi_setup_handler },
         { .uri = "/wifi-cancel", .method = HTTP_GET,  .handler = wifi_cancel_handler },
         { .uri = "/api/status",  .method = HTTP_GET,  .handler = status_get_handler },
-        { .uri = "/api/maxt",    .method = HTTP_GET,  .handler = maxt_get_handler },
         { .uri = "/api/scan",    .method = HTTP_GET,  .handler = scan_get_handler },
-        { .uri = "/api/target",  .method = HTTP_GET,  .handler = target_get_handler },
-        { .uri = "/api/mode",    .method = HTTP_GET,  .handler = mode_get_handler },
-        { .uri = "/api/hyst",    .method = HTTP_GET,  .handler = hyst_get_handler },
-        { .uri = "/api/power",   .method = HTTP_GET,  .handler = power_get_handler },
-        { .uri = "/api/relay",   .method = HTTP_GET,  .handler = relay_get_handler },
-        { .uri = "/api/zones",   .method = HTTP_GET,  .handler = zones_set_handler },
         { .uri = "/api/timer",   .method = HTTP_GET,  .handler = timer_list_handler },
-        { .uri = "/api/timer/add",    .method = HTTP_GET, .handler = timer_add_handler },
-        { .uri = "/api/timer/del",    .method = HTTP_GET, .handler = timer_del_handler },
-        { .uri = "/api/timer/toggle", .method = HTTP_GET, .handler = timer_toggle_handler },
+        { .uri = "/api/auth",    .method = HTTP_GET,  .handler = api_auth_handler },
         { .uri = "/api/aliyun",   .method = HTTP_GET,  .handler = aliyun_api_get_handler },
+        { .uri = "/api/maxt",    .method = HTTP_POST, .handler = maxt_post_handler },
+        { .uri = "/api/target",  .method = HTTP_POST, .handler = target_post_handler },
+        { .uri = "/api/mode",    .method = HTTP_POST, .handler = mode_post_handler },
+        { .uri = "/api/hyst",    .method = HTTP_POST, .handler = hyst_post_handler },
+        { .uri = "/api/power",   .method = HTTP_POST, .handler = power_post_handler },
+        { .uri = "/api/relay",   .method = HTTP_POST, .handler = relay_post_handler },
+        { .uri = "/api/zones",   .method = HTTP_POST, .handler = zones_post_handler },
+        { .uri = "/api/timer/add",    .method = HTTP_POST, .handler = timer_add_handler },
+        { .uri = "/api/timer/del",    .method = HTTP_POST, .handler = timer_del_handler },
+        { .uri = "/api/timer/toggle", .method = HTTP_POST, .handler = timer_toggle_handler },
         { .uri = "/api/aliyun",   .method = HTTP_POST, .handler = aliyun_api_post_handler },
+        { .uri = "/api/password", .method = HTTP_POST, .handler = api_password_handler },
         { .uri = "/*",           .method = HTTP_GET,  .handler = captive_portal_handler },
         { .uri = "/*",           .method = HTTP_HEAD, .handler = captive_portal_handler },
     };

@@ -20,6 +20,8 @@
 #include "nvs.h"
 #include "psa/crypto.h"
 
+#include "mbedtls/ssl.h"
+#include "mbedtls/x509_crt.h"
 #include "mqtt_client.h"   /* espressif/mqtt 组件的头（该组件把 esp_mqtt_client.h 改名了） */
 
 #include "aliyun_mqtt.h"
@@ -290,6 +292,91 @@ esp_err_t aliyun_credentials_save(const aliyun_credentials_t *in)
     return err;
 }
 
+
+/**
+ * 阿里云 IoT 平台的中间 CA 证书（CN=Aliyun）。
+ *
+ * 阿里云的 broker 用的是**私有根证书**「Aliyun IoT Root CA」，
+ * 不在 Mozilla 公共根证书库里 —— 走默认证书包校验会直接报
+ * "No matching trusted root certificate found"。
+ *
+ * 这里把 broker 握手时发下来的这张中间 CA 当信任锚：
+ * 它签发了 broker 的叶子证书，链能验通。
+ * 比「整个公共根证书库都信」更严 —— 只信这一张。
+ *
+ * 换证书的取法：
+ *   openssl s_client -connect <broker>:8883 -showcerts </dev/null
+ * 证书到期时间是 2043 年；阿里云若更换中间证书，需要同步更新这里。
+ */
+static const char ALIYUN_IOT_CA_PEM[] =
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIID2TCCAsGgAwIBAgISChIzkI92qYteQlquA8bKhGmRMA0GCSqGSIb3DQEBCwUA\n"
+    "MHcxCzAJBgNVBAYTAkNOMREwDwYDVQQIDAhaaGVqaWFuZzERMA8GA1UEBwwISGFu\n"
+    "Z3pob3UxEzARBgNVBAoMCkFsaXl1biBJb1QxEDAOBgNVBAsMB1Jvb3QgQ0ExGzAZ\n"
+    "BgNVBAMMEkFsaXl1biBJb1QgUm9vdCBDQTAeFw0yMzA3MDQwNzMzMDZaFw00MzA3\n"
+    "MDQwNzMzMDZaMHAxCzAJBgNVBAYTAkNOMREwDwYDVQQIDAhaaGVqaWFuZzERMA8G\n"
+    "A1UEBwwISGFuZ3pob3UxEzARBgNVBAoMCkFsaXl1biBJb1QxFTATBgNVBAsMDElv\n"
+    "VCBQbGF0Zm9ybTEPMA0GA1UEAwwGQWxpeXVuMIIBIjANBgkqhkiG9w0BAQEFAAOC\n"
+    "AQ8AMIIBCgKCAQEAnBzNOcedgkEYiZey6paqMygQ69XznKkVqtfXjLdcjhLAJ+Wf\n"
+    "jlfE22zBemod6mfhlX6IBz80adb5LhIYobTyKLriYjKkv79FNSXNVCRRSKoMERf1\n"
+    "E34o/AWi1O2wIA8XHTL8QJI+BMeyz5drua+BeF8xRF4URh2yFNobEaZ0A70rru45\n"
+    "R8I4jVUmitpPVMDciDGG7v3PKIAIAOa0E1bTHfrUNaAtMKsvXvnemmnP2QvdGoiu\n"
+    "DJ1ExuwTHJ46pgBQSNIzYL2ycLeVq+8xrNnjkwE5WCa1Y8pvYa5n/uuAyAEk5hGx\n"
+    "dRmvr4PuwcCXl0vPD8JOcltjJkHgdjaPG8dY0wIDAQABo2YwZDASBgNVHRMBAf8E\n"
+    "CDAGAQH/AgEAMA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUiqN6snXikulZLpEg\n"
+    "iS5XOjNiLxswHwYDVR0jBBgwFoAUkWHoKi2hDlS1/rYpcT/Ue+aKhP8wDQYJKoZI\n"
+    "hvcNAQELBQADggEBAJWd59EmrJsNK2iRnc0kd+4wXluHh632eMYp3/sFRACfu4+I\n"
+    "X7IcoQVwI0hZ8bzDwG7RpbFW6P6yNxmCq9J7EsCy2q3/DiAr+v/hGW+35p/29pHK\n"
+    "PgvimO1iuIvYWB9YYa8WvL5L8USChUHtrE3g7+HmHjmDKX+vh7oOpUYTQLwEX4Gs\n"
+    "hFiqgPxrSlLNziVaMMUvy7YPp45mDumvURLm+LWPsvRMrk5QLCbqs/AKhj6Hh+oj\n"
+    "xgixI4hC+w/qLEjYhMXIlQcoqjfJi2tzg43RayikVs2MvqWKWqaHuflDg7ASwatK\n"
+    "dNNWM+9UdIXoypP9XYdeNrBpMdZ54mjLgcizUsE=\n"
+    "-----END CERTIFICATE-----";
+
+/**
+ * 把阿里云 IoT 的 CA 挂到 TLS 配置上。
+ *
+ * 默认证书包只认 Mozilla 公共根证书，而阿里云 IoT 用的是私有根证书，
+ * 直接挂默认包会报 "No matching trusted root certificate found"。
+ * 这里在默认包之外额外挂上阿里云自己的中间 CA —— 只多信这一张，
+ * 不比默认包更宽松。
+ *
+ * @param conf mbedtls_ssl_config 指针（由 esp-tls 传入）
+ * @return 成功返回 ESP_OK
+ */
+static esp_err_t aliyun_tls_attach(void *conf)
+{
+#ifdef CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+    /* 先挂默认证书包：公共根证书照常能校验 */
+    esp_err_t ret = esp_crt_bundle_attach(conf);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+#endif
+
+    /* CA 只解析一次，之后每次重连复用。
+       mbedtls_ssl_conf_ca_chain() 只存指针不接管所有权，
+       所以这个结构必须活到 ssl 配置销毁为止 —— 用静态变量最稳。 */
+    static mbedtls_x509_crt aliyun_ca;
+    static bool aliyun_ca_ready = false;
+
+    if (!aliyun_ca_ready) {
+        mbedtls_x509_crt_init(&aliyun_ca);
+        if (mbedtls_x509_crt_parse(&aliyun_ca,
+                                  (const unsigned char *)ALIYUN_IOT_CA_PEM,
+                                  strlen(ALIYUN_IOT_CA_PEM) + 1) != 0) {
+            mbedtls_x509_crt_free(&aliyun_ca);
+            ESP_LOGE(TAG, "阿里云 CA 证书解析失败");
+            return ESP_FAIL;
+        }
+        aliyun_ca_ready = true;
+    }
+
+    mbedtls_ssl_conf_ca_chain((mbedtls_ssl_config *)conf, &aliyun_ca, NULL);
+    ESP_LOGI(TAG, "已挂载阿里云 IoT CA 证书");
+    return ESP_OK;
+}
+
 /* -------------------------------------------------------------------------
  * MQTT 连接管理
  * ---------------------------------------------------------------------- */
@@ -428,11 +515,9 @@ static esp_err_t create_client(void)
         .buffer.out_size = MQTT_BUFFER_SIZE,
     };
 
-#ifdef CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
     if (s_use_tls) {
-        mqtt_cfg.broker.verification.crt_bundle_attach = esp_crt_bundle_attach;
+        mqtt_cfg.broker.verification.crt_bundle_attach = aliyun_tls_attach;
     }
-#endif
 
     s_client = esp_mqtt_client_init(&mqtt_cfg);
     if (s_client == NULL) {

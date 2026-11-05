@@ -35,7 +35,12 @@
   "simulatorPluginLibVersion": {},
   "packOptions": {
     "ignore": [],
-    "include": []
+    "include": [
+      {
+        "type": "file",
+        "value": "config/secret.js"
+      }
+    ]
   },
   "editorSetting": {}
 }

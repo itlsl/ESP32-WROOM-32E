@@ -13,10 +13,30 @@
     </view>
   </view>
 
+  <view class="card akcard">
+    <view class="frow">
+      <text class="flabel">AccessKeyId</text>
+      <input class="inp" value="{{akId}}" placeholder="阿里云 RAM 用户的 AccessKeyId"
+             bindinput="onAkId" />
+    </view>
+    <view class="frow">
+      <text class="flabel">AccessKeySecret</text>
+      <input class="inp" password value="{{akSecret}}" placeholder="不会显示在页面上"
+             bindinput="onAkSecret" />
+    </view>
+    <view class="frow">
+      <view class="btns">
+        <button bindtap="saveAk">保存到本机</button>
+        <button class="sec" bindtap="clearAk">清除</button>
+      </view>
+      <text class="tip {{tipKind}}" wx:if="{{tip}}">{{tip}}</text>
+    </view>
+  </view>
+
   <view class="foot">
-    <text class="fl">AccessKey 写在 config/secret.js 里，不在本页修改。</text>
-    <text class="fl">AccessKeySecret 永远不会显示，也不会上传到任何服务器。</text>
-    <text class="fl">小程序包可被反编译，密钥会随之泄露 —— 要发布给别人用，请改走云函数或自有代理。</text>
+    <text class="fl">AccessKey 只存在这台手机的本地沙箱里，不写进任何文件，不进小程序包，不上传到任何服务器。</text>
+    <text class="fl">AccessKeySecret 永远不会显示，也不会离开本机。</text>
+    <text class="fl">只需要授予 iot:QueryDevicePropertyStatus 与 iot:SetDeviceProperty 两个 action。</text>
   </view>
 
 </view>

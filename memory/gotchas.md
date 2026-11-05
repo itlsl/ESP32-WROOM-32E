@@ -78,3 +78,14 @@
 [2026-10-31] Gotcha: `esp_timer_get_time()` 返回的是**微秒**，当成毫秒用时重试间隔会缩小 1000 倍（5 秒变 5 毫秒，日志刷屏） — Fix: 常量按微秒写，变量名带 `_us` 后缀
 [2026-10-31] Gotcha: 在 `app_main` 的调用链里放 `char buf[4096]` 会**栈溢出**（`CONFIG_ESP_MAIN_TASK_STACK_SIZE=3584`），表现为后续 malloc 时 `Guru Meditation Error ... LoadProhibited` in `tlsf_block_size_max`，堆元数据被踩 — Fix: 大缓冲改 `static`（单线程调用点）或减小尺寸；跨任务使用的 static 缓冲要加 mutex
 [2026-10-31] Gotcha: 组件管理器缓存里的 `managed_components/espressif__mqtt` 残缺（只剩 test/，缺 `.component_hash`），构建报 "File .component_hash ... does not exist" — Fix: 把残缺目录移走（别 rm -rf），让构建时重新解压；`dependencies.lock` 会按锁定版本恢复
+
+[2026-11-05] Gotcha: `httpd_resp_set_hdr()` 只存指针、**不拷贝字符串** —— 传栈上局部变量当 Cookie 值，函数返回后缓冲就失效，浏览器收到的 `Set-Cookie` 是空的（而且没有任何报错） — Fix: 这种缓冲一律用 `static`，或者干脆传字符串字面量
+[2026-11-05] Gotcha: 阿里云 IoT 的 broker 用私有根证书「Aliyun IoT Root CA」，不在 Mozilla 公共根证书库里 —— 直接挂 `esp_crt_bundle_attach()` 会在握手时报 `No matching trusted root certificate found`（TCP 和 TLS 握手都成功了，只在校验证书这步挂） — Fix: 写自己的挂载函数，先挂默认包再额外挂阿里云的中间 CA（`CN=Aliyun`，从 `openssl s_client -showcerts` 取）当信任锚；用 `mbedtls_ssl_conf_ca_chain()` 直接设
+[2026-11-05] Gotcha: IDF 证书包的校验是**从链顶往下**查的，只把中间 CA 放进 `CONFIG_MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE` 没用 —— 它查的是「未信任链的第一环的签发者」是不是在包里，也就是要**根证书** — Fix: 别走证书包那条路，用自己的挂载函数把中间 CA 当信任锚
+[2026-11-05] Gotcha: `json_escape()` 越界写 —— `snprintf` 截断时返回的是「本应写入的长度」，控制字符展开成 `\uXXXX` 是 6 个字节却只按 1 字节推进偏移，最后 `dst[o] = '\0'` 写到了缓冲外（64 字节缓冲 + 11 个控制字符即触发，恶意 SSID 可利用） — Fix: 每个分支按实际要写的字节数算边界（转义 2、控制字符 7、普通 2），并用 `snprintf` 的返回值裁剪
+[2026-11-05] Gotcha: 宏定义里放多行 `/* */` 注释，行拼接（反斜杠续行）会让注释吞掉后面的字符串字面量，编译报 `expected identifier or '(' before string constant` — Fix: 注释写在宏外面，宏体内只放字符串
+[2026-11-05] Gotcha: 阿里云 TLS 模式的 `securemode` 写进 clientId 并参与签名 —— 改端口或改 `USE_TLS` 而忘了改 `SECUREMODE`，broker 会直接拒连接（CONNACK 4），看起来像「签名错了」 — Fix: 端口、`USE_TLS`、`SECUREMODE` 三个必须一起改
+
+[2026-11-05] Gotcha: 页面内嵌的 JS 是用 C 字符串拼出来的，编译器不检查 JS 语法 —— 把 `;});` 和 `.catch(...)` 分成两行拼，拼出来是 `;});.catch(`，分号切断 Promise 链，`.catch` 变成以点开头的非法语句，整段 `<script>` 抛 `SyntaxError` **完全不执行**，症状是「按钮点了没反应」，且**服务端日志里连请求都没有**（JS 根本没跑，请求没发出去），极易误判成网络问题或后端拒绝 — Fix: 改完页面跑 `components/web_server/tools/check_page_js.py`（`node --check` 逐段验语法）；排查这类「点了没反应」时先看设备日志里有没有对应请求，没有就是前端 JS 没执行，不是后端问题
+[2026-11-05] Gotcha: 微信小程序里 `require('./secret.js')` 指向一个**不存在**的文件（密钥文件被 gitignore，新克隆仓库没有）会在**启动阶段**抛错 —— `app.js` 的 `onLaunch` 里 require 配置，抛错 = App 根本没注册成功，于是所有页面都报 `Page "pages/index/index" has not been registered yet` —— 看着像 `app.json` 的页面路径写错了，其实是启动崩了，排查方向会被带偏 — Fix: `config/index.js` 用 try/catch 兜住，缺文件按「未配置 AccessKey」处理，程序照常启动；`secret.example.js` 的值留空字符串（留占位文字会被误判成已配置，拿占位符去签名只得到看不懂的报错）
+[2026-11-05] Gotcha: 微信小程序里 `require('./某个新增文件.js')` **运行时找不到**，即使文件明明在磁盘上 —— 开发者工具在编译期扫描 `require()` 生成「模块表」，运行时的 `require` 只查这张表。新增文件在 WSL 路径（9p 协议）下收不到文件变更事件 → 增量编译不重扫依赖图 → 模块表里没有它 → `module 'xxx.js' is not defined`。用 `try { require(...) } catch {}` 兜住只能让程序不崩，**文件仍然拿不到**（`try` 块内的 require 一样读不到）。可靠解法：密钥之类必须存在的东西改存 `wx.storage`，或者在开发者工具里「清缓存 → 全部清除」强制重扫依赖图

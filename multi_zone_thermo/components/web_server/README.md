@@ -8,31 +8,79 @@
 
 页面内容按当前状态自动切换，客户端不需要区分。
 
+**除配网页外，所有页面与接口都要先登录** —— 这台设备能直接吸合继电器，
+同一局域网里的任何人都不该能不登录就改加热状态。详见下面「登录与权限」。
+
+## 登录与权限
+
+| 项 | 做法 |
+|----|------|
+| 用户名 | 固定 `admin`（设备只有一套凭据，不区分多用户） |
+| 口令 | 出厂初始 `123456`，登录后在「设置 → 管理密码」改掉 |
+| 口令存储 | NVS `mzt_auth`/`pwd`，只存 **SHA-256 十六进制**，不存明文 |
+| 初始口令标记 | NVS `mzt_auth`/`def`，口令还是初始值时为 1 —— 主面板顶部显示橙色横幅催用户改 |
+| 会话 | 内存里最多 4 条，token = `esp_random()` 的 16 字节 hex，有效期 7 天，**设备重启即失效** |
+| 会话 Cookie | `mzt_sid=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800` |
+| 登录失败锁定 | 连续 5 次失败锁 30 秒，避免有人在线上穷举口令 |
+| 改密码 | **不需要旧密码** —— 已登录本身证明了身份；改完**全部会话作废**（含当前），要重新登录 |
+| 密码框 | 所有密码输入框（登录页、改密码页、WiFi 配网页、阿里云设备密钥）右侧都有「显示 / 隐藏」按钮，方便核对长密码和特殊字符 |
+
+- **`HttpOnly`**：脚本读不到会话令牌，XSS 偷不走。
+- **`SameSite=Strict`**：跨站请求根本不会带上 Cookie —— 这是 CSRF 的主防线。
+- **写操作一律 POST**：GET 会被浏览器预取、图片标签、跨站表单触发，
+  那是一条不需要任何凭据就能远程操控加热器的路。
+- **设备密钥不回显**：`GET /api/aliyun` 只回 `pk` / `dn` / `configured` / `ds_set`。
+  密钥回显等于把一份能远程操控加热器的凭据送到任何打开这个页面的人眼前。
+  要改密钥就重新粘贴一次，留空表示沿用已保存的那份。
+- **配网模式（设备自己在开热点）下不给登录**：
+  备用热点是开放网络，谁都能连上来，而初始口令是公开的 —— 放开登录等于把加热器交出去。
+  配网时也不需要登录，配网页不归登录管。
+- **改密码不校验旧口令，代价由「作废全部会话」兜底**：
+  不校验旧口令之后，**会话就成了唯一的身份凭证**。
+  所以改完口令必须把所有人（包括机主自己）一起踢出登录页 ——
+  万一口令被别人改掉，机主下次操作会被弹回登录页，立刻就能发现异常。
+  这是用「改完要重新登录一次」换「忘记旧密码也能改」。
+
 ## 路由表
+
+免登录：`/login`、`/logout`、`/api/auth`。
+配网模式下额外免登录：`/`（只给配网页）、`/wifi-setup`、`/wifi`、`/api/scan`、`/api/status`。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/` | 按状态返回：配网页 / 连接中页 / 成功页 / 主面板 |
+| GET | `/` | 按状态返回：配网页 / 连接中页 / 成功页 / 主面板。**配网模式下只返回配网页** |
+| GET | `/login` | 登录页（用户名 admin，初始密码 123456） |
+| POST | `/login` | 提交 `u`、`p`。成功下发会话 Cookie；配网模式下拒绝 |
+| GET | `/logout` | 退出登录，作废当前会话并跳回登录页 |
+| GET | `/password` | 修改管理密码页 |
+| POST | `/api/password` | 提交 `new1` 改口令（不需要旧口令）。改完**全部会话作废**，需重新登录 |
+| GET | `/api/auth` | JSON：`default_password`（是否仍是初始口令）、`logged_in` |
 | GET | `/settings` | 设置页（主面板齿轮按钮的落点）：最高温度上限 + 各功能入口 |
 | GET | `/debug` | 继电器调试页：进入时弹确认框（确定后关闭整机温控），每路一个开关按钮，无「恢复自动」（重新打开整机开关即退出调试）。未启用的温室只显示「未启用」，不给按钮 |
 | GET | `/zones` | 「启用的温室」页：6 行「温室N + 状态药丸（已启用/未启用）」，点一下立即生效 |
+| GET | `/hyst` | 「模式回差」页：自动 / 制热 / 节能三个回差，0~10℃、精度 0.1℃ |
 | GET | `/timer` | 定时设置页：列表 + 添加（开关整机 / 每天或指定星期 / 时分秒），带「1 分钟后测试」。**入口只在主面板「温室配置」页签内** |
 | POST | `/wifi` | 提交 WiFi 凭据（`ssid`、`password`） |
 | GET | `/wifi-setup` | 「切换 WiFi」入口，返回配网页面 |
 | GET | `/wifi-cancel` | 放弃切换，302 跳回 `/settings`（配网页从设置页进来） |
 | GET | `/api/status` | JSON：页面状态、各温区温度与加热状态、是否启用（`en`）、目标温度、目标温度上限（`maxt`）、模式、开关、连接状态、SSID、IP、MQTT 状态、最后断线原因、每路手动接管状态 |
 | GET | `/api/scan` | JSON：附近热点列表（`scanning` 为 true 表示还在扫） |
-| GET | `/api/target?value=25` | 设置整机目标温度（-10 ~ 上限，只取整数） |
-| GET | `/api/maxt?value=40` | 设置目标温度上限（0~100，只取整数），调低时目标一起降下来 |
-| GET | `/api/mode?mode=0\|3\|5` | 设置模式，只接受 0 自动 / 3 制热 / 5 节能 |
-| GET | `/api/power?on=1\|0` | 整机温控总开关 |
-| GET | `/api/relay?zone=1&state=0` | 手动接管某路继电器（调试用）：zone 1~6，state 0 自动 / 1 强制开 / 2 强制关；zone=0 表示全部路。**未启用的温室返回 400** |
-| GET | `/api/zones?mask=63` | 设置启用哪些温室：位掩码，bit0~bit5 = 温室1~6，取值 0~63。0 合法（一路都不用） |
+| POST | `/api/target` | 提交 `value`：设置整机目标温度（-10 ~ 上限，只取整数） |
+| POST | `/api/maxt` | 提交 `value`：设置目标温度上限（0~100，只取整数），调低时目标一起降下来 |
+| POST | `/api/mode` | 提交 `mode`：设置模式，只接受 0 自动 / 3 制热 / 5 节能 |
+| POST | `/api/power` | 提交 `on`：整机温控总开关 |
+| POST | `/api/relay` | 提交 `zone`、`state`：手动接管某路继电器（调试用）：zone 1~6，state 0 自动 / 1 强制开 / 2 强制关；zone=0 表示全部路。**未启用的温室返回 400** |
+| POST | `/api/zones` | 提交 `mask`：设置启用哪些温室：位掩码，bit0~bit5 = 温室1~6，取值 0~63。0 合法（一路都不用） |
 | GET | `/api/timer` | JSON：定时任务列表 + 设备当前时间 + 是否已校时（`valid`） |
-| GET | `/api/timer/add?on=1&hour=8&min=30&sec=0&days=127` | 添加定时：`on` 1 开机 / 0 关机，`days` 是星期位掩码（bit0=周日…bit6=周六，127=每天）。**下一轮周期上报带到云端** |
-| GET | `/api/timer/del?index=0` | 删除第 index 条定时 |
-| GET | `/api/timer/toggle?index=0&en=1` | 启用 / 停用第 index 条定时 |
+| POST | `/api/timer/add` | 提交 `on`、`hour`、`min`、`sec`、`days`：添加定时。`on` 1 开机 / 0 关机，`days` 是星期位掩码（bit0=周日…bit6=周六，127=每天）。**下一轮周期上报带到云端** |
+| POST | `/api/timer/del` | 提交 `index`：删除第 index 条定时 |
+| POST | `/api/timer/toggle` | 提交 `index`、`en`：启用 / 停用第 index 条定时 |
+| GET | `/api/aliyun` | JSON：`pk`、`dn`、`configured`、`ds_set`。**不含设备密钥** |
+| POST | `/api/aliyun` | 提交 `pk`、`dn`、`ds` 保存三元组，`ds` 留空表示沿用已保存的那份 |
 | GET/HEAD | `/*` | captive portal 兜底：未注册路径 302 到 `192.168.4.1` |
+
+未登录访问页面 → `302` 跳 `/login`；未登录访问 `/api/*` → `401 {"ok":false,"error":"unauthorized"}`，
+前端据此跳登录页。
 
 ## 对外接口
 
@@ -46,18 +94,39 @@ void      web_server_set_target(float target);
 float     web_server_get_target(void);
 ```
 
+会话与口令在 `web_auth.h` 里，与本组件同目录。
+
 ## 依赖
 
-`esp_http_server` / `esp_netif` / `wifi_prov` / `aliyun_mqtt` / `zone_ctrl` / `scheduler`。
+`esp_http_server` / `esp_netif` / `wifi_prov` / `aliyun_mqtt` / `zone_ctrl` / `scheduler` / `nvs_flash` / `mbedtls`。
 **数据全部来自 `zone_ctrl`，本组件只读不存**（定时任务除外，存在 `scheduler` 里）。
 
 ## 关键约束
 
 - **路由条数受 `max_uri_handlers` 限制**：超了注册返回 `ESP_ERR_HTTPD_HANDLERS_FULL`，
   而启动流程用的是 `ESP_ERROR_CHECK` → `abort()` → 复位 → 再注册失败 → **重启循环**。
-  现在是 24，**加路由时必须同步调大**。
+  现在是 40，**加路由时必须同步调大**。
+- **加新页面必须挂上 `require_login()`**：这是唯一的门禁入口，漏一个就等于开后门。
+  新写的写接口一律用 POST。
+- **改完页面 HTML 必须跑 `python3 tools/check_page_js.py`**：
+  页面里的 JS 是用 C 字符串拼出来的，编译器不检查 JS 语法。
+  拼错一个分号，编译照样通过，运行时整段 `<script>` 直接抛 `SyntaxError` 不执行 ——
+  表现是「按钮点了没反应」，而且**服务端日志里连请求都没有**（根本没发出去），
+  很容易误判成网络问题或后端拒绝。
+  典型错法：把 `;});` 和 `.catch(...)` 分成两行拼，拼出来是 `;});.catch(`，
+  分号把 Promise 链切断，`.catch` 变成一条以点开头的非法语句。
+  脚本会同时检查源码里的页面和设备实际返回的页面（`--live`）。
+- **`httpd_resp_set_hdr()` 只存指针、不拷贝字符串**：传进去的缓冲必须活到响应发出去为止。
+  栈上局部变量会在函数返回时就失效，浏览器收到的是空的头（踩过一次：Set-Cookie 一直是空的）。
 - **表单必须做 URL 解码**：前端用 `encodeURIComponent` 编码，
   密码里的特殊字符不解码就是错密码（`%XX` → 字符、`+` → 空格）。
+- **取请求体参数用 `body_get()`，不能复用 `form_get()` 的子串匹配**：
+  `form_get()` 是 `strstr` 找子串，查 `"on="` 会命中 `"days="` 里的 `"on="`，取到错的值。
+  `body_get()` 先按 `&` 分段再逐段比对参数名。
+- **`json_escape()` 的边界必须按每个分支实际要写几个字节算**：
+  控制字符展开成 `\uXXXX` 是 6 个字节，而 `snprintf` 截断时返回的是「本应写入的长度」，
+  直接加到偏移上会算出越界的下标，最后那句 `dst[o] = '\0'` 就是越界写。
+  恶意 SSID 只要带几个控制字符就能触发。
 - **`/api/scan` 一次只扫一轮**：结果由标志位交接，不能每次 GET 都重启扫描，
   否则前端永远拿到空列表。
 - **captive portal 靠通配路由**：需要 `cfg.uri_match_fn = httpd_uri_match_wildcard`，
@@ -68,10 +137,9 @@ float     web_server_get_target(void);
 - **手动接管继电器要走 `zone_ctrl`，不能直接碰 `relay`**：
   温控判定每 2 秒刷一次继电器，绕过 `zone_ctrl` 的手动状态会被立刻覆盖掉。
 - **进 `/debug` 先确认再动手**：挡板上的「确定」会查一次 `/api/status`，
-  整机开着就发 `/api/power?on=0` 关掉，本来就关着则不发。
+  整机开着就发 `/api/power`（`on=0`）关掉，本来就关着则不发。
   挡板没点掉之前不启动 `load()` 轮询，页面不会先去动继电器。
-  整机开关的状态仍可从主面板或 APP 改回来，调试页不提供「恢复开机」。
-  **重新打开整机开关（`/api/power?on=1`）就是退出调试的动作**：
+  **重新打开整机开关（`/api/power` `on=1`）就是退出调试的动作**：
   `zone_ctrl` 在「关→开」跳变时会清掉全部手动接管，网页层不用管这件事。
 - **HTML 必须带 `Cache-Control: no-store`**：固件一更新，浏览器手里还留着旧 HTML，
   点按钮时执行的还是旧脚本 —— 表现为「点了没反应」「跳到旧页面」「按钮错位」，
@@ -96,9 +164,9 @@ float     web_server_get_target(void);
 - **温度上限以 `zone_ctrl` 为准**：网页只负责把 `+` 置灰和拦截超出上限的请求，
   `/api/target` 的上限也是现读 `zone_ctrl_get_max_target()`，不写死数字 ——
   否则网页改高上限后又被写死的 60 挡住。云端下发走同一个 setter，同样被截断。
-- **取整数查询参数要用 `query_int()`，不能复用 `query_float()`**：
-  `query_float()` 是 `strstr` 找子串，查 `"s="` 会命中 `"days="` 里的 `"s="`，
-  取到错的值。`query_int()` 先在 query 前补一个 `&` 再按 `&key=` 精确匹配。
+- **前端拼 HTML 的字段要过 `esc()`**：主面板 / 温室 / 调试三处把温室名拼进 `innerHTML`，
+  `esc()` 转义 `& < > " '` 六个字符。温室名目前是后端硬编码的「温室N」，不可控；
+  一旦支持自定义温室名，没有 `esc()` 就是存储型 XSS。
 - **每个 handler 都要打请求日志**（`log_req()`，带 Referer）：网页交互的问题只能靠这个定位。
   httpd 自带的请求日志是 DEBUG 级，而本项目 `CONFIG_LOG_MAXIMUM_LEVEL=3`（INFO），
   `esp_log_level_set()` 也救不回来 —— 编译期就被裁掉了，只能自己打。
@@ -110,9 +178,26 @@ float     web_server_get_target(void);
   socket 耗尽时表现是 `httpd_accept_conn: error in accept (23)`（EMFILE），
   新连接直接被拒，页面看着像「网站打不开」。
 
+## 已知限制
+
+- **备用热点（断网 30 秒自动开的那张）没有密码**：`wifi_prov` 的 SoftAP 是开放网络。
+  配网模式下不给登录，所以拿到控制权有限；但设备仍可被改连到别人的热点（劫持流量）。
+  彻底解决要动 `wifi_prov`：给备用热点生成随机密码并显示在屏幕上。
+- **HTTP 是明文**：会话 Cookie 与口令在局域网里是明文传输的。
+  局域网的威胁模型下可接受；要上公网得给 httpd 配自签证书。
+- **初始口令 `123456` 是公开的**：拿到设备 IP 的人都能登录，直到用户改掉。
+  页面会一直催，但挡不住不读提示的人。
+- **改完密码忘了就回不来**：没有「找回口令」通道（没有邮箱、没有备用口令）。
+  唯一的办法是 `idf.py erase-flash` 把 flash 整个擦掉 —— 但 NVS 里的一切都会没：
+  WiFi 配置、阿里云三元组、定时任务、口令，全要重来。
+  要根治得加一条物理兜底（比如长按某个按键重置成初始口令），目前没有。
+
 ## 相关文件
 
 | 文件 | 内容 |
 |------|------|
-| `web_server.c` | 页面状态机、路由表、HTML/CSS/JS、JSON 接口 |
+| `web_server.c` | 页面状态机、路由表、HTML/CSS/JS、JSON 接口、登录门禁 |
+| `web_server_auth.c` | 会话表、口令哈希与比对、登录失败锁定 |
+| `include/web_auth.h` | 会话与口令的对外接口 |
 | `include/web_server.h` | 对外接口与路由说明 |
+| `tools/check_page_js.py` | 页面内嵌 JS 的语法检查（改完页面必跑） |

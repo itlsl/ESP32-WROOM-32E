@@ -104,6 +104,9 @@ Page({
   onShow: function () {
     var self = this;
 
+    /* 用户可能刚在「云端接入」页填了 AccessKey，切回来要立刻反映出来 */
+    this.setData({ configured: config.configured });
+
     this._stop();
     this._fetch();
     this._timer = setInterval(function () {
