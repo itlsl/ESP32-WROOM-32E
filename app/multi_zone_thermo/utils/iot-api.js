@@ -11,6 +11,7 @@
 var request = require('./aliyun-request.js');
 var props = require('./props.js');
 var config = require('../config/index.js');
+var auth = require('./auth.js');
 
 /**
  * 拼上设备定位参数。
@@ -31,25 +32,72 @@ function withDevice(params) {
 }
 
 /**
+ * 读一次设备属性快照（不做认证检查）。
+ *
+ * 只有认证流程自己用 —— 它要读 authOk，而它自己正是认证这件事。
+ *
+ * @returns {Promise<object>} 解析后的内部状态
+ */
+function querySnapshotRaw() {
+  return request.request('QueryDevicePropertyStatus', withDevice({}))
+    .then(function (body) {
+      var snap = props.parseSnapshot(body);
+      /* 设备重启后认证就失效了，快照里 authOk 会变回 false —— 在这里同步，
+         免得拿着一份过期的登录状态继续显示数据。 */
+      auth.onSnapshot(snap);
+      return snap;
+    });
+}
+
+/**
  * 读一次设备属性快照。
+ *
+ * 未登录不让读：小程序是整个锁住的，看温度也要先登录。
  *
  * @returns {Promise<object>} 解析后的内部状态
  */
 function querySnapshot() {
-  return request.request('QueryDevicePropertyStatus', withDevice({}))
-    .then(props.parseSnapshot);
+  return auth.ensure().then(querySnapshotRaw);
+}
+
+/**
+ * 下发口令哈希做云端认证。
+ *
+ * 走的是 authPwd 属性，值是 "<随机串>:<口令哈希>"。
+ * 随机串是这次尝试的凭据：设备会把结果**连着随机串**报回来，
+ * 小程序只认领带自己随机串的那一条 —— 否则会读到上一次尝试
+ * 留在云端的旧结果（阿里云的属性入库比 MQTT 投递慢一拍，
+ * 光靠「结果变了没」判断不可靠）。
+ *
+ * 这条**不能**经过写操作那道认证门禁 —— 门禁拦的就是没认证的下发，
+ * 认证自己得先能过去。
+ *
+ * @param {string} digest 口令的 SHA-256 十六进制
+ * @param {string} token  本次尝试的随机串
+ * @returns {Promise<object>} 阿里云响应体
+ */
+function setAuthDigest(digest, token) {
+  return request.request('SetDeviceProperty', withDevice({
+    Items: props.buildItems({ authPwd: { v: token + ':' + digest, type: 'text' } })
+  }));
 }
 
 /**
  * 下发属性设置。
  *
+ * 下发前先确保已通过云端认证：没认证的话设备会整条拒绝，
+ * 而平台照样返回「成功」—— 不拦住的话界面会显示改了、其实没改。
+ * 没认证时会弹登录页，登录成功后这里接着往下走。
+ *
  * @param {object} items 属性表，形如 { targetTemp: { v: 28, type: 'float' } }
  * @returns {Promise<object>} 阿里云响应体
  */
 function setProperties(items) {
-  return request.request('SetDeviceProperty', withDevice({
-    Items: props.buildItems(items)
-  }));
+  return auth.ensure().then(function () {
+    return request.request('SetDeviceProperty', withDevice({
+      Items: props.buildItems(items)
+    }));
+  });
 }
 
 /**
@@ -157,6 +205,8 @@ function setSchedule(tasks) {
 
 module.exports = {
   querySnapshot: querySnapshot,
+  querySnapshotRaw: querySnapshotRaw,
+  setAuthDigest: setAuthDigest,
   setProperties: setProperties,
   setTarget: setTarget,
   setPower: setPower,

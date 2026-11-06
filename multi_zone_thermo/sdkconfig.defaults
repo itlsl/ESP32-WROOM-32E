@@ -22,10 +22,10 @@ CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_1=y
 # 设备三元组（ProductKey / DeviceName / DeviceSecret）不入库，
 # 由设备上的设置页录入，存进 NVS。
 CONFIG_MZT_ALIYUN_BROKER="iot-06z00ib7yk3zhca.mqtt.iothub.aliyuncs.com"
-CONFIG_MZT_ALIYUN_PORT=1883
+CONFIG_MZT_ALIYUN_PORT=8883
 # securemode=3 是明文 TCP 直连；改成 2 需要同时把 USE_TLS 置 1
-CONFIG_MZT_ALIYUN_SECUREMODE=3
-CONFIG_MZT_ALIYUN_USE_TLS=0
+CONFIG_MZT_ALIYUN_SECUREMODE=2
+CONFIG_MZT_ALIYUN_USE_TLS=1
 
 # mbedTLS 证书包 —— 阿里云 securemode=2（TLS 直连）时用来校验服务器证书。
 # 明文模式用不到，但留着免得切 TLS 时还要重新改配置。

@@ -9,6 +9,7 @@
 
 var iot = require('../../utils/iot-api.js');
 var props = require('../../utils/props.js');
+var auth = require('../../utils/auth.js');
 
 /**
  * 下发后多久拉一次快照校准（毫秒）。
@@ -138,6 +139,24 @@ Page({
   /** 去「云端接入」页 */
   onCloud: function () {
     wx.navigateTo({ url: '/pages/cloud/cloud' });
+  },
+
+  /** 退出登录：清掉本机存的口令哈希，回到登录页 */
+  onLogout: function () {
+    wx.showModal({
+      title: '退出登录？',
+      content: '退出后需要重新输入设备管理密码才能继续使用。',
+      confirmText: '退出登录',
+      cancelText: '取消'
+    }).then(function (res) {
+      if (!res.confirm) {
+        return;
+      }
+      auth.clear();
+      wx.reLaunch({ url: '/pages/login/login' });
+    }).catch(function () {
+      /* 用户没弹出来就算了 */
+    });
   },
 
   /** 去「继电器调试」页 */

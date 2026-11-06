@@ -7,6 +7,20 @@
   margin-top: 28rpx;
 }
 
+/* 退出登录：选项卡片的最后一项 */
+.logoutbox {
+  padding: 24rpx 32rpx 32rpx 32rpx;
+  border-top: 1rpx solid #f0f0f0;
+}
+
+.logout {
+  margin: 0;
+  background: #f2f2f7;
+  color: #c0392b;
+  font-size: 30rpx;
+  padding: 22rpx 20rpx;
+}
+
 .metacard {
   margin-top: 28rpx;
 }

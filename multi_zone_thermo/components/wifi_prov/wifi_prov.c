@@ -664,6 +664,27 @@ static void switch_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/**
+ * 延时断开 WiFi 并回到配网模式。
+ *
+ * 延时 1.5 秒是给网页的 HTTP 响应留出发送时间 ——
+ * 断开之后手机立刻就访问不到设备了。
+ */
+static void disconnect_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(1500));
+
+    ESP_LOGI(TAG, "断开当前 WiFi 连接，清除凭据，回到配网模式");
+
+    /* 先清凭据再断开：重连任务每秒检查一次「还有没有凭据」，
+       反过来的话，中间那一瞬它可能又把连上了。 */
+    wifi_prov_clear_credentials();
+    esp_wifi_disconnect();
+    enter_provisioning_mode();
+
+    vTaskDelete(NULL);
+}
+
 /* ------------------------------------------------------------------ */
 /* 对外接口                                                             */
 /* ------------------------------------------------------------------ */
@@ -931,6 +952,106 @@ bool wifi_prov_is_provisioned(void)
     }
     wifi_config_t cfg = { 0 };
     return esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0] != '\0';
+}
+
+/**
+ * 清掉已保存的 WiFi 凭据。
+ *
+ * 用于「恢复出厂设置」：清掉之后设备下次启动没有凭据可读，会重新进配网模式。
+ *
+ * 必须连 esp_wifi 自己那份 STA 配置一起清 —— 它也往 flash 里存了一份，
+ * 不清的话 wifi_prov_start() 会把它当成「官方 BLE 配网存的」收编回来，
+ * 设备照样连上旧网络，等于没清。
+ *
+ * 调用后当前连接会断掉，调用方一般紧接着就重启设备。
+ */
+esp_err_t wifi_prov_clear_credentials(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(CREDS_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        nvs_erase_key(h, CREDS_NVS_KEY);
+        nvs_commit(h);
+        nvs_close(h);
+        ESP_LOGI(TAG, "已清除 WiFi 凭据");
+    } else {
+        ESP_LOGW(TAG, "打开 NVS %s 失败: %s", CREDS_NVS_NAMESPACE, esp_err_to_name(err));
+    }
+
+    esp_err_t r = esp_wifi_restore();
+    if (r != ESP_OK) {
+        ESP_LOGW(TAG, "恢复 esp_wifi 默认配置失败: %s", esp_err_to_name(r));
+    }
+
+    return err;
+}
+
+/**
+ * 取已保存的 WiFi 凭据。
+ *
+ * 设备自己存的密码是明文（NVS blob），这里原样取出。
+ * 用来在配网页里显示「连的是哪个网络、密码是什么」——
+ * 用户点已连接的那个网络时要看的就是这个。
+ *
+ * @param ssid          SSID 输出缓冲，可为 NULL
+ * @param ssid_size     SSID 缓冲长度
+ * @param password      密码输出缓冲，可为 NULL
+ * @param password_size 密码缓冲长度
+ * @return true 表示取到了
+ */
+bool wifi_prov_get_credentials(char *ssid, size_t ssid_size,
+                               char *password, size_t password_size)
+{
+    creds_t c;
+    bool ok = false;
+
+    if (creds_load(&c) == ESP_OK && c.ssid[0] != '\0') {
+        ok = true;
+    } else {
+        /* 可能是官方 BLE 配网存的 —— 那份在 esp_wifi 自己的配置里 */
+        wifi_config_t cfg = { 0 };
+        if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0] != '\0') {
+            memset(&c, 0, sizeof(c));
+            strncpy(c.ssid, (const char *)cfg.sta.ssid, sizeof(c.ssid) - 1);
+            strncpy(c.password, (const char *)cfg.sta.password, sizeof(c.password) - 1);
+            ok = true;
+        }
+    }
+
+    if (!ok) {
+        return false;
+    }
+
+    if (ssid != NULL && ssid_size > 0) {
+        strncpy(ssid, c.ssid, ssid_size - 1);
+        ssid[ssid_size - 1] = '\0';
+    }
+    if (password != NULL && password_size > 0) {
+        strncpy(password, c.password, password_size - 1);
+        password[password_size - 1] = '\0';
+    }
+    return true;
+}
+
+/**
+ * 断开当前 WiFi 连接，设备回到配网模式。
+ *
+ * **必须连已保存的凭据一起清掉**：不清的话重连任务会按退避策略把你又连回去
+ * （最长 30 秒一次），「断开」等于没断。
+ * 代价是设备之后没有网络可用 —— 要用手机连它的热点重新配网。
+ *
+ * 断开是延时执行的：调用方的 HTTP 响应必须先发出去，
+ * 因为手机随即就失去与设备的连接。
+ *
+ * @return ESP_OK 表示已安排断开
+ */
+esp_err_t wifi_prov_disconnect(void)
+{
+    if (xTaskCreate(disconnect_task, "wifi_disc", 3072, NULL, 5, NULL) == pdPASS) {
+        return ESP_OK;
+    }
+    ESP_LOGE(TAG, "断开任务创建失败");
+    return ESP_FAIL;
 }
 
 /**

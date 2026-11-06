@@ -103,7 +103,7 @@ function request(action, params) {
   if (!config.configured) {
     return Promise.reject({
       code: 'NOT_CONFIGURED',
-      message: '未配置 AccessKey，请先创建 config/secret.js'
+      message: '未配置 AccessKey，请到「云端接入」页填写'
     });
   }
 

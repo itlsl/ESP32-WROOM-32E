@@ -20,7 +20,10 @@ var PROP = {
   HYST_AUTO: 'hystAuto',
   HYST_HEAT: 'hystHeat',
   HYST_ECO: 'hystEco',
-  SCHEDULE: 'schedule'
+  SCHEDULE: 'schedule',
+  AUTH_PWD: 'authPwd',
+  AUTH_OK: 'authOk',
+  AUTH_SEQ: 'authSeq'
 };
 
 /** 各模式回差（℃）的默认值与可调区间，与固件一致 */
@@ -200,6 +203,17 @@ function parseSnapshot(body) {
     },
     /* 定时任务列表，空数组表示没有 */
     schedule: parseSchedule(map[PROP.SCHEDULE]),
+    /* 设备是否已通过云端认证。设备重启后这个值会变回 false，
+       小程序据此知道要重新认证。属性缺失（云端物模型还没发布 authOk）
+       一律当未认证 —— 那时门禁也没启用，不影响使用。 */
+    authOk: map[PROP.AUTH_OK] === true,
+    /* 设备的云端认证尝试序号。每次认证尝试（成功或失败）都加一，
+       只是个诊断用的计数器。 */
+    authSeq: typeof map[PROP.AUTH_SEQ] === 'number' ? map[PROP.AUTH_SEQ] : 0,
+    /* 设备回读的认证结果，形如 "<小程序这次尝试的随机串>:ok"。
+       小程序靠随机串认领「这次的结果」——
+       只看 authOk 会读到上一次尝试留在云端的旧值。 */
+    authPwd: typeof map[PROP.AUTH_PWD] === 'string' ? map[PROP.AUTH_PWD] : '',
     /* 设备最后一次上报的时间（毫秒时间戳），0 表示没有 */
     updatedAt: newest
   };
@@ -240,6 +254,9 @@ function buildItems(items) {
       text = item.v ? '1' : '0';
     } else if (item.type === 'array') {
       text = JSON.stringify(item.v);
+    } else if (item.type === 'text') {
+      /* 字符串必须带引号，否则拼出来的不是合法 JSON，平台直接拒收 */
+      text = JSON.stringify(String(item.v));
     } else {
       text = String(item.v);
     }

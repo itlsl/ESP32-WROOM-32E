@@ -6,3 +6,44 @@
   display: block;
   margin-top: 8rpx;
 }
+
+/* AccessKey 输入区与上方的信息卡之间留点空隙 */
+.akcard {
+  margin-top: 28rpx;
+}
+
+.inp {
+  width: 100%;
+  font-size: 30rpx;
+  color: #1d1d1f;
+  padding: 16rpx 0;
+}
+
+.btns {
+  display: flex;
+  gap: 20rpx;
+}
+
+.btns button {
+  flex: 1;
+  padding: 22rpx 20rpx;
+}
+
+button.sec {
+  background: #e8e8ed;
+  color: #1d1d1f;
+}
+
+.tip {
+  display: block;
+  margin-top: 16rpx;
+  font-size: 26rpx;
+}
+
+.tip.ok {
+  color: #248a3d;
+}
+
+.tip.err {
+  color: #c0392b;
+}

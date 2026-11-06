@@ -13,6 +13,7 @@
 var iot = require('../../utils/iot-api.js');
 var props = require('../../utils/props.js');
 var config = require('../../config/index.js');
+var auth = require('../../utils/auth.js');
 
 /**
  * 下发后多久去拉一次快照校准（毫秒）。
@@ -104,7 +105,33 @@ Page({
   onShow: function () {
     var self = this;
 
+    /* 用户可能刚在「云端接入」页填了 AccessKey，切回来要立刻反映出来 */
+    this.setData({ configured: config.configured });
+
     this._stop();
+
+    /* 没登录就什么都看不到：先用本机存的口令静默试一次，
+       试不过才把人送去登录页。 */
+    if (!auth.isAuthed()) {
+      auth.trySilent().then(function (ok) {
+        if (ok) {
+          self._start();
+        } else {
+          /* 未登录就不留旧数据：刚才那一屏温度不算数了 */
+          self.setData({ zones: [], hasZones: false, target: null, targetText: '--' });
+          wx.redirectTo({ url: '/pages/login/login' });
+        }
+      });
+      return;
+    }
+
+    this._start();
+  },
+
+  /** 开始轮询 */
+  _start: function () {
+    var self = this;
+
     this._fetch();
     this._timer = setInterval(function () {
       self._fetch();

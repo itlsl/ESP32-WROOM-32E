@@ -31,7 +31,28 @@ clientId<pk>.<dn>deviceName<dn>productKey<pk>timestamp<毫秒>
 阿里云会判定设备时间异常直接拒连接。调用方（`main`）要等 `scheduler_time_valid()`
 再启动本组件。
 
-### 4. topic 必须在 `/sys/` 命名空间里
+### 4. TLS：阿里云用的是私有根证书
+
+连接参数默认走 **TLS 直连**（`MZT_ALIYUN_USE_TLS=1`、`MZT_ALIYUN_PORT=8883`、
+`MZT_ALIYUN_SECUREMODE=2`）。`securemode` 写进 clientId 并参与签名，
+**必须与实际连接方式一致**，改一个就要改全部三个。
+
+阿里云 IoT 的 broker 用的是**私有根证书**「Aliyun IoT Root CA」，
+不在 Mozilla 公共根证书库里 —— 直接挂默认证书包会报
+`No matching trusted root certificate found`，握手直接失败。
+
+本组件的解法：自己写挂载函数 `aliyun_tls_attach()`，
+在默认证书包之外**额外挂上阿里云自己的中间 CA**（`CN=Aliyun`）当信任锚 ——
+broker 的叶子证书就是它签发的，链能验通，而且比默认包更严（只多信这一张）。
+
+证书以 PEM 字符串的形式内嵌在 `aliyun_mqtt.c` 里（`ALIYUN_IOT_CA_PEM`），
+有效期到 2043 年。阿里云若更换中间证书，用下面的命令重新取：
+
+```bash
+openssl s_client -connect <broker>:8883 -showcerts </dev/null
+```
+
+### 5. topic 必须在 `/sys/` 命名空间里
 
 - 上报：`/sys/<pk>/<dn>/thing/event/property/post`
 - 订阅：`/sys/<pk>/<dn>/thing/#`
@@ -112,3 +133,4 @@ NVS，namespace `mzt_aliyun`，三个键：`pk` / `dn` / `ds`。
 - `mbedtls` —— PSA 签名
 - `nvs_flash` —— 凭据存取
 - `esp-tls` —— TLS 模式
+- `esp_crt_bundle` —— 默认证书包（`mbedtls` 组件的一部分）

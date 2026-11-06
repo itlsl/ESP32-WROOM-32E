@@ -50,6 +50,11 @@
       </view>
       <text class="ar">›</text>
     </view>
+
+    <!-- 退出登录：选项的最后一项，用按钮的形式 -->
+    <view class="logoutbox">
+      <button class="logout" bindtap="onLogout">退出登录</button>
+    </view>
   </view>
 
   <!-- 状态 -->

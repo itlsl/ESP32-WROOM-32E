@@ -22,6 +22,7 @@
 | `hystHeat` | float | `zone_ctrl_set_hysteresis(ZONE_MODE_HEAT, v)` |
 | `hystEco` | float | `zone_ctrl_set_hysteresis(ZONE_MODE_ECO, v)` |
 | `schedule` | array\<struct\> | `scheduler_replace_all()` |
+| `authPwd` | text | 云端认证：口令的 SHA-256，**只用来比对，不写进任何状态** |
 
 **只读（设备 → 云端）**
 
@@ -32,6 +33,8 @@
 | `manual1`~`manual6` | int | `zone_ctrl_get_manual(i)`（可写属性也要回读） |
 | `hystAuto` / `hystHeat` / `hystEco` | float | `zone_ctrl_get_hysteresis()`（可写属性也要回读） |
 | `schedule` | array\<struct\> | `scheduler_get_tasks()` |
+| `authOk` | bool | 本次开机是否已通过云端认证 |
+| `authSeq` | int | 云端认证尝试序号，每次尝试（成功或失败）加一 |
 
 ## 为什么 heater 和 manual 要分开
 
@@ -99,6 +102,58 @@ App 写 heater3 = false      「这路别加热了」
 |------|------|
 | `aliyun_thing_init()` | 注册云端下行回调 |
 | `aliyun_thing_report()` | 上报一次全部属性 |
+| `aliyun_thing_set_digest_checker(fn)` | 注册口令哈希校验回调（口令的持有方是 `web_server`） |
+| `aliyun_thing_cloud_auth_reset()` | 作废本次开机的认证（改了管理口令时调） |
+| `aliyun_thing_cloud_gate_enabled()` | 门禁是否已启用 |
+
+## 云端认证（`authPwd` / `authOk`）
+
+小程序走的是阿里云 OpenAPI，**不经过设备的网页**，所以网页那套登录对它无效 ——
+拿到 RAM AK 的人可以直接改目标温度，等于把加热器交出去。
+
+机制：小程序把设备管理口令的 **SHA-256** 当作 `authPwd` 属性下发，设备拿它跟
+NVS（`mzt_auth` / `pwd`）里存的那个哈希比对：
+
+| 比对结果 | 设备做什么 |
+|----------|-----------|
+| 一致 | 记「本次开机已认证」，回读 `authOk=1`，本次开机内放行云端下发 |
+| 不一致 | 整条报文拒绝，回读 `authOk=0`，小程序提示密码错误、重新输入 |
+
+口令哈希与网页登录用的是**同一个值**，所以小程序的密码和网页的密码天然一致，
+不需要维护两份。
+
+### 三条约定
+
+1. **`authPwd` 绝不上报**。一旦回显，AK 持有者一次 `QueryDevicePropertyStatus`
+   就把口令哈希拿走了 —— 那它就是一把能开门的钥匙，门禁等于没有。
+   认证结果用另一个只读属性 `authOk` 表达。
+2. **口令的哈希由 `web_server` 持有**（它才是口令的存储方）。本组件不碰口令，
+   只在 `web_server` 启动时注册一个校验回调。
+3. **门禁在第一次认证成功之后才启用**，并持久化到 NVS（`mzt_cloud` / `gate`）。
+   这样云端物模型还没发布 `authPwd` 属性时，设备行为跟以前完全一样，
+   不会把用户堵死 —— 而且重启后门禁依然生效，光靠「重启设备」绕不过去。
+
+### `authPwd` 回显随机串：让小程序分得清「这次的结果」
+
+认证成功时 `authOk=1` 会**留在云端**。下次有人输错密码时，设备回话还没到
+（约 200ms），小程序读快照读到的就是上次留下的旧值 1 —— 会把「密码错误」
+当成「登录成功」（「随便输什么密码都能登录」就是这么来的）。
+
+光靠「结果变了没」判断也不可靠：阿里云的属性入库比 MQTT 投递慢一拍，
+基准值可能落后一次尝试，上一次尝试的报文这时才落地。
+
+所以小程序下发的是 `"<随机串>:<口令哈希>"`，设备把结果**连着随机串**报回去
+（`authPwd` 回读值变成 `"<随机串>:ok"` 或 `"<随机串>:fail"`）。
+小程序只认领带自己随机串的那一条 —— 这才是这次尝试的可靠结果。
+
+**哈希绝不回显**：`authPwd` 的回读值里只有随机串和 ok/fail，没有口令哈希。
+（实测：快照里 `authPwd` 的 Value 是 `"tok123:ok"`，不含哈希。）
+
+### 认证的有效期
+
+认证状态在内存里，**设备重启即失效**；小程序启动时用本地存的哈希静默重认证，
+用户不用重复输。改了管理口令会作废认证（`web_auth_change_password()` 会调
+`aliyun_thing_cloud_auth_reset()`），小程序必须用新口令重新认证。
 
 ## 依赖
 

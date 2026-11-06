@@ -85,7 +85,7 @@
       <view>更新于 {{updatedAt}}</view>
       <view wx:if="{{stale}}" class="warn">设备可能已离线：{{staleText}} 秒没有新数据</view>
       <view wx:if="{{errorMsg}}">错误：{{errorMsg}}</view>
-      <view wx:if="{{!configured}}">未配置 AccessKey：请在 config/secret.js 里填入</view>
+      <view wx:if="{{!configured}}">未配置 AccessKey：请到「云端接入」页填写</view>
     </view>
     <button class="refresh" bindtap="onRefresh">立即刷新</button>
   </view>

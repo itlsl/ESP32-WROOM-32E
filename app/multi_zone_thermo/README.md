@@ -22,6 +22,7 @@
 | 上限设置 | 目标温度上限 0~100℃，固件按上限执行并回读纠正 |
 | 继电器调试 | 手动接管任意一路的加热继电器，检查接线（对应网页的 `/debug`） |
 | 模式回差 | 单独一页设置自动 / 制热 / 节能三个模式的回差（对应网页的 `/hyst`） |
+| 登录 | 打开小程序先输**设备管理密码**（跟设备网页里那个是同一个）。**不登录就看不到温度、也改不了设置**。密码以 SHA-256 下发给设备做认证，明文不过云 |
 
 各页版式与固件网页一一对应：首页对应 `/`，设置页对应 `/settings`，
 「启用的温室」对应 `/zones`，「模式回差」对应 `/hyst`，「定时设置」对应 `/timer`，
@@ -48,19 +49,22 @@ app/multi_zone_thermo/
 ├── app.js / app.json / app.wxss
 ├── config/
 │   ├── default.js          ProductKey / DeviceName / 实例 ID / 域名（入库）
-│   ├── secret.example.js   AccessKey 配置模板（入库）
-│   ├── secret.js           实际密钥（不入库）
-│   └── index.js            合并上面两份
+│   ├── secret.example.js   AccessKey 配置模板（入库，已废弃，仅留作参考）
+│   ├── secret.js           实际密钥（不入库，已废弃）
+│   └── index.js            合并默认配置 + 读本机沙箱里的 AccessKey
 ├── cloud/
 │   └── tsl.json            云端物模型定义，控制台可导入
 ├── utils/
 │   ├── sha1.js             零依赖 SHA-1 / HMAC-SHA1（小程序没有 crypto）
+│   ├── sha256.js           零依赖 SHA-256（算设备管理口令的哈希）
+│   ├── auth.js             云端认证：口令哈希的本地存取、认证流程
 │   ├── aliyun-sign.js      阿里云 RPC 签名
 │   ├── aliyun-request.js   拼 URL、发请求、统一错误处理
-│   ├── iot-api.js          读快照 / 下发属性
+│   ├── iot-api.js          读快照 / 下发属性（写操作前先过认证）
 │   └── props.js            属性常量、快照解析、下发拼装
 ├── pages/
 │   ├── index/              首页（实时数据 + 温室配置）
+│   ├── login/              登录页（设备管理密码）
 │   ├── zones/              启用的温室
 │   ├── timer/              定时设置
 │   ├── settings/           设置
@@ -78,11 +82,25 @@ app/multi_zone_thermo/
 
 ### 4.1 填 AccessKey
 
-编辑 `config/secret.js`，把 `accessKeyId` / `accessKeySecret` 换成 RAM 用户的值。
+**在小程序里填，不要填文件。**
 
-> `secret.js` 已被仓库根的 `.gitignore` 挡住，不会进版本库。
-> 如果是新克隆的仓库，这个文件不存在，先 `cp config/secret.example.js config/secret.js` ——
-> 小程序的 `require` 是编译期静态解析的，**缺这个文件会直接编译失败**，不是运行时才报错。
+打开小程序的「**云端接入**」页 → 填 `AccessKeyId` 和 `AccessKeySecret` → 点「保存到本机」。
+密钥存在小程序的本地沙箱（`wx.storage`）里，只在这台手机上，**不写进任何文件**。
+
+这样做的两个原因：
+
+1. **不进小程序包**。小程序包可被反编译，密钥在里面等于公开。
+   存沙箱里就只在本机，也不用再依赖 `config/secret.js` 这个文件。
+2. **不依赖「文件在不在」**。微信开发者工具在编译期生成「模块表」，
+   `require('./secret.js')` 的目标必须在那张表里。
+   新增的文件在 WSL 路径下（`\\wsl.localhost\...`，9p 协议）不一定触发
+   依赖重扫，运行时就会报 `module 'config/secret.js' is not defined`，
+   哪怕文件明明就在那儿。存沙箱没有这个问题。
+
+> 老的 `config/secret.js` 仍然支持（文件在模块表里时会自动把它搬进沙箱），
+> 但**不要再依赖它**。它已被仓库根的 `.gitignore` 挡住，不会进版本库。
+
+在阿里云 RAM 里给这个用户授两个 action 就够：
 
 在阿里云 RAM 里给这个用户授两个 action 就够：
 
@@ -105,9 +123,24 @@ iot:SetDeviceProperty
 node tools/verify-api.js     # 返回的 PropertyStatusInfo 为空就是没定义
 ```
 
-`cloud/tsl.json` 是这份产品的物模型定义（27 个属性，与固件
-`components/aliyun_thing/aliyun_thing.c` 一一对应，属性清单见第 7 节），可在控制台
-「功能定义 → 导入物模型」导入后点「发布上线」。导入后设备下一轮上报（≤5 秒）就会有数据。
+`cloud/tsl.json` 是这份产品的物模型定义（30 个属性，与固件
+`components/aliyun_thing/aliyun_thing.c` 一一对应，属性清单见第 7 节）。
+
+**物模型改了用脚本同步到云端，不用进控制台**：
+
+```bash
+node tools/update-thing-model.js            # 备份 → 导入 cloud/tsl.json → 发布上线 → 回读校验
+node tools/update-thing-model.js v1.0.3     # 指定发布版本号
+node tools/update-thing-model.js --check    # 只看云端现在是什么，不改
+```
+
+它做的是控制台「产品 → 功能定义 → 导入物模型 → 发布上线」那三步：
+`GetThingModelTsl`（先备份，改坏了能还原）→ `ImportThingModelTsl` → `PublishThingModel`
+→ 回读确认。需要的 RAM 权限是 `iot:GetThingModelTsl` / `iot:ImportThingModelTsl` /
+`iot:PublishThingModel`。
+
+> **不发布等于没改**：云端只认已发布的物模型。新加的属性没发布之前，
+> 平台会把它整个拒掉（`iot.prod.QueryPropertyNotFound`）。
 
 ### 4.4 导入开发者工具
 
@@ -124,8 +157,9 @@ node tools/verify-api.js     # 返回的 PropertyStatusInfo 为空就是没定�
 # 离线自检：确认签名实现与阿里云官方文档逐字符一致（不需要任何密钥）
 node tools/check-signature.js
 
-# 真实验证：用 config/secret.js 里的 AccessKey 打一次阿里云接口，确认能拿到设备属性
-node tools/verify-api.js
+# 真实验证：打一次阿里云接口，确认能拿到设备属性
+#   AccessKey 从环境变量读，或从 config/secret.js 读（两者都没有会提示）
+ALIBABA_CLOUD_ACCESS_KEY_ID=xxx ALIBABA_CLOUD_ACCESS_KEY_SECRET=yyy node tools/verify-api.js
 ```
 
 `verify-api.js` 会依次试几种「规范化查询串」的写法并告诉你阿里云接受哪一种。
@@ -140,9 +174,10 @@ node tools/verify-api.js
 |------|------|------|
 | 首页 · 实时数据 | `pages/index` | 各温室实测温度、加热中 / 传感器异常 / 已达标徽标；4 秒轮询一次 |
 | 首页 · 温室配置 | `pages/index` | 目标温度加减、整机温控总开关、运行模式、定时设置入口 |
+| 登录 | `pages/login` | 用户名固定 `admin`（与网页相同），密码是设备管理密码。密码框右侧有「显示 / 隐藏」按钮。**不登录就进不去**：主页启动时先静默认证，试不过就跳这页 |
 | 启用的温室 | `pages/zones` | 6 行开关，点一下立即生效（未启用的路不参与温控） |
 | 定时设置 | `pages/timer` | 新增 / 删除 / 启停，最多 8 条 |
-| 设置 | `pages/settings` | 最高温度上限加减、各功能入口、立即刷新 |
+| 设置 | `pages/settings` | 最高温度上限加减、各功能入口、立即刷新、**退出登录**（清掉本机存的口令哈希，回到登录页） |
 | 模式回差 | `pages/hyst` | 设置自动 / 制热 / 节能三个模式的回差（0~10℃，步进 0.1℃） |
 | 云端接入 | `pages/cloud` | 只读展示 AccessKey 与设备标识 |
 | 继电器调试 | `pages/debug` | 手动接管各路加热继电器（对应网页的 `/debug`） |
@@ -201,12 +236,14 @@ node tools/verify-api.js
 | `pollIntervalMs` | `4000` | 轮询间隔。设备每 5 秒上报一次，快照滞后最多 5 秒 |
 | `requestTimeoutMs` | `10000` | 单次请求超时 |
 
-`config/secret.js`（**不入库**）：
+AccessKey 存在**小程序的本地沙箱**（`wx.storage`）里，在「云端接入」页填一次：
 
 | 配置 | 说明 |
 |------|------|
 | `accessKeyId` | RAM 用户的 AccessKeyId |
 | `accessKeySecret` | RAM 用户的 AccessKeySecret |
+
+只在这台手机上，不写文件、不进小程序包、不进版本库。
 
 ---
 
@@ -228,8 +265,44 @@ node tools/verify-api.js
 | `hystHeat` | float | 制热模式回差（℃），0~10，精度 0.1 |
 | `hystEco` | float | 节能模式回差（℃），0~10，精度 0.1 |
 | `schedule` | array | 定时表，最多 8 条，到点开关整机温控 |
+| `authPwd` | text | 云端认证：设备管理口令的 SHA-256（小程序下发，设备只比对不回显） |
+| `authOk` | bool | 本次开机是否已通过云端认证（设备上报） |
+| `authSeq` | int | 云端认证尝试序号，每次尝试（成功或失败）加一（设备上报） |
 
-物模型一共 27 个属性，`cloud/tsl.json` 就是这份定义，可直接在控制台导入。
+物模型一共 30 个属性，`cloud/tsl.json` 就是这份定义，可直接在控制台导入。
+
+### 7.1 登录（云端认证）
+
+小程序走阿里云 OpenAPI，**不经过设备的网页**，网页那套会话登录对它无效 ——
+拿到 RAM AK 的人可以直接改目标温度。
+
+所以小程序要改设置时得先提交**设备管理密码**：
+
+```
+小程序输入口令 → 算 SHA-256 → 作为 authPwd 属性下发
+  → 设备跟 NVS 里那个哈希比对
+     一致   → 记「本次开机已认证」，回读 authOk=1，本次开机内放行云端下发
+     不一致 → 整条拒绝，回读 authOk=0，小程序提示密码错误、重新输入
+```
+
+- 两边比的是**同一个**哈希（NVS `mzt_auth`/`pwd`），所以密码天然一致，不用维护两份。
+- **明文不过云**：下发的是 SHA-256，密码本身只在手机和设备上。
+- **有效期到设备重启为止**：设备重启后认证失效，小程序下一次读数据时发现
+  `authOk=false`，就把人送回登录页。改了设备网页上的密码之后，这里要重新输入一次。
+- **判定结果靠随机串，不能只看 `authOk`**：认证成功时 `authOk=1` 会留在云端，
+  下次输错密码时，设备回话还没到（约 200ms），读到的就是上次留下的旧值 1 ——
+  会把「密码错误」当成「登录成功」（「随便输什么都能登录」就是这么来的）。
+  所以小程序下发的是 `"<随机串>:<口令哈希>"`，设备把结果**连着随机串**报回去
+  （`authPwd` 回读值变成 `"<随机串>:ok"` 或 `"<随机串>:fail"`），
+  小程序只认领带自己随机串的那一条。**哈希绝不回显**。
+- **门禁在小程序这边是整个应用的**：读和写都走 `utils/iot-api.js` 的
+  `ensure()` —— 未登录一律 `redirectTo` 到登录页，所以**没登录连温度都看不到**。
+  主页启动时先用本机存的口令静默认证一次，成功就直接进（不用每次都输），
+  试不过才跳登录页。
+
+> **`authPwd` / `authOk` 这两个属性要先发布到云端**
+> （`node tools/update-thing-model.js` 一条命令搞定，见 4.3 节）。
+> 没发布之前：门禁没启用，小程序其它功能照常，只有登录会失败。
 
 下发的值格式有两条硬规矩（写在 `utils/props.js`）：
 
@@ -253,18 +326,46 @@ node tools/verify-api.js
    定时页只显示本机时间作为参考。
 5. **AccessKeySecret 会打进小程序包**。小程序包可被反编译，等于把这组密钥公开。
    自用场景可以接受；要发布的话请走第 10 节的代理方案。
-6. **没插传感器的通道显示 `--` 与「传感器异常」徽标**。固件识别出开路时上报 `-99` 哨兵值，
+   **这把 AK 已经泄漏过**：仓库的 git 历史里提交过真实密钥（引入于 `03364c1`），
+   `main` 分支的 tip 上还带着。必须在阿里云 RAM 控制台**禁用并轮换**这对 AK，
+   并清掉 git 历史（`git filter-repo`）。该 AK 有 `iot:SetDeviceProperty` 权限，
+   泄漏等于把加热目标温度的控制权交出去。
+   轮换后请把新 AK 填进小程序的「云端接入」页（存在本机沙箱里）。
+6. **小程序的读和写都要过设备口令**。网页那套会话登录对小程序无效（它走阿里云云端），
+   所以小程序自己提交**设备管理密码**的 SHA-256 给设备认证（见第 7.1 节）。
+   小程序这边是整个锁住的：不登录连温度都看不到。
+   但**门禁只在设备上管写** —— 阿里云的属性快照对任何有 AK 的人一直可读，
+   拿到 AK 的人绕过小程序直接调 `QueryDevicePropertyStatus` 照样能看温度。
+   要收紧就给 RAM 用户只授 `iot:QueryDevicePropertyStatus` + `iot:SetDeviceProperty` 两个 action，
+   不要给 `AliyunIOTFullAccess`。
+   另外：**设备密码还在用初始值 `123456` 时，门禁等于没有** —— 那个口令是公开的。
+   小程序不会因此拒绝登录，但应该在设备网页上先把密码改掉。
+7. **没插传感器的通道显示 `--` 与「传感器异常」徽标**。固件识别出开路时上报 `-99` 哨兵值，
    小程序把它当没有读数（`utils/props.js` 里的 `TEMP_INVALID_C` 门槛），温度显示 `--`，
    徽标显示红色的「传感器异常」而不是「已达标」—— 后者会误导用户以为这路正常。
    该路同时不参与加热判定。web 端行为一致。
-7. **云端温度曲线会有 `-99` 尖刺**。没插传感器的通道每轮都上报哨兵值，
+8. **云端温度曲线会有 `-99` 尖刺**。没插传感器的通道每轮都上报哨兵值，
    控制台曲线上看得到。将来做曲线功能时要过滤掉 `<= -50` 的点。
-8. **回差设置依赖云端物模型已发布**。`hystAuto` / `hystHeat` / `hystEco` 是后加的三个属性，
+9. **回差设置依赖云端物模型已发布**。`hystAuto` / `hystHeat` / `hystEco` 是后加的三个属性，
    云端没导入并发布新物模型之前，设备上报的这三个值会被平台丢掉，
    小程序设置页读不到就显示默认值（自动 1.0 / 制热 0.5 / 节能 2.0），也写不进去 ——
    写的时候平台会回 `iot.prod.QueryPropertyNotFound`，
    界面提示「云端物模型里没有这个属性，请在控制台导入并发布 cloud/tsl.json」。
    局域网网页不受影响（直连设备）。
+10. **登录依赖云端物模型已发布 `authPwd` / `authOk`**。这两个属性是后加的，
+    云端没导入并发布之前，小程序的登录一定失败（平台回
+    `iot.prod.QueryPropertyNotFound`）。这时候门禁也没启用，
+    小程序其它功能照常能用 —— 只是「登录」这个动作会报错。
+11. **新增的 .js 文件可能不进模块表**。`utils/sha256.js`、`utils/auth.js`、
+    `pages/login/login.js` 都是新文件，WSL 路径下开发者工具的文件变更通知不可靠，
+    可能出现 `module 'utils/sha256.js' is not defined`。
+    遇到就「工具 → 清缓存 → 全部清除」再编译（跟 `config/secret.js` 那个坑同源）。
+12. **门禁启用后，阿里云控制台里手动设置属性会被拒绝**（那些报文不带口令）。
+    要改设置就从小程序走（小程序会带口令）。
+13. **`authPwd` 的值留在阿里云那边**。设备**不**回显它（实测：`QueryDevicePropertyStatus`
+    返回的 `authPwd` 项没有 Value 字段，只有属性名），所以**光有 AK 读不到口令哈希**。
+    但控制台的「属性设置历史」里能看到下发过的值 —— 那串哈希跟设备网页的登录口令等价，
+    所以**别把阿里云控制台账号给别人**。
 
 ---
 
@@ -272,12 +373,20 @@ node tools/verify-api.js
 
 **明明填了 AccessKey，界面还提示「未配置」**
 
-小程序的 `require` 是编译期静态打包的。在 WSL 里改完 `config/secret.js` 后，
-Windows 侧的开发者工具常常收不到文件变更通知，跑的还是旧编译产物。
+先看控制台这两行，它们能直接指认问题在哪：
 
-1. 点一次「编译」（`Ctrl+B`）；
-2. 还不行就「工具 → 清缓存 → 全部清除」再编译；
-3. 编译后看控制台，应该有一行 `[config] AccessKey 已配置: true`。
+```
+[build] 版本: 2026-11-05-a
+[config] AccessKey 已配置: true | 来自本机沙箱: true
+```
+
+- **版本号对不上** → 跑的是旧编译产物。点一次「编译」（`Ctrl+B`），
+  还不行就「工具 → 清缓存 → 全部清除」再编译。
+  WSL 下的文件变更通知本来就不可靠，改完代码必须手动触发编译。
+- **`AccessKey 已配置: false`** → 沙箱里没有值。
+  去「云端接入」页填一次，注意要点「保存到本机」，光填不保存不生效。
+- **`来自本机沙箱: false` 且已配置为 true** → 老版本的 `config/secret.js` 被读到了，
+  启动时会自动把它搬进沙箱，重启一次小程序即可。
 
 **界面全是 `--`，控制台也没有数据**
 

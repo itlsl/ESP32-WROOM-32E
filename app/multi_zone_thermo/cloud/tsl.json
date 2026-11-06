@@ -231,6 +231,27 @@
       "dataType": { "type": "int", "specs": { "min": "0", "max": "2", "step": "1", "unit": "" } }
     },
     {
+      "identifier": "authPwd",
+      "name": "云端口令",
+      "accessMode": "rw",
+      "required": false,
+      "dataType": { "type": "text", "specs": { "length": "128" } }
+    },
+    {
+      "identifier": "authOk",
+      "name": "云端已认证",
+      "accessMode": "r",
+      "required": false,
+      "dataType": { "type": "bool", "specs": { "0": "未认证", "1": "已认证" } }
+    },
+    {
+      "identifier": "authSeq",
+      "name": "云端认证序号",
+      "accessMode": "r",
+      "required": false,
+      "dataType": { "type": "int", "specs": { "min": "0", "max": "2147483647", "step": "1", "unit": "" } }
+    },
+    {
       "identifier": "schedule",
       "name": "定时表",
       "accessMode": "rw",

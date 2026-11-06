@@ -32,7 +32,30 @@ int  wifi_prov_get_last_reason(void);        /* 最后一次断开的原因码 *
 const char *wifi_prov_reason_text(int reason);
 
 esp_err_t wifi_prov_submit_credentials(const char *ssid, const char *password);
+
+/* 断开与凭据读取 */
+bool      wifi_prov_get_credentials(char *ssid, size_t ssid_size,
+                                    char *password, size_t password_size);
+esp_err_t wifi_prov_clear_credentials(void);
+esp_err_t wifi_prov_disconnect(void);
 ```
+
+### 断开与凭据
+
+| 接口 | 做什么 |
+|------|--------|
+| `wifi_prov_get_credentials()` | 取已保存的 SSID 与密码（**明文**，设备自己存的）。配网页用它显示「连的是哪个、密码是什么」 |
+| `wifi_prov_clear_credentials()` | 擦掉 `mzt_wifi/cred`，并调 `esp_wifi_restore()` 清掉 ESP-WiFi 自己那份 STA 配置 |
+| `wifi_prov_disconnect()` | 延时 1.5 秒后：清凭据 → 断开 STA → 进配网模式（开热点 `multi-zone-thermo`） |
+
+两条要记住的：
+
+- **断开必须连凭据一起清**。不清的话重连任务会按退避策略（最长 30 秒一次）把你又连回去，
+  「断开」等于没断。代价是设备之后没有网络可用，要用手机连它的热点重新配网。
+- **`esp_wifi_restore()` 只清 WiFi 自己那份 NVS**（`sta.ssid` / `sta.pswd` 等），
+  **不动本项目的其它命名空间** —— 实测过：`mzt_ctrl` / `mzt_sched` / `mzt_aliyun`
+  在断开之后原样还在。但只擦 `mzt_wifi/cred` 是不够的 ——
+  `wifi_prov_start()` 会从 `esp_wifi_get_config()` 把 SSID「收编」回来，等于没清。
 
 `captive_dns`（同目录另一个源文件）：
 
