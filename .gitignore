@@ -22,6 +22,8 @@ multi_zone_thermo/main/aliyun_key.h
 # 微信小程序的本地密钥与开发者工具私有配置（不入库）
 app/multi_zone_thermo/config/secret.js
 app/multi_zone_thermo/project.private.config.json
+# 云端物模型的本地备份（改坏了用它还原，每次跑 update-thing-model.js 都会重写）
+app/multi_zone_thermo/cloud/tsl.backup.json
 
 # 阿里云设备三元组与巴法云私钥（两份都不入库）
 multi_zone_thermo/main/bemfa_key.h

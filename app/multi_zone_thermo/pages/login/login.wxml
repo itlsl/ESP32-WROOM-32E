@@ -1,0 +1,46 @@
+<view class="wrap">
+
+  <text class="h1">多温区温控</text>
+  <text class="sub">请先登录</text>
+
+  <view class="card">
+    <view class="curbox {{msg ? 'warn' : ''}}" wx:if="{{msg}}">{{msg}}</view>
+
+    <view class="frow">
+      <text class="flabel">用户名</text>
+      <input class="inp" value="admin" disabled />
+    </view>
+
+    <view class="frow">
+      <text class="flabel">密码</text>
+      <!-- 「显示 / 隐藏」按钮放在输入框右边，不叠在输入框上：
+           input 是原生组件，叠在上面的按钮收不到点击（怎么点都没反应）。 -->
+      <view class="pw">
+        <input class="inp" password="{{!showPwd}}" value="{{pwd}}" placeholder="请输入管理密码"
+               bindinput="onPwd" confirm-type="go" bindconfirm="onLogin" />
+        <button class="eye" bindtap="onTogglePwd">{{showPwd ? '隐藏' : '显示'}}</button>
+      </view>
+    </view>
+
+    <view class="frow">
+      <view class="btns">
+        <button bindtap="onLogin" disabled="{{busy || !configured}}">登录</button>
+      </view>
+      <text class="tip {{tipKind}}" wx:if="{{tip}}">{{tip}}</text>
+    </view>
+
+    <view class="frow" wx:if="{{!configured}}">
+      <view class="btns">
+        <button class="sec" bindtap="onCloud">去配置 AccessKey</button>
+      </view>
+    </view>
+  </view>
+
+  <view class="foot">
+    <text class="fl">用户名是 admin。</text>
+    <text class="fl">忘了密码：长按设备上的 BOOT 键 8 秒，再在同一局域网的浏览器里打开设备的 IP，网页会弹出确认框，可以只恢复初始口令，也可以恢复出厂设置。</text>
+    <text class="fl">密码以 SHA-256 的形式下发给设备，明文不会经过阿里云。</text>
+    <text class="fl">设备只在本机保存这份哈希，小程序这边也存在本机沙箱里。</text>
+  </view>
+
+</view>

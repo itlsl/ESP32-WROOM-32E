@@ -31,6 +31,7 @@
 #include "web_server.h"
 #include "web_auth.h"
 #include "aliyun_mqtt.h"
+#include "aliyun_thing.h"
 #include "factory_reset.h"
 #include "scheduler.h"
 #include "zone_ctrl.h"
@@ -704,7 +705,7 @@ static const char *PAGE_SETTINGS_HTML =
     ".mrow button[disabled]{color:#c7c7cc}"
     ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
     "text-decoration:none}"
-    /* 退出登录的确认框。类名一律带 lg 前缀 —— 各页面都定义了 .warn / .sec
+    /* 通用确认框。类名一律带 lg 前缀 —— 各页面都定义了 .warn / .sec
        这类通用类名（登录页的 .warn 是橙色提示条，配网页的 .warn 直接
        display:none），共用类名必被页面样式盖掉。 */
     ".lgs{position:fixed;left:0;top:0;right:0;bottom:0;z-index:200;"
@@ -766,7 +767,9 @@ static const char *PAGE_SETTINGS_HTML =
     /* 退出登录放在页面最下面，单独一个按钮，不跟其它设置项混在一张卡片里 ——
        它是「离开当前身份」的动作，跟「改设置」不是一回事。
        点下去弹自定义确认框（浏览器原生 confirm() 太丑）。 */
-    "<button class=\"sec\" style=\"margin-top:16px\" onclick=\"showLogoutDlg()\">"
+    "<button class=\"sec\" style=\"margin-top:16px\" onclick=\""
+    "showConfirm('退出登录？','退出后需要重新输入管理密码才能继续设置设备。',"
+    "'退出登录',function(){location.href='/logout';});\">"
     "退出登录</button>"
     "<script>" JS_HELPERS
     "var mx=0;"
@@ -776,22 +779,27 @@ static const char *PAGE_SETTINGS_HTML =
     "function mstep(d){post('/api/maxt',{value:(mx+d)}).then(load);}"
     "load();"
     "</script>"
-    /* 退出登录的确认框 */
+    /* 通用确认框：标题、正文、确认按钮文案与回调都由 showConfirm() 填 */
     "<div class=\"lgs\" id=\"lgsk\"><div class=\"lgbox\">"
-    "<h2>退出登录？</h2>"
-    "<p>退出后需要重新输入管理密码才能继续设置设备。</p>"
+    "<h2 id=\"lgTitle\">确认</h2>"
+    "<p id=\"lgText\"></p>"
     "<div class=\"lgbtns\">"
     "<button class=\"lgno\" id=\"lgNo\">取消</button>"
-    "<button id=\"lgYes\">退出登录</button>"
+    "<button id=\"lgYes\">确定</button>"
     "</div></div></div>"
     "<script>"
     "(function(){"
     "var sk=document.getElementById('lgsk');if(!sk)return;"
+    "var onOk=null;"
+    "function close(){sk.className='lgs';onOk=null;}"
     /* 放在 window 上：页面按钮的 onclick 属性要按全局名找它 */
-    "window.showLogoutDlg=function(){sk.className='lgs lgshow';};"
-    "function close(){sk.className='lgs';}"
+    "window.showConfirm=function(title,text,okText,cb){"
+    "document.getElementById('lgTitle').textContent=title;"
+    "document.getElementById('lgText').textContent=text;"
+    "document.getElementById('lgYes').textContent=okText;"
+    "onOk=cb;sk.className='lgs lgshow';};"
     "document.getElementById('lgNo').onclick=close;"
-    "document.getElementById('lgYes').onclick=function(){location.href='/logout';};"
+    "document.getElementById('lgYes').onclick=function(){var f=onOk;close();if(f)f();};"
     /* 点遮罩空白处等同取消 */
     "sk.onclick=function(e){if(e.target===sk)close();};"
     "})();"
@@ -2862,6 +2870,11 @@ esp_err_t web_server_start(void)
     /* 会话表与口令要在 httpd 起来之前就绪 */
     web_auth_init();
 
+    /* 云端认证的口令比对回调：口令的哈希由 web_auth 持有，
+       aliyun_thing 只负责把云端下发的哈希交给它比。
+       必须在连上云端之前注册好，否则云端下发的认证一律判为不符。 */
+    aliyun_thing_set_digest_checker(web_auth_verify_digest);
+
     /* BOOT 键监测也要早于 httpd：长按一旦触发，网页端要能立刻查到这个状态。
        失败不阻断启动 —— 只是没有「忘了密码」的兜底通道而已。 */
     factory_reset_init();
@@ -2871,10 +2884,11 @@ esp_err_t web_server_start(void)
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.max_uri_handlers = 40;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
     cfg.stack_size = 6144;   /* handler 里要拼 1KB 以上的 JSON 缓冲，比默认栈大 */
-    /* 并发连接数收到 4：lwIP 的 socket 数有限（见 sdkconfig 的 LWIP_MAX_SOCKETS），
-       httpd 占太多会让 MQTT / captive DNS 没 socket 用，新连接直接被拒。
-       面板是单页面轮询，4 个连接足够。 */
-    cfg.max_open_sockets = 4;
+    /* 并发连接数：浏览器开着好几个标签页时（每个标签页一条 keep-alive 连接），
+       4 个连接会被占满 —— 新连接直接连不上，表现为「网页打不开」。
+       lwIP 的 socket 数是 32（CONFIG_LWIP_MAX_SOCKETS），MQTT 占 2 个、
+       captive DNS 1 个，8 个给 httpd 很宽裕。 */
+    cfg.max_open_sockets = 8;
 
     esp_err_t err = httpd_start(&s_httpd, &cfg);
     if (err != ESP_OK) {

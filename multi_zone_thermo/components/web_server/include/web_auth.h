@@ -64,6 +64,20 @@ bool web_auth_check(httpd_req_t *req);
 bool web_auth_verify(const char *user, const char *pass);
 
 /**
+ * 校验云端下发的口令哈希。
+ *
+ * 小程序走阿里云云端，不经过网页，所以网页的会话对它无效。
+ * 小程序把设备管理口令的 SHA-256 发下来，这里拿它跟当前口令的哈希比对 ——
+ * 同一个值，所以小程序的密码和网页的密码天然是同一个。
+ *
+ * 比的是哈希而不是明文：明文不过云。
+ *
+ * @param digest 口令的 SHA-256 小写十六进制（64 字符）
+ * @return true 表示与当前口令一致
+ */
+bool web_auth_verify_digest(const char *digest);
+
+/**
  * 登录：校验通过就建一个会话，并把会话 Cookie 写进响应头。
  *
  * 连续多次失败会被暂时锁定，避免有人在线上穷举口令。

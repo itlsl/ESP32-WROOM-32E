@@ -57,6 +57,7 @@ static const nvs_key_t s_erase_keys[] = {
     { "mzt_ctrl",  "zones" },   /* 启用的温室掩码 */
     { "mzt_ctrl",  "hyst"  },   /* 各模式回差 */
     { "mzt_sched", "tasks" },   /* 定时任务表 */
+    { "mzt_cloud", "gate"  },   /* 云端门禁开关：恢复出厂后回到「未启用」 */
 };
 
 /* 这几个变量跨任务读写：BOOT 监测任务写，httpd 任务读。

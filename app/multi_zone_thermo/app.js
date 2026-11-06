@@ -3,12 +3,16 @@
  *
  * 启动时用微信服务器的时间校正本地时钟 —— 阿里云对签名里的 Timestamp
  * 有时间窗限制，手机时钟不准会直接签名失败。
+ *
+ * 另外把本机沙箱里存的口令哈希读回来备用 —— 主页会用它静默认证，
+ * 认证过了就直接进，看不到数据的话才把人送去登录页。
  */
 
 'use strict';
 
 var request = require('./utils/aliyun-request.js');
 var config = require('./config/index.js');
+var auth = require('./utils/auth.js');
 
 /**
  * 构建版本号。
@@ -46,6 +50,10 @@ App({
                 '| ProductKey:', config.productKey,
                 '| DeviceName:', config.deviceName,
                 '| 实例:', config.iotInstanceId || '(空)');
+
+    /* 读回本机存的口令哈希。认证本身由主页做（它要决定「能不能看数据」），
+       这里只负责把哈希读出来备用。 */
+    auth.load();
 
     /* 启动阶段抛错 = App 没注册成功 = 所有页面都报
        "Page has not been registered yet"，看着像页面配置错了，

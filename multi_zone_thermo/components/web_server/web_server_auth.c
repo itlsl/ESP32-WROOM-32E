@@ -18,6 +18,7 @@
 #include "nvs_flash.h"
 #include "psa/crypto.h"
 
+#include "aliyun_thing.h"
 #include "web_auth.h"
 
 #define TAG "web_auth"
@@ -243,6 +244,25 @@ bool web_auth_verify(const char *user, const char *pass)
     return ok;
 }
 
+bool web_auth_verify_digest(const char *digest)
+{
+    if (digest == NULL || s_lock == NULL) {
+        return false;
+    }
+
+    /* 云端下发的就是口令的 SHA-256 十六进制，长度对不上直接拒。
+       不做大小写归一 —— 小程序那边算出来就是小写，
+       放过大写等于凭空多出 16 种写法。 */
+    if (strlen(digest) != HASH_HEX_LEN) {
+        return false;
+    }
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool ok = hash_equal(digest, s_pwd_hash);
+    xSemaphoreGive(s_lock);
+    return ok;
+}
+
 bool web_auth_login(httpd_req_t *req, const char *user, const char *pass)
 {
     if (user == NULL || pass == NULL || s_lock == NULL) {
@@ -388,6 +408,11 @@ bool web_auth_change_password(httpd_req_t *req, const char *new_pass)
     }
 
     xSemaphoreGive(s_lock);
+
+    /* 口令变了，云端那边的认证也就作废了：小程序必须用新口令重新认证一次。
+       门禁本身（要不要拦未认证的云端下发）保持不变。 */
+    aliyun_thing_cloud_auth_reset();
+
     ESP_LOGI(TAG, "管理口令已修改，全部会话已作废");
     return true;
 }
@@ -448,6 +473,10 @@ bool web_auth_reset_to_default(void)
     }
 
     xSemaphoreGive(s_lock);
+
+    /* 口令回到初始值，云端认证同样作废 */
+    aliyun_thing_cloud_auth_reset();
+
     ESP_LOGW(TAG, "管理口令已恢复为出厂初始口令，全部会话已作废");
     return true;
 }

@@ -41,6 +41,10 @@
   所以改完口令必须把所有人（包括机主自己）一起踢出登录页 ——
   万一口令被别人改掉，机主下次操作会被弹回登录页，立刻就能发现异常。
   这是用「改完要重新登录一次」换「忘记旧密码也能改」。
+- **口令也是小程序云端认证的那把钥匙**：小程序走阿里云云端，不经过网页，
+  网页的登录对它无效。小程序把口令的 SHA-256 下发给设备做认证，
+  设备拿它跟**同一个** NVS 哈希比对（`web_auth_verify_digest()`），
+  所以两边的密码天然是同一个。改口令会作废云端认证。
 
 ## 长按 BOOT 恢复出厂
 
@@ -130,8 +134,11 @@ float     web_server_get_target(void);
 
 ## 依赖
 
-`esp_http_server` / `esp_netif` / `wifi_prov` / `aliyun_mqtt` / `factory_reset` / `zone_ctrl` / `scheduler` / `nvs_flash` / `mbedtls`。
+`esp_http_server` / `esp_netif` / `wifi_prov` / `aliyun_mqtt` / `aliyun_thing` / `factory_reset` / `zone_ctrl` / `scheduler` / `nvs_flash` / `mbedtls`。
 **数据全部来自 `zone_ctrl`，本组件只读不存**（定时任务除外，存在 `scheduler` 里）。
+
+`aliyun_thing` 那一项是为了两件事：注册口令哈希的校验回调（云端认证用），
+依赖方向是本组件 → `aliyun_thing`，不反向。
 
 ## 关键约束
 

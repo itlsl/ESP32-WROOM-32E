@@ -1,0 +1,72 @@
+/**
+ * 登录页样式。通用部件（.curbox / .frow / .foot / .tip）在 app.wxss 里。
+ * 密码框右侧的「显示 / 隐藏」按钮与固件网页同款（CSS_PWD）。
+ */
+
+.inp {
+  width: 100%;
+  font-size: 30rpx;
+  color: #1d1d1f;
+  padding: 16rpx 0;
+}
+
+/* 密码框：输入框与「显示 / 隐藏」按钮并排。
+   不能把按钮绝对定位叠在输入框上 —— input 是原生组件，
+   叠在上面的按钮收不到点击，怎么点都没反应。 */
+.pw {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+}
+
+.pw .inp {
+  flex: 1;
+  min-width: 0;
+}
+
+.eye {
+  flex: none;
+  width: 100rpx;
+  height: 64rpx;
+  margin: 0;
+  padding: 0;
+  font-size: 26rpx;
+  line-height: 64rpx;
+  text-align: center;
+  background: #f2f2f7;
+  color: #0071e3;
+  border-radius: 16rpx;
+}
+
+.eye:active {
+  opacity: 0.6;
+}
+
+.btns {
+  display: flex;
+  gap: 20rpx;
+}
+
+.btns button {
+  flex: 1;
+  padding: 22rpx 20rpx;
+}
+
+button.sec {
+  background: #e8e8ed;
+  color: #1d1d1f;
+}
+
+.tip {
+  display: block;
+  margin-top: 16rpx;
+  font-size: 26rpx;
+}
+
+.tip.ok {
+  color: #248a3d;
+}
+
+.tip.err {
+  color: #c0392b;
+}
