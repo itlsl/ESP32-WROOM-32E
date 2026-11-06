@@ -704,6 +704,29 @@ static const char *PAGE_SETTINGS_HTML =
     ".mrow button[disabled]{color:#c7c7cc}"
     ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
     "text-decoration:none}"
+    /* 退出登录的确认框。类名一律带 lg 前缀 —— 各页面都定义了 .warn / .sec
+       这类通用类名（登录页的 .warn 是橙色提示条，配网页的 .warn 直接
+       display:none），共用类名必被页面样式盖掉。 */
+    ".lgs{position:fixed;left:0;top:0;right:0;bottom:0;z-index:200;"
+    "background:rgba(0,0,0,.45);display:none;align-items:center;"
+    "justify-content:center;padding:24px}"
+    ".lgs.lgshow{display:flex}"
+    ".lgbox{width:100%;max-width:320px;background:#fff;border-radius:16px;"
+    "overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.18);text-align:center;"
+    "animation:lgpop .18s ease-out}"
+    "@keyframes lgpop{from{transform:scale(.92);opacity:0}"
+    "to{transform:scale(1);opacity:1}}"
+    ".lgbox h2{font-size:17px;font-weight:600;color:#1d1d1f;margin:0;"
+    "padding:22px 20px 6px}"
+    ".lgbox p{font-size:13px;color:#86868b;line-height:1.6;margin:0;"
+    "padding:0 26px 20px}"
+    ".lgbtns{display:flex;border-top:1px solid #e8e8ed}"
+    /* button 的通用样式（蓝底白字、占满宽、圆角）要在这里逐条覆盖掉 */
+    ".lgbtns button{flex:1;width:auto;border:0;border-radius:0;background:#fff;"
+    "color:#0071e3;font-family:inherit;font-size:16px;padding:14px 8px;"
+    "cursor:pointer}"
+    ".lgbtns button:active{background:#f2f2f7;opacity:1}"
+    ".lgbtns button.lgno{border-right:1px solid #e8e8ed;color:#86868b}"
     "</style></head><body><div class=\"wrap\">"
     "<a class=\"lk\" href=\"/\">← 返回主面板</a>"
     "<h1>设置</h1>"
@@ -739,13 +762,12 @@ static const char *PAGE_SETTINGS_HTML =
     "<div class=\"ei\">🔑</div>"
     "<div class=\"et\"><b>管理密码</b><span>修改网页登录密码</span></div>"
     "<div class=\"ar\">›</div></a>"
-    /* 退出登录会作废当前会话、要求重新输密码 —— 点之前先问一句，
-       免得误触就把人踢出去了。confirm 取消时返回 false，链接不跳转。 */
-    "<a class=\"ent\" href=\"/logout\" onclick=\"return confirm('确定要退出登录吗？退出后需要重新输入密码。')\">"
-    "<div class=\"ei\">🚪</div>"
-    "<div class=\"et\"><b>退出登录</b><span>退出后需要重新输入密码</span></div>"
-    "<div class=\"ar\">›</div></a>"
     "</div>"
+    /* 退出登录放在页面最下面，单独一个按钮，不跟其它设置项混在一张卡片里 ——
+       它是「离开当前身份」的动作，跟「改设置」不是一回事。
+       点下去弹自定义确认框（浏览器原生 confirm() 太丑）。 */
+    "<button class=\"sec\" style=\"margin-top:16px\" onclick=\"showLogoutDlg()\">"
+    "退出登录</button>"
     "<script>" JS_HELPERS
     "var mx=0;"
     "function sv(v){mx=v;document.getElementById('mv').textContent=v+'℃';"
@@ -753,6 +775,26 @@ static const char *PAGE_SETTINGS_HTML =
     "function load(){api('/api/status').then(function(d){sv(d.maxt);});}"
     "function mstep(d){post('/api/maxt',{value:(mx+d)}).then(load);}"
     "load();"
+    "</script>"
+    /* 退出登录的确认框 */
+    "<div class=\"lgs\" id=\"lgsk\"><div class=\"lgbox\">"
+    "<h2>退出登录？</h2>"
+    "<p>退出后需要重新输入管理密码才能继续设置设备。</p>"
+    "<div class=\"lgbtns\">"
+    "<button class=\"lgno\" id=\"lgNo\">取消</button>"
+    "<button id=\"lgYes\">退出登录</button>"
+    "</div></div></div>"
+    "<script>"
+    "(function(){"
+    "var sk=document.getElementById('lgsk');if(!sk)return;"
+    /* 放在 window 上：页面按钮的 onclick 属性要按全局名找它 */
+    "window.showLogoutDlg=function(){sk.className='lgs lgshow';};"
+    "function close(){sk.className='lgs';}"
+    "document.getElementById('lgNo').onclick=close;"
+    "document.getElementById('lgYes').onclick=function(){location.href='/logout';};"
+    /* 点遮罩空白处等同取消 */
+    "sk.onclick=function(e){if(e.target===sk)close();};"
+    "})();"
     "</script>"
     "</div></body></html>";
 

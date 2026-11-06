@@ -176,7 +176,7 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 | `/timer` | 定时设置页：到点自动开关整机温控（每天或指定星期，时分秒） |
 | `/wifi-setup` | 配网页面：扫描附近 WiFi、填密码、连接 |
 | `/login` | 登录页（用户名 admin，初始密码 123456）。`POST` 提交 `u` / `p` |
-| `/logout` | 退出登录 |
+| `/logout` | 退出登录。设置页最下面的「退出登录」按钮会先弹确认框 |
 | `/password` | 修改管理密码页。`POST /api/password` 只提交 `new1`（不需要旧口令），改完全部会话作废，需重新登录 |
 | `/api/auth` | JSON：是否仍在用初始口令、是否已登录 |
 | `/api/factory-reset` | JSON：长按 BOOT 是否已触发。`POST` 提交 `action`（`cancel` / `password` / `factory`）。**免登录** |
