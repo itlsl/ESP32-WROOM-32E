@@ -1,5 +1,7 @@
 # ESP-IDF 构建产物
-build/
+# 注意：必须锚定到「一级子项目目录」，不能写成裸的 build/
+# 裸 build/ 会匹配任意层级的 build 目录，把 .claude/plugins/esp32/skills/build/ 一起误伤掉
+/*/build/
 sdkconfig.old
 
 # 组件管理器下载的第三方组件（由 dependencies.lock 锁定版本，无需入库）
