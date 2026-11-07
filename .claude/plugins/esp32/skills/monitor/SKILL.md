@@ -1,9 +1,20 @@
 ---
 name: monitor
-description: 通过 idf.py monitor 看 ESP32 的运行日志并与之交互（tmux 持久会话），含就绪探测（复位后等启动 banner）、日志抓取、崩溃 backtrace 分析、内置快捷键说明。Use when ESP32 program output or logs need to be inspected — 触发词：看日志、看串口输出、监控、monitor、程序跑起来了吗、打印了什么、崩溃了、panic、backtrace、看输出、跑一下看看。
+description: 通过 idf.py monitor 看 ESP32 的运行日志并与之交互（tmux 持久会话），含就绪探测（复位后等启动 banner）、日志抓取、崩溃 backtrace 分析、内置快捷键说明。**开发者说「连接串口 / 连一下串口 / 打开串口」时，串口挂载完成后紧接着就要调用本技能**（挂载 ≠ 连上，没有 monitor 会话就拿不到任何日志）。Use when ESP32 program output or logs need to be inspected — 触发词：连接串口、连串口、连一下串口、串口连上了没、看日志、看串口输出、看串口日志、监控、monitor、程序跑起来了吗、打印了什么、崩溃了、panic、backtrace、看输出、跑一下看看。
 ---
 
 # ESP32 日志监控与交互
+
+## ⛔ 强制入口：看日志必须走本技能
+
+**开发者说「看日志 / 看串口输出 / 看串口日志 / 程序跑起来了吗 / 打印了什么」时，第一步就调用本技能。**
+
+**禁止**自己手敲 `cat /dev/ttyUSB0` / 前台跑 `idf.py monitor` / `tmux new-session` 去「看一眼日志」。原因：
+
+- **`cat /dev/ttyUSB0` 会抢走串口**，把正在跑的 monitor 会话打断，之后谁都读不到日志。
+- **前台跑 `idf.py monitor` 会永远挂住**，会话就此卡死。
+- 本技能的 tmux 会话是**持久**的，可以反复 `capture-pane` 抓日志；
+  临时起一个会话抓一次就杀，等于每次都要重新复位板子。
 
 ## 适用场景
 
