@@ -1,9 +1,23 @@
 ---
 name: release-uart
-description: 释放 ESP32 的 USB 串口通道：关闭持有串口的 monitor 会话，并通过 usbipd detach 把 COM 口归还 Windows，供开发者用自己的串口工具（SSCOM、MobaXterm、串口助手）连接 ESP32。也可用于烧录前腾出串口。Use when the developer wants to use the ESP32 serial port themselves, or when a flash fails because the port is busy — 触发词：释放串口、归还串口、我要用串口、我要用sscom、断开串口、释放uart、串口被占了、flash 报端口忙。
+description: 释放 ESP32 的 USB 串口通道：关闭持有串口的 monitor 会话，并通过 usbipd detach 把 COM 口归还 Windows，供开发者用自己的串口工具（SSCOM、MobaXterm、串口助手）连接 ESP32。也可用于烧录前腾出串口。**只要是释放/归还/断开 ESP32 串口通道，就必须调用本技能，不要自己手敲 usbipd detach / tmux kill-session 去腾端口。** Use when the developer wants to use the ESP32 serial port themselves, or when a flash fails because the port is busy — 触发词：释放串口、释放串口通道、归还串口、把串口还给windows、我要用串口、我要用sscom、我要用串口助手、断开串口、释放uart、串口被占了、串口占着、flash 报端口忙、腾出串口、把串口还回去。
 ---
 
 # 释放 ESP32 串口通道
+
+## ⛔ 强制入口：释放串口必须走本技能
+
+**开发者说「释放串口 / 归还串口 / 断开串口 / 我要用串口工具 / 串口被占了」时，第一步就调用本技能。**
+
+**禁止**自己手敲 `tmux kill-session` / `usbipd detach` 去腾端口。原因：
+
+- **detach 之后设备只是「Detached」，没 detach 的话 Windows 侧打不开 COM 口**，
+  但反过来 —— 只 kill 了 monitor 会话而没 detach，COM 口还是回不去 Windows，
+  开发者那边 SSCOM 还是连不上，而你会误报「已释放」。
+- BUSID 是动态的，手敲 `usbipd detach --busid X` 时那个 X 可能已经不是当前的设备了
+  （照着上次的抄 = detach 了个不相干的设备，或报「设备找不到」）。
+- 释放要**按顺序**做：先关持有串口的会话 → 再确认没有别的进程占着 → 再 detach → 最后验证。
+  跳过验证就会在「其实没释放」的情况下告诉开发者「已归还」。
 
 ## 适用场景
 

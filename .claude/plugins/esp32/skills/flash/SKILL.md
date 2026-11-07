@@ -1,9 +1,23 @@
 ---
 name: flash
-description: 把编译好的 ESP32 固件烧录到板子上（idf.py flash），包含串口前置检查、烧录失败诊断（端口找不到、端口被占、BOOT 模式错误）与烧录结果汇报。Use when the ESP32 firmware needs to be written to the board — 触发词：烧录、flash、下载程序、烧进去、写板子、烧写、程序没跑起来、烧录失败、找不到端口、串口被占、boot模式。
+description: 把编译好的 ESP32 固件烧录到板子上（idf.py flash），包含串口前置检查、烧录失败诊断（端口找不到、端口被占、BOOT 模式错误）与烧录结果汇报。**只要是烧录固件到开发板，就必须调用本技能，不要自己手敲 idf.py flash / esptool.py / 手动进下载模式。** Use when the ESP32 firmware needs to be written to the board — 触发词：烧录、烧录固件、烧到板子、烧进开发板、flash、下载程序、烧进去、写板子、烧写、程序没跑起来、烧录失败、烧不进去、找不到端口、串口被占、boot模式、把程序下进去。
 ---
 
 # 烧录 ESP32 程序
+
+## ⛔ 强制入口：烧录必须走本技能
+
+**开发者说「烧录 / 烧进去 / 写板子 / flash / 把程序下进去」时，第一步就调用本技能。**
+
+**禁止**自己手敲 `idf.py flash` / `esptool.py` / 手动按 BOOT-EN 进下载模式去「试一下能不能烧进去」。
+原因：
+
+- **串口独占**：monitor 会话还开着就烧录，必然失败。手敲 `idf.py flash` 的人看不到这一步，
+  报错是 `could not open /dev/ttyUSB0`，很容易误判成「板子坏了」。
+- BUSID 是动态的（插拔/换口就变），手敲的人容易照着上次的路径或设备名去找。
+- 烧录失败有固定的诊断表（端口找不到 / 端口被占 / BOOT 模式错误 / 下载模式没进），
+  手敲一次失败就重试是项目铁律明令禁止的（**不要连续重试超过一次**）。
+- **烧录成功判据是 `Hash of data verified.`**，手敲烧录的人常常只看「百分比 100%」就宣布成功。
 
 ## 适用场景
 

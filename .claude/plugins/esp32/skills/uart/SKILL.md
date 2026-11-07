@@ -1,9 +1,40 @@
 ---
 name: uart
-description: 把 ESP32 的 USB 串口挂载进 WSL（usbipd-win 透传），让 idf.py flash / idf.py monitor 能访问串口。ESP32 板子插在 Windows 上，WSL 侧看不到设备，必须用 usbipd 按 USB 芯片的 VID:PID 动态查找 BUSID 后 bind + attach。Use when the ESP32 serial port is not visible in WSL — 触发词：插板子了、连串口、挂载串口、串口不可见、找不到串口、flash 报找不到端口、No serial ports found、monitor 连不上、要烧录了。
+description: 把 ESP32 的 USB 串口接入 WSL（usbipd-win 透传），让 idf.py flash / idf.py monitor 能访问串口。**任何时候开发者提到 ESP32 的串口（连接串口、连串口、连一下串口、串口连上了吗、打开串口、看串口日志、烧录、monitor）都必须先走本技能，不要自己手敲 usbipd / lsusb / dmesg 命令。** ESP32 板子插在 Windows 上，WSL 侧默认看不到设备，必须用 usbipd 按 USB 芯片的 VID:PID 动态查找 BUSID 后 bind + attach，产出 /dev/ttyUSB*，再接 /esp32:monitor。Use when the ESP32 serial port is not visible in WSL — 触发词：连接串口、连串口、连一下串口、串口、串口连上了没、打开串口、接入串口、挂载串口、插板子了、串口不可见、找不到串口、No serial ports found、flash 报找不到端口、monitor 连不上、要烧录了、看串口日志。
 ---
 
 # ESP32 串口接入（WSL）
+
+## ⛔ 强制入口：碰到串口先走本技能
+
+**只要开发者的话里出现「串口」二字（或要做 flash / monitor / 看日志 / 烧录 / 确认板子在线），第一步就调用本技能。**
+
+**禁止**自己手敲 `usbipd list` / `usbipd bind` / `usbipd attach` / `lsusb` / `dmesg | grep ttyUSB`
+去「试探」串口状态。原因：
+
+- `usbipd list` 里 `Persisted:` 段是**历史记录**，设备当前并不在 Windows 上，
+  照着它找 BUSID 会挑中一个根本没插的设备。
+- `bind` 状态判断错了会漏掉必要步骤（`Not shared` → `Shared` → `Attached` 是三态，
+  不是两态）。
+- `attach` 不提权会静默失败或只做一半，错误信息还被吞掉。
+- BUSID 每次插拔/换口都会变，手搓一次漏一次，下次排查又得重来。
+
+本技能把这些判断固化成了步骤，照着走就行。
+
+### 「连接 ESP32 的串口」标准动作
+
+开发者说「连接串口 / 连一下串口 / 打开串口」时，完整动作是**两步**：
+
+| 步骤 | 动作 |
+|------|------|
+| 1 | 跑本技能下面的「串口接入流程」，把 `/dev/ttyUSB*` 挂出来 |
+| 2 | 接着调用 **`/esp32:monitor`** 起 tmux 会话，抓启动 banner，确认板子活着 |
+
+只做第 1 步就汇报「已连接」是不完整的 —— **没有 monitor 会话就没有串口在跑**，
+开发者想看的日志拿不到。
+
+> 若 `/dev/ttyUSB*` 已存在且 monitor 会话已存在，说明之前接过了，
+> 直接 `/esp32:monitor` 抓日志即可。
 
 ## 适用场景
 
@@ -83,25 +114,39 @@ PS="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 
 ### 4. attach 进 WSL（每次重新插拔 / Windows 重启后都要）
 
-**执行前必须告知开发者：Windows 会弹 UAC 窗口，请点"是"。**
+**首选：不提权的直调命令**（实测 usbipd-win 5.x + mirrored 网络模式下可用，
+不需要 UAC 弹窗，也最不容易失败）：
+
+```bash
+PS="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+"$PS" -Command "usbipd attach --busid $BUSID --wsl" 2>&1
+```
+
+- 返回 `Device with busid '5-2' is already attached to a client.` → **已经挂上了，是成功**，
+  往下走第 5 步。
+- 返回 `Option '--wsl' is required.` → 版本较老，命令写成 `usbipd attach --busid $BUSID` 即可。
+- 报 `administrator` 权限错误 → 才需要提权版本：
 
 ```bash
 "$PS" -Command "Start-Process 'C:\Program Files\usbipd-win\usbipd.exe' -ArgumentList 'attach','--wsl','--busid','$BUSID' -Verb RunAs -Wait"
 ```
 
+**执行提权版本前必须告知开发者：Windows 会弹 UAC 窗口，请点"是"。**
+
 挂载后回 WSL 再次 `ls /dev/ttyUSB*`，并用 `dmesg | tail` 确认驱动注册成功
 （应能看到 `ch341` / `cp210x` / `ftdi_sio` 字样）。
 
-**若 `usbipd list` 里状态仍是 `Shared`、且 ttyUSB 未出现，立即诊断**——跑一次非提权的 attach（会失败，但错误信息可读）：
+**若 `usbipd list` 里状态仍是 `Shared`、且 ttyUSB 未出现，立即诊断**——跑一次 attach 看完整错误信息：
 
 ```bash
-usbipd attach --wsl --busid "$BUSID" 2>&1
+"$PS" -Command "usbipd attach --busid $BUSID --wsl" 2>&1
 ```
 
 | 错误关键字 | 原因 | 处理 |
 |---|---|---|
 | `Device busy (exported)` + `appears to be used by Windows` | **Windows 串口工具占着 COM 口**（实测：MobaXterm，SSCOM / 串口助手 / RKDevTool 同理） | 提醒开发者关闭占用 COM 口的 Windows 程序后重试；不要擅自 `bind --force` 抢占 |
-| `administrator` 权限错误 | UAC 提权没成功 | 重跑提权命令，提醒开发者点 UAC 弹窗 |
+| `administrator` 权限错误 | UAC 提权没成功 | 改用上面的提权命令，提醒开发者点 UAC 弹窗 |
+| `already attached to a client` | 已挂载 | 视为成功，继续第 5 步 |
 | 其他 | 未知 | 停下告知开发者，不要自行处理 |
 
 若设备挂上了但没有 ttyUSB 节点，说明 WSL 内核缺对应驱动
@@ -136,8 +181,10 @@ sudo chmod 666 /dev/ttyUSB0       # 临时放开，本次会话立即可用
 | 串口节点 | `/dev/ttyUSB*` 路径，或"未挂载" |
 | 权限 | 在/不在 dialout 组 |
 | ESPPORT | 已写入 `CLAUDE.local.md` 的值 |
+| **monitor 会话** | tmux 会话名 + 是否已抓到启动 banner |
 
-挂载成功后提醒开发者：现在可以执行 `/esp32:flash` 烧录，或 `/esp32:monitor` 看日志。
+挂载成功后接着调用 `/esp32:monitor` 起会话，**汇报里必须写清 monitor 会话在不在、日志里看到了什么**。
+只有「串口挂上了」而没有会话和日志，不能算「连接完成」。
 
 ## 注意事项
 
