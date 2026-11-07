@@ -38,6 +38,22 @@ attach 是否要提权 —— 这些判断已经固化在 `/esp32:uart` 里了�
 | 查看 ESP32 开发板日志 | `/esp32:monitor` | `cat /dev/ttyUSB0`、前台 `idf.py monitor` |
 | 连接 / 挂载 ESP32 串口 | `/esp32:uart` | `usbipd list/bind/attach`、`lsusb` |
 | 释放 / 归还 ESP32 串口通道 | `/esp32:release-uart` | `usbipd detach`、`tmux kill-session` |
+| **查板子硬件信息**（外存多大 / 内存还剩多少 / flash 容量 / 芯片型号） | `/esp32:monitor` | `esptool.py flash_id`、查 JEDEC ID 表猜 |
+
+### 硬件信息为什么也走 monitor
+
+flash 实际容量、DRAM 段大小、芯片版本，**bootloader 每次启动都会自己打印**：
+
+```
+boot: chip revision: v3.1
+boot.esp32: SPI Flash Size : 8MB          ← 固件头声明值（配置）
+spi_flash: Detected size(16384k)          ← 芯片实际容量（真值）
+heap_init: At ... len ... : DRAM / IRAM   ← 内存段
+```
+
+走 `/esp32:monitor` 复位抓 banner 即可拿到权威值。
+手敲 `esptool.py flash_id` 有两个问题：抢串口、且容易靠 JEDEC ID 表猜错
+（`a1:4017` 是 4MB，但本板实测是 16MB / `4018`）。**flash 容量必须以 banner 的 `Detected size` 为准。**
 
 ## 环境约定
 

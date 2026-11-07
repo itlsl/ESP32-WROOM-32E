@@ -1,11 +1,11 @@
 # 项目默认配置（ESP-IDF 官方机制：首次生成 sdkconfig 时应用）
 # 与 sdkconfig 配合：sdkconfig 是实际生效的配置，本文件是团队可复现的基线。
 
-# Flash —— 板载实测 8MB（esptool flash-id: a1:4017）
-CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
-CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
+# Flash —— 板载实测 16MB（bootloader 启动探测：Detected size(16384k)）
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
 
-# 分区表 —— 自定义 partitions.csv：app 1MB + spiffs 6.94MB
+# 分区表 —— 自定义 partitions.csv：app 3MB + spiffs 12.95MB
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
