@@ -52,14 +52,13 @@
       <text class="sct">选择时间</text>
       <picker mode="multiSelector" range="{{timeRange}}" value="{{timeSel}}"
               bindcolumnchange="onTimeCol" bindchange="onTimePick">
-        <view class="tbox">{{formHour}} : {{formMinute}} : {{formSecond}}</view>
+        <view class="tbox">{{timeText || '点击选择时间'}}</view>
       </picker>
       <text class="hint">点击选择时分秒。设备时间以网络校时为准（北京时间），校时之前定时不会执行。</text>
     </view>
 
     <view class="sec">
       <button disabled="{{busy}}" bindtap="onAdd">添加定时</button>
-      <button class="secbtn" disabled="{{busy}}" bindtap="onTest">1 分钟后测试</button>
     </view>
   </view>
 

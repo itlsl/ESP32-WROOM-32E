@@ -1248,7 +1248,7 @@ static const char *PAGE_TIMER_HTML =
     "transform:translateY(-50%);border-top:1px solid #d2d2d7;border-bottom:1px solid #d2d2d7;"
     "pointer-events:none;z-index:1}"
     ".ttrigger{padding:14px 8px;border:1px solid #d2d2d7;border-radius:10px;background:#fff;"
-    "text-align:center;font-size:18px;font-weight:600;letter-spacing:2px}"
+    "text-align:center;font-size:16px;color:#0071e3}"
     ".tpmask{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;"
     "align-items:flex-end;z-index:100}"
     ".tpmask.show{display:flex}"
@@ -1281,10 +1281,9 @@ static const char *PAGE_TIMER_HTML =
     "<button id=\"bweek\" onclick=\"dset(0)\">自定义</button></div>"
     "<div class=\"days\" id=\"wd\"></div></div>"
     "<div class=\"sec\"><div class=\"sct\">选择时间</div>"
-    "<div class=\"ttrigger\" id=\"ttg\" onclick=\"openTP()\">07:30:00</div>"
+    "<div class=\"ttrigger\" id=\"ttg\" onclick=\"openTP()\">点击选择时间</div>"
     "<div class=\"hint\">点击选择时分秒。设备时间以网络校时为准（北京时间），校时之前定时不会执行。</div></div>"
     "<div class=\"sec\"><button onclick=\"add(this)\">添加定时</button>"
-    "<button class=\"sec\" style=\"margin-top:10px\" onclick=\"test1(this)\">1 分钟后测试</button>"
     "</div></div>"
     "</div>"
     "<div class=\"tpmask\" id=\"tpmask\" onclick=\"closeTP(event)\">"
@@ -1302,34 +1301,48 @@ static const char *PAGE_TIMER_HTML =
     "var WD=[{n:'周一',b:2},{n:'周二',b:4},{n:'周三',b:8},{n:'周四',b:16},"
     "{n:'周五',b:32},{n:'周六',b:64},{n:'周日',b:1}];"
     "var DAILY=127,actv=1,dmode=1,dmask=0,busy=0,dev={valid:false,time:''},"
-    "curH=7,curM=30,curS=0;"
+    "curH=0,curM=0,curS=0,tpChosen=0;"
     "function pad(n){return (n<10?'0':'')+n;}"
+    /* 当前时刻：优先取设备校时后的北京时间（定时以设备时钟为准），
+       设备还没校时退回浏览器本地时间 */
+    "function curHMS(){var p,d;"
+    "if(dev&&dev.valid&&dev.time){p=dev.time.split(' ')[1].split(':');"
+    "return [parseInt(p[0],10),parseInt(p[1],10),parseInt(p[2],10)];}"
+    "d=new Date();return [d.getHours(),d.getMinutes(),d.getSeconds()];}"
+    /* 时间盒：没选过就显示引导文案，选过才显示时分秒 */
+    "function showHMS(){document.getElementById('ttg').textContent=tpChosen?"
+    "pad(curH)+':'+pad(curM)+':'+pad(curS):'点击选择时间';}"
     /* 加/删定时要等设备发 HTTPS 去改云端，一次 5 秒上下。
        点下去先把按钮置灰改成「xx中…」，让用户知道在干活；
        busy 期间跳过 5 秒一次的自动刷新，否则按钮会被重新渲染冲掉。 */
-    "function lock(el,txt){busy=1;if(el){el.disabled=true;el.textContent=txt;}}"
-    "function fail(){busy=0;alert('请求超时，请重试');load();}"
-    "function done(d,msg){busy=0;if(!d.ok)alert(d.msg||msg);load();}"
+    "function lock(el,txt){busy=1;if(el){"
+    "if(el.getAttribute('data-orig')===null)el.setAttribute('data-orig',el.textContent);"
+    "el.disabled=true;el.textContent=txt;}}"
+    /* 解锁：把按钮恢复成原来的文字并可点。fixed 位置的按钮
+       （如「添加定时」）不会随列表重渲染重建，不解锁就一直卡在「添加中…」 */
+    "function unlock(el){busy=0;if(el){el.disabled=false;"
+    "var o=el.getAttribute('data-orig');if(o!==null)el.textContent=o;}}"
+    "function fail(btn){unlock(btn);alert('请求超时，请重试');load();}"
+    "function done(d,msg,btn){unlock(btn);if(!d.ok)alert(d.msg||msg);load();}"
     /* 填一列滚轮：n 个补零项 */
     "function fillCol(id,n){var el=document.getElementById(id),i,h='';"
     "for(i=0;i<n;i++){h+='<div class=\"pitem\">'+pad(i)+'</div>';}"
     "el.innerHTML=h;}"
     /* 读一列滚轮当前停在哪一项：snap 后 scrollTop 是 40 的倍数 */
     "function pval(id){var el=document.getElementById(id);return Math.round(el.scrollTop/40);}"
-    /* 点时间盒：弹出滚轮，并滚到当前选中值 */
-    "function openTP(){document.getElementById('tpmask').className='tpmask show';"
-    "document.getElementById('ch').scrollTop=curH*40;"
-    "document.getElementById('cm').scrollTop=curM*40;"
-    "document.getElementById('cs').scrollTop=curS*40;}"
+    /* 点时间盒：弹出滚轮，滚轮停在当前时间；没选过就一直停在当前时间 */
+    "function openTP(){var t=curHMS();"
+    "document.getElementById('tpmask').className='tpmask show';"
+    "document.getElementById('ch').scrollTop=t[0]*40;"
+    "document.getElementById('cm').scrollTop=t[1]*40;"
+    "document.getElementById('cs').scrollTop=t[2]*40;}"
     /* 确定：读三列的值，更新显示并关闭 */
-    "function okTP(){curH=pval('ch');curM=pval('cm');curS=pval('cs');"
-    "document.getElementById('ttg').textContent=pad(curH)+':'+pad(curM)+':'+pad(curS);"
+    "function okTP(){curH=pval('ch');curM=pval('cm');curS=pval('cs');tpChosen=1;showHMS();"
     "document.getElementById('tpmask').className='tpmask';}"
     /* 取消：关闭。点遮罩空白处才关，点面板内不关 */
     "function closeTP(e){if(e&&e.target.id!=='tpmask')return;"
     "document.getElementById('tpmask').className='tpmask';}"
-    "function init(){fillCol('ch',24);fillCol('cm',60);fillCol('cs',60);"
-    "document.getElementById('ttg').textContent=pad(curH)+':'+pad(curM)+':'+pad(curS);"
+    "function init(){fillCol('ch',24);fillCol('cm',60);fillCol('cs',60);showHMS();"
     "var wd=document.getElementById('wd');"
     "WD.forEach(function(w){var b=document.createElement('button');"
     "b.textContent=w.n;b.onclick=function(){dmask^=w.b;this.className=dmask&w.b?'on':'';};"
@@ -1365,24 +1378,15 @@ static const char *PAGE_TIMER_HTML =
     "function add(b){"
     "var days=daysVal();"
     "if(!days){alert('请至少选择一个星期');return;}"
+    /* 没选过时间就按当前时间加，与滚轮默认位置一致 */
+    "if(!tpChosen){var t=curHMS();curH=t[0];curM=t[1];curS=t[2];}"
     "lock(b,'添加中…');"
     "post('/api/timer/add',{on:actv,hour:curH,min:curM,sec:curS,days:days})"
-    ".then(function(d){done(d,'添加失败');}).catch(fail);}"
-    /* 1 分钟后测试：用设备自己的时间算，避免手机与设备有时差 */
-    "function test1(b){"
-    "if(!dev.valid){alert('设备还没有校时，无法测试');return;}"
-    "var p=dev.time.split(' ')[1].split(':');"
-    "var s=(parseInt(p[0],10)*3600+parseInt(p[1],10)*60+parseInt(p[2],10)+60)%86400;"
-    "var h=Math.floor(s/3600),m=Math.floor(s%3600/60),c=s%60;"
-    "lock(b,'添加中…');"
-    "post('/api/timer/add',{on:actv,hour:h,min:m,sec:c,days:DAILY})"
-    ".then(function(d){"
-    "busy=0;if(d.ok){alert('已添加测试定时：'+pad(h)+':'+pad(m)+':'+pad(c)+' 将执行');}"
-    "else{alert(d.msg||'添加失败');}load();}).catch(fail);}"
+    ".then(function(d){done(d,'添加失败',b);}).catch(function(){fail(b);});}"
     "function del(b,i){lock(b,'删除中…');post('/api/timer/del',{index:i})"
-    ".then(function(d){done(d,'删除失败');}).catch(fail);}"
+    ".then(function(d){done(d,'删除失败',b);}).catch(function(){fail(b);});}"
     "function tog(b,i,en){lock(b,'处理中…');post('/api/timer/toggle',{index:i,en:en})"
-    ".then(function(d){done(d,'操作失败');}).catch(fail);}"
+    ".then(function(d){done(d,'操作失败',b);}).catch(function(){fail(b);});}"
     "init();load();setInterval(load,5000);"
     "</script></body></html>";
 
