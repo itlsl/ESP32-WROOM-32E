@@ -7,7 +7,7 @@
  * 关键约定：
  *   - 断网后无限退避重连（1→2→4→8→16→30 秒封顶）；连续断网超过 30 秒自动开「备用热点」
  *     （只开 SoftAP + captive DNS，不启 BLE 配网），期间继续重连原网络，拿到 IP 自动关掉。
- *   - captive DNS 服务器必须绑定 192.168.4.1 而不是 0.0.0.0，否则连上路由器后域名解析也被劫持。
+ *   - captive DNS 服务器必须绑定热点自身的地址而不是 0.0.0.0，否则连上路由器后域名解析也被劫持。
  *   - ESP32 经典款只有一颗射频，AP 与 STA 共用，扫描时 SoftAP 发不出信标，会让连着热点的
  *     客户端掉线，所以扫描一次只扫一轮。
  *   - esp_wifi_set_mode() 在 STA 正在连接时返回 ESP_ERR_WIFI_CONN，不能对它用 ESP_ERROR_CHECK。
@@ -144,6 +144,48 @@ static esp_err_t creds_load(creds_t *out)
 /* SoftAP 启停                                                          */
 /* ------------------------------------------------------------------ */
 
+/** 把配网热点（SoftAP）的地址设成固定 IP。
+ *
+ * 默认的 AP 地址是 192.168.4.1，DHCP server 的地址池是按这个网关推算的，
+ * 所以必须「停 DHCP → 设静态 IP → 重启 DHCP」，否则手机拿到的还是旧网段的地址。
+ *
+ * 只需在创建 AP netif 之后调一次，之后开多少次热点都是这个地址。
+ *
+ * @return ESP_OK 表示设置成功 */
+static esp_err_t ap_set_static_ip(void)
+{
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (ap == NULL) {
+        ESP_LOGE(TAG, "找不到 AP netif，热点地址保持默认值");
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    /* DHCP 没起时 stop 直接返回 ESP_OK，不用判 */
+    esp_netif_dhcps_stop(ap);
+
+    esp_netif_ip_info_t ip;
+    memset(&ip, 0, sizeof(ip));
+    ip.ip.addr      = esp_ip4addr_aton(WIFI_PROV_AP_IP);
+    ip.netmask.addr = esp_ip4addr_aton(WIFI_PROV_AP_NETMASK);
+    ip.gw.addr      = esp_ip4addr_aton(WIFI_PROV_AP_IP);
+
+    esp_err_t err = esp_netif_set_ip_info(ap, &ip);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "设置热点 IP 失败: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    /* DHCP server 以 netif 当前地址作网关和地址池起点，必须在改完 IP 之后重启 */
+    err = esp_netif_dhcps_start(ap);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "重启热点 DHCP 失败: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    ESP_LOGI(TAG, "配网热点地址已设为 %s/%s", WIFI_PROV_AP_IP, WIFI_PROV_AP_NETMASK);
+    return ESP_OK;
+}
+
 /** 开启 SoftAP 热点，成功返回 true。
  *
  * 模式切到 APSTA，STA 那一侧不受影响，路由器随时可能连回来。
@@ -177,6 +219,9 @@ static bool ap_start(void)
         return false;
     }
 
+    /* 开热点时再设一次：此时网卡已经 up，地址和 DHCP 网关能立刻换成新的 */
+    ap_set_static_ip();
+
     /* 读回确认配置真的生效了 */
     wifi_config_t readback = { 0 };
     if (esp_wifi_get_config(WIFI_IF_AP, &readback) == ESP_OK) {
@@ -184,7 +229,7 @@ static bool ap_start(void)
                  (char *)readback.ap.ssid, readback.ap.ssid_len,
                  readback.ap.channel, readback.ap.authmode, readback.ap.ssid_hidden);
     } else {
-        ESP_LOGI(TAG, "SoftAP 配网热点已开启: %s  (IP 192.168.4.1)", PROV_AP_SSID);
+        ESP_LOGI(TAG, "SoftAP 配网热点已开启: %s  (IP %s)", PROV_AP_SSID, WIFI_PROV_AP_IP);
     }
     return true;
 }
@@ -264,7 +309,7 @@ static void fallback_ap_start(void)
     captive_dns_start();
     dhcp_set_dns_to_ap();
     s_fallback_ap = true;
-    ESP_LOGW(TAG, "已开启备用热点 %s（192.168.4.1），后台仍在重连原网络", PROV_AP_SSID);
+    ESP_LOGW(TAG, "已开启备用热点 %s（%s），后台仍在重连原网络", PROV_AP_SSID, WIFI_PROV_AP_IP);
 }
 
 /** 关闭备用热点（路由器回来了就没必要再开着）。
@@ -435,8 +480,8 @@ static void enter_provisioning_mode(void)
     esp_wifi_get_mode(&mode);
     ESP_LOGI(TAG, "配网模式已就绪，当前 WiFi 模式 = %s",
              mode == WIFI_MODE_APSTA ? "APSTA" : mode == WIFI_MODE_AP ? "AP" : "其它");
-    ESP_LOGI(TAG, "手机可选择：① 连热点 %s 后浏览器打开 192.168.4.1；② 用 Espressif App 走 BLE",
-             PROV_AP_SSID);
+    ESP_LOGI(TAG, "手机可选择：① 连热点 %s 后浏览器打开 %s；② 用 Espressif App 走 BLE",
+             PROV_AP_SSID, WIFI_PROV_AP_IP);
 }
 
 /* ------------------------------------------------------------------ */
@@ -718,6 +763,9 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
     esp_netif_create_default_wifi_sta();
     esp_netif_create_default_wifi_ap();
 
+    /* 热点地址要在开热点之前定下来，否则 DHCP 先按默认地址发过一轮 */
+    ap_set_static_ip();
+
     wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init_cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_FLASH));
@@ -763,7 +811,7 @@ bool wifi_prov_is_connected(void)
 }
 
 /**
- * 当前是否处于配网模式（热点开着，用户可用 192.168.4.1 访问设备）。
+ * 当前是否处于配网模式（热点开着，用户可用 WIFI_PROV_AP_IP 访问设备）。
  *
  * 对外含义是「热点开着」，所以断网回退时开的备用热点也算在内。
  */

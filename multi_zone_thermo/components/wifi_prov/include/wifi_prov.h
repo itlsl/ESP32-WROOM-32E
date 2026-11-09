@@ -26,6 +26,12 @@ extern "C" {
 /** WiFi 连接状态变化回调。connected=true 表示已连上并拿到 IP。 */
 typedef void (*wifi_prov_state_cb_t)(bool connected, void *ctx);
 
+/** 配网热点自身的地址：手机连上热点后浏览器访问这个 IP */
+#define WIFI_PROV_AP_IP       "10.10.10.10"
+
+/** 配网热点网段的掩码 */
+#define WIFI_PROV_AP_NETMASK  "255.255.255.0"
+
 /**
  * 初始化并启动 WiFi。
  *
@@ -43,7 +49,7 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx);
 /** 当前是否已连上路由器并获得 IP */
 bool wifi_prov_is_connected(void);
 
-/** 当前是否处于配网模式（SoftAP 热点已开，用户可用 192.168.4.1 访问设备填凭据）。
+/** 当前是否处于配网模式（SoftAP 热点已开，用户可用 WIFI_PROV_AP_IP 访问设备填凭据）。
  *  断网回退时自动打开的备用热点也算配网模式。 */
 bool wifi_prov_is_provisioning(void);
 
@@ -52,7 +58,7 @@ bool wifi_prov_is_provisioned(void);
 
 /**
  * 取当前已获取的 IP 地址字符串（未连接时为 "0.0.0.0"）。
- * 断网回退、备用热点开着时返回 SoftAP 的地址 192.168.4.1。
+ * 断网回退、备用热点开着时返回 SoftAP 的地址 WIFI_PROV_AP_IP。
  * 返回的是内部缓冲，不要释放。
  */
 const char *wifi_prov_get_ip(void);

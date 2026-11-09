@@ -13,7 +13,7 @@
  *
  * 其他约定：
  *   - 主面板的所有实时数据都取自 zone_ctrl，本组件只读不存；整机共用一个目标温度，不是每路一个
- *   - 除配网页和主面板外，还兼做 captive portal：用通配路由把手机的联网探测请求 302 到 192.168.4.1
+ *   - 除配网页和主面板外，还兼做 captive portal：用通配路由把手机的联网探测请求 302 到热点地址
  *     （这条路由同时负责把未注册的探测路径统一导向配网页）
  *   - 路由条数受 httpd_config_t.max_uri_handlers 限制，加路由时必须同步调大，否则注册失败
  */
@@ -307,7 +307,7 @@ static const char *PAGE_PROVISION_HTML =
     "<div id=\"list\"><div class=\"ap\"><div class=\"aprow\">"
     "<span class=\"nm\">正在扫描附近网络…</span></div></div></div></div>"
     "<p class=\"foot\">也可使用 Espressif App 通过蓝牙 (BLE) 配网。<br>"
-    "配网热点：multi-zone-thermo &nbsp; 地址：192.168.4.1</p>"
+    "配网热点：multi-zone-thermo &nbsp; 地址：" WIFI_PROV_AP_IP "</p>"
     "</div><script>"
     "var list=[];var sel=-1;var selSsid='';var scanning=false;var pwVal='';" \
     "var curSsid='';var curPw='';"
@@ -365,7 +365,7 @@ static const char *PAGE_PROVISION_HTML =
     "fetch('/api/wifi/disconnect',{method:'POST'}).then(function(r){return r.json();})"
     ".then(function(d){var w=document.getElementById('warn');w.style.display='block';"
     "w.style.background='#fff8e1';w.style.color='#8a6d00';"
-    "w.textContent='已断开连接。手机请改连设备热点 multi-zone-thermo（192.168.4.1）重新配网。';})"
+    "w.textContent='已断开连接。手机请改连设备热点 multi-zone-thermo（" WIFI_PROV_AP_IP "）重新配网。';})"
     ".catch(function(){disc.disabled=false;disc.textContent='断开连接';});};}"
     "var back=document.getElementById('back');"
     "if(back){back.onclick=function(ev){ev.stopPropagation();sel=-1;selSsid='';pwVal='';draw();};}"
@@ -382,7 +382,7 @@ static const char *PAGE_PROVISION_HTML =
     "w.style.background='#fff8e1';w.style.color='#8a6d00';"
     "w.textContent='正在切换到新网络，手机会断开与设备热点的连接。'+"
     "'请把手机连回你自己的路由器，设备连上后屏幕上会显示新的 IP 地址。'+"
-    "'若切换失败，30 秒后设备会重新开启热点 multi-zone-thermo，可在 192.168.4.1 重新配置。';"
+    "'若切换失败，30 秒后设备会重新开启热点 multi-zone-thermo，可在 " WIFI_PROV_AP_IP " 重新配置。';"
     "b.textContent='切换中…';b.disabled=true;})"
     ".catch(function(){b.textContent='连接';b.style.opacity=1;b.disabled=false;});}"
     "function scan(){var btn=document.getElementById('rf');btn.disabled=true;btn.textContent='扫描中…';"
@@ -2584,7 +2584,7 @@ static esp_err_t captive_portal_handler(httpd_req_t *req)
         return ESP_OK;
     }
     httpd_resp_set_status(req, "302 Found");
-    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
+    httpd_resp_set_hdr(req, "Location", "http://" WIFI_PROV_AP_IP "/");
     httpd_resp_send(req, NULL, 0);
     return ESP_OK;
 }

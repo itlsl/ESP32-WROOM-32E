@@ -339,7 +339,7 @@ static void oled_draw(void)
         snprintf(ip, sizeof(ip), "%s", wifi_prov_get_ip());
     } else if (prov) {
         /* 配网模式下本机可访问地址是 SoftAP 的地址 */
-        snprintf(ip, sizeof(ip), "%s", "192.168.4.1");
+        snprintf(ip, sizeof(ip), "%s", WIFI_PROV_AP_IP);
     } else {
         /* 断网重连中，SoftAP 还没开，没有可访问地址 */
         snprintf(ip, sizeof(ip), "%s", "0.0.0.0");
@@ -467,7 +467,7 @@ static void on_wifi_state(bool connected, void *ctx)
  * 程序入口：初始化各硬件与服务，然后在主循环里跑周期任务。
  *
  * 初始化顺序有讲究：OLED → 温度传感器 → 温控/继电器 → WiFi → HTTP 服务。
- * HTTP 必须最后起且不能等 WiFi：配网模式下手机正是靠 192.168.4.1 打开配网页面的，
+ * HTTP 必须最后起且不能等 WiFi：配网模式下手机正是靠热点地址打开配网页面的，
  * 那时还连不上路由器。
  */
 void app_main(void)
@@ -507,11 +507,11 @@ void app_main(void)
     /* --- WiFi 与配网 --- */
     ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL));
 
-    /* HTTP 服务必须现在就起：配网模式下手机正是通过 192.168.4.1 打开配网页面的，
+    /* HTTP 服务必须现在就起：配网模式下手机正是通过热点地址打开配网页面的，
      * 那时还没连上路由器。页面内容由 root_get_handler 按连接状态自动切换。 */
     ESP_ERROR_CHECK(web_server_start());
     s_web_started = true;
-    ESP_LOGI(TAG, "HTTP 服务已启动（配网模式下访问 http://192.168.4.1/）");
+    ESP_LOGI(TAG, "HTTP 服务已启动（配网模式下访问 http://%s/）", WIFI_PROV_AP_IP);
 
     /* --- 主循环：刷新屏幕 + 周期采样 + 温区轮播 + 周期上报 --- */
     uint32_t last_sample = 0;

@@ -2,9 +2,9 @@
  * web_server —— HTTP 服务
  *
  * 一个 httpd 同时承担三个角色：
- *   - 配网页面（未配网时）：手机连上 SoftAP 后浏览器访问 192.168.4.1
+ *   - 配网页面（未配网时）：手机连上 SoftAP 后浏览器访问热点地址
  *   - 远程控温页面（配网后）：手机/电脑在同一路由器下访问设备 IP
- *   - captive portal 劫持：把手机的联网探测请求 302 到 192.168.4.1
+ *   - captive portal 劫持：把手机的联网探测请求 302 到热点地址
  *
  * 主面板的数据全部来自 zone_ctrl，本组件只读不存；整机共用一个目标温度。
  */
@@ -31,7 +31,7 @@ extern "C" {
  *   GET  /api/target  JSON：?value=<x> 设置整机目标温度（℃）
  *   GET  /api/mode    JSON：?mode=<n> 设置模式（0 自动 / 3 制热 / 5 节能）
  *   GET  /api/power   JSON：?on=<0|1> 整机温控总开关
- *   GET/HEAD 通配     captive portal 劫持，未注册路径 302 到 192.168.4.1
+ *   GET/HEAD 通配     captive portal 劫持，未注册路径 302 到热点地址
  */
 esp_err_t web_server_start(void);
 

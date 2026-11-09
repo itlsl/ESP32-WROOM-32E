@@ -12,7 +12,7 @@
 
 ## 两条配网路径
 
-1. **SoftAP 网页**（主）：手机连热点 `multi-zone-thermo`（开放无密码），浏览器开 `192.168.4.1` 填 WiFi 密码。
+1. **SoftAP 网页**（主）：手机连热点 `multi-zone-thermo`（开放无密码），浏览器开 `10.10.10.10` 填 WiFi 密码。
 2. **BLE 配网**（官方 protocomm）：手机用 Espressif App 走 BLE 协议栈。
 
 两条路径最终都收敛到同一份凭据（NVS 命名空间 `mzt_wifi`，键 `cred`）。
@@ -22,7 +22,7 @@
 ```c
 esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx);  /* 启动并注册状态回调 */
 bool      wifi_prov_is_connected(void);     /* 已连上并拿到 IP */
-bool      wifi_prov_is_provisioning(void);   /* 热点开着，用户可用 192.168.4.1 访问设备 */
+bool      wifi_prov_is_provisioning(void);   /* 热点开着，用户可用 10.10.10.10 访问设备 */
 bool      wifi_prov_is_provisioned(void);    /* 有过凭据（含待生效的） */
 const char *wifi_prov_get_ip(void);          /* 当前可访问地址 */
 
@@ -80,7 +80,12 @@ bool captive_dns_selftest(void);
 - **`esp_wifi_set_mode()` 在 STA 正在连接时返回 `ESP_ERR_WIFI_CONN`**：
   开备用热点的时机正好可能撞上重连，用 `ESP_ERROR_CHECK` 会直接 abort 复位。
   所以 `ap_start/ap_stop` 只记日志不 abort，开热点前先 `esp_wifi_disconnect()` 并延时 200ms。
-- **captive DNS 必须绑定 `192.168.4.1` 而不是 `0.0.0.0`**：绑到通配地址会把设备
+- **热点地址固定为 `10.10.10.10`**（`WIFI_PROV_AP_IP`，掩码 `255.255.255.0`）：
+  ESP-IDF 默认的 AP 地址是 `192.168.4.1`，DHCP server 的地址池按网关推算，
+  所以改地址必须「停 DHCP → `esp_netif_set_ip_info` → 重启 DHCP」，
+  只改 `ip_info` 手机拿到的还是旧网段。地址在 `wifi_prov.h` 里定义，
+  captive DNS 的绑定地址和网页上的提示都跟着这个宏走。
+- **captive DNS 必须绑定 `10.10.10.10` 而不是 `0.0.0.0`**：绑到通配地址会把设备
   自己连上路由器之后的域名解析也一起劫持掉（云端域名就解析不了了）。
 - **凭据「先试后存」**：新凭据先放内存当待生效，真的连上了才写 NVS，
   密码打错不会覆盖掉原来能用的凭据；切换场景另有 20 秒看门狗，超时自动回滚到原网络。
