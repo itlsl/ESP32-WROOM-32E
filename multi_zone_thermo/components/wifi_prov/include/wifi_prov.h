@@ -36,6 +36,7 @@ typedef void (*wifi_prov_state_cb_t)(bool connected, void *ctx);
  * 初始化并启动 WiFi。
  *
  * 行为：
+ *   - NVS 里有「本地模式」标志 → 只开 SoftAP，不连任何路由器（见 wifi_prov_is_local_mode）
  *   - NVS 里有凭据 → 直接以 STA 模式连接
  *   - 没有凭据 → 同时开启 SoftAP 配网页面与 BLE 配网服务，等待配网
  *   - 连接失败会自动重连；连上后关闭 SoftAP，停止 BLE 配网服务
@@ -55,6 +56,32 @@ bool wifi_prov_is_provisioning(void);
 
 /** 是否已有可用凭据（NVS 里已保存的，或刚提交还没连上的待生效凭据）。 */
 bool wifi_prov_is_provisioned(void);
+
+/**
+ * 当前是否处于「本地模式」。
+ *
+ * 本地模式 = 设备不连任何路由器，只开自己的 SoftAP 热点，用户连上这个热点
+ * 访问 WIFI_PROV_AP_IP，用管理口令登录后就在本地控温、配置设备。
+ *
+ * 与「备用热点」的区别：备用热点是断网时的临时回退（路由器一回来就关掉，
+ * 后台仍在重连）；本地模式是用户主动选的持久状态，标志存在 NVS 里，
+ * 重启后依然生效，后台也**不**再尝试连接路由器。
+ *
+ * 本地模式下没有任何云端通道：小程序（走阿里云）与定时任务（要 SNTP 对时）都不可用。
+ */
+bool wifi_prov_is_local_mode(void);
+
+/**
+ * 切到本地模式：不连路由器，只开热点。
+ *
+ * 会断开当前 WiFi 连接并停止后台重连，把标志写进 NVS（重启后仍然是本地模式）。
+ * 已保存的 WiFi 凭据**不删除** —— 用户之后想联网还能切回来。
+ *
+ * 切换是延时执行的（1.5 秒），给调用方的 HTTP 响应留出发送时间。
+ *
+ * @return ESP_OK 表示已安排切换
+ */
+esp_err_t wifi_prov_enable_local_mode(void);
 
 /**
  * 取当前已获取的 IP 地址字符串（未连接时为 "0.0.0.0"）。

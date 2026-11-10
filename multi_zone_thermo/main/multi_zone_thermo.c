@@ -330,20 +330,21 @@ static void oled_draw(void)
         }
     }
     u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
+    /* 本地模式与断网备用热点都只有热点可用，但含义完全不同：
+       前者是用户主动选的持久状态，后者是路由器掉了的临时回退。 */
     draw_text_fit(&s_u8g2, 1, OLED_ROW1_TEXT_Y, OLED_COL1_END - 2,
-                  ssid[0] ? ssid : (prov ? "AP" : "---"), 6);
+                  ssid[0] ? ssid
+                          : (wifi_prov_is_local_mode() ? "LOCAL"
+                                                       : (prov ? "AP" : "---")), 6);
 
     /* ---- 区域 2：IP 地址 ---- */
+    /* wifi_prov_get_ip() 已经把三种情况分清了：联网时是 STA 地址；
+       热点开着（配网 / 备用热点 / 本地模式）时是 SoftAP 地址；
+       都没开时返回 0.0.0.0 —— 那时确实没有任何可访问地址。
+       0.0.0.0 显示在屏幕上像设备死机，换成 "--"。 */
     char ip[16];
-    if (wifi_prov_is_connected()) {
-        snprintf(ip, sizeof(ip), "%s", wifi_prov_get_ip());
-    } else if (prov) {
-        /* 配网模式下本机可访问地址是 SoftAP 的地址 */
-        snprintf(ip, sizeof(ip), "%s", WIFI_PROV_AP_IP);
-    } else {
-        /* 断网重连中，SoftAP 还没开，没有可访问地址 */
-        snprintf(ip, sizeof(ip), "%s", "0.0.0.0");
-    }
+    const char *addr = wifi_prov_get_ip();
+    snprintf(ip, sizeof(ip), "%s", strcmp(addr, "0.0.0.0") == 0 ? "--" : addr);
     u8g2_SetFont(&s_u8g2, u8g2_font_6x10_tf);
     int w = u8g2_GetStrWidth(&s_u8g2, ip);
     int ip_y = OLED_ROW1_IP_Y;
@@ -552,12 +553,22 @@ void app_main(void)
 
         oled_draw();
 
+        /* 本地模式：不连路由器，云端自然连不上，主动把它停掉省得一直重连。
+           退出本地模式后 s_aliyun_started 复位，重新联网时这一段会自动再启动。 */
+        if (wifi_prov_is_local_mode()) {
+            if (s_aliyun_started) {
+                s_aliyun_started = false;
+                aliyun_mqtt_stop();
+                ESP_LOGI(TAG, "本地模式：已停止云端连接");
+            }
+        }
+
         /* 云端接入等 SNTP 对上时间再启动：签名里的时间戳取的是系统时间，
            没对上时是 1970 年，阿里云会判定设备时间异常直接拒连接。
            三元组的来源：NVS（web 设置页录入）优先；
            NVS 没有时回退到编译期常量（main/aliyun_key.h，不入 git），
            并把这份编译期值灌进 NVS，之后 web 改了就覆盖 NVS。 */
-        if (!s_aliyun_started && scheduler_time_valid()) {
+        if (!s_aliyun_started && !wifi_prov_is_local_mode() && scheduler_time_valid()) {
             s_aliyun_started = true;
 
             aliyun_credentials_t cred;

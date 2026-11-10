@@ -5,8 +5,10 @@
  * 凭据存 NVS 命名空间 mzt_wifi 的键 cred，采用「先试后存」：真的连上才落盘。
  *
  * 关键约定：
- *   - 断网后无限退避重连（1→2→4→8→16→30 秒封顶）；连续断网超过 30 秒自动开「备用热点」
+ *   - 断网后无限退避重连（1→2→4→8→16→30 秒封顶）；连续断网超过 10 秒自动开「备用热点」
  *     （只开 SoftAP + captive DNS，不启 BLE 配网），期间继续重连原网络，拿到 IP 自动关掉。
+ *   - 「本地模式」是用户主动选的持久状态（NVS 标志）：设备不连任何路由器，只开自己的热点，
+ *     用户连上热点用管理口令登录后本地控温。它与「备用热点」不同，备用热点是断网时的临时回退。
  *   - captive DNS 服务器必须绑定热点自身的地址而不是 0.0.0.0，否则连上路由器后域名解析也被劫持。
  *   - ESP32 经典款只有一颗射频，AP 与 STA 共用，扫描时 SoftAP 发不出信标，会让连着热点的
  *     客户端掉线，所以扫描一次只扫一轮。
@@ -49,14 +51,33 @@
 /* 单独命名空间，与其它模块的 NVS 数据隔离，避免互相擦除 */
 #define CREDS_NVS_NAMESPACE  "mzt_wifi"
 #define CREDS_NVS_KEY        "cred"      /* 单个 blob，存 ssid + password 结构体 */
+/* 本地模式标志：u8，1 = 只开热点不联网。同命名空间，同一份「网络状态」的归属 */
+#define LOCAL_NVS_KEY        "local"
 
 /* ---- 重连退避 ---- */
-#define RETRY_MIN_MS         1000   /* 首次重试间隔 1 秒，掉线后尽快恢复 */
-#define RETRY_MAX_MS         30000  /* 退避上限 30 秒，避免设备长时间离线 */
+/* 两段式节奏：
+   前 3 次按 1→2→4 秒快速重试，覆盖「路由器抖一下就恢复」的瞬断；
+   第 4 次起固定 60 秒一次 —— 每次重连都要占用射频几秒到十几秒
+   （扫描 + 关联超时 + DHCP），间隔太短会把射频占死，
+   连着热点的手机会判定 AP 失联而掉线，用户连热点都连不稳、选不了使用方式。 */
+#define RETRY_MIN_MS         1000   /* 首次重试间隔 1 秒 */
+#define RETRY_FAST_STEPS     3      /* 快速重试次数：1→2→4 秒 */
+#define RETRY_STEADY_MS      60000  /* 稳态重连间隔 60 秒 */
 #define RETRY_POLL_MS        1000   /* 重连任务的轮询周期 */
 /* 断网多久后开备用热点，供「密码被改 / 路由器改名」时重新填凭据。
-   注意：开热点不中断重连，路由器恢复后设备照样自动切回 STA。 */
-#define FALLBACK_AP_GRACE_MS 30000
+   注意：开热点不中断重连，路由器恢复后设备照样自动切回 STA。
+   10 秒：断网后头 1+2+4 秒共 3 次重连机会留给路由器，仍失败就开热点，
+   用户不用盯着屏幕等半分钟。 */
+#define FALLBACK_AP_GRACE_MS 10000
+
+/* 让路窗口：热点被收掉后，留给 STA 独占射频跑完一次完整连接 + DHCP 的时间。
+   单射频下热点开着时 STA 常常「关联上了却拿不到 IP」，只有把热点收掉这段时间
+   它才连得上 —— 路由器恢复后能自动切回联网靠的就是这个窗口。 */
+#define FALLBACK_STA_YIELD_MS  8000
+/* 让路窗口内的重连间隔上限：窗口只有 8 秒，退避还是 30 秒的话一次都试不完。 */
+#define YIELD_RETRY_MAX_MS     3000
+/* 找已保存网络信道时一次扫多少个 AP 记录 */
+#define SCAN_CHAN_LOOKUP_MAX   16
 
 /* ---- BLE 配网服务标识 ---- */
 /* 服务名与密钥必须与手机端 Espressif App 里的配置一致，否则 BLE 配不上 */
@@ -68,12 +89,14 @@ static void *s_on_state_ctx;
 
 static bool s_connected;
 static bool s_provisioning;          /* 是否处于配网模式 */
-static int  s_retry_delay_ms = RETRY_MIN_MS;
 static int  s_retry_count;
 static int  s_last_reason;
 static uint32_t s_disconnected_at;   /* 本次断开的时刻（ms），0 表示目前连着 */
 static bool s_fallback_ap;           /* 备用热点（断网回退）是否已开 */
+static volatile uint32_t s_ap_yield_until; /* 让路窗口截止时刻（ms），0 = 不在窗口 */
+static volatile bool s_force_try;      /* 有连接尝试要立刻发起，不等退避 */
 static volatile bool s_switching;    /* 正在切换 WiFi，重连任务要避让 */
+static bool s_local_mode;            /* 本地模式：只开热点，不连路由器（持久标志） */
 /* 待生效的凭据：新网络真的连上了才写进 NVS。连不上就丢弃，
    NVS 里原来的凭据保持可用，设备能回滚回原网络。 */
 static char s_pending_ssid[33];
@@ -141,6 +164,54 @@ static esp_err_t creds_load(creds_t *out)
 }
 
 /* ------------------------------------------------------------------ */
+/* 本地模式标志                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 写本地模式标志到 NVS。
+ *
+ * 标志存在 NVS 而不是只在内存里：用户选了就该一直生效，重启后设备仍然只开热点，
+ * 不能悄悄又跑去连路由器。
+ *
+ * @param on  true = 本地模式
+ */
+static void local_flag_save(bool on)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(CREDS_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "打开 NVS %s 失败: %s", CREDS_NVS_NAMESPACE, esp_err_to_name(err));
+        return;
+    }
+    uint8_t v = on ? 1 : 0;
+    err = nvs_set_u8(h, LOCAL_NVS_KEY, v);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "写本地模式标志失败: %s", esp_err_to_name(err));
+    }
+}
+
+/**
+ * 读本地模式标志。
+ *
+ * 读不到（从没写过）就是 false —— 默认联网。
+ */
+static bool local_flag_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(CREDS_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    uint8_t v = 0;
+    esp_err_t err = nvs_get_u8(h, LOCAL_NVS_KEY, &v);
+    nvs_close(h);
+    return err == ESP_OK && v != 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* SoftAP 启停                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -194,14 +265,15 @@ static esp_err_t ap_set_static_ip(void)
  * esp_wifi_set_mode 可能返回 ESP_ERR_WIFI_CONN（驱动正在连接），
  * 用 ESP_ERROR_CHECK 会直接复位设备。
  *
+ * @param channel 热点信道；断网回退时要跟路由器同信道，见 fallback_ap_start()
  * @return 热点已开返回 true，失败返回 false（保持原状态） */
-static bool ap_start(void)
+static bool ap_start(uint8_t channel)
 {
     wifi_config_t ap_cfg = {
         .ap = {
             .ssid = PROV_AP_SSID,
             .ssid_len = strlen(PROV_AP_SSID),
-            .channel = PROV_AP_CHANNEL,
+            .channel = channel,
             .max_connection = PROV_AP_MAX_CONN,
             .authmode = WIFI_AUTH_OPEN,
             .ssid_hidden = 0,
@@ -284,6 +356,39 @@ static bool sta_is_associated(void)
     return esp_wifi_sta_get_ap_info(&info) == ESP_OK;
 }
 
+/** 扫一遍网，找出已保存 SSID 所在的信道。
+ *
+ *  ESP32 是单射频，SoftAP 与 STA 共用一颗天线。两者不在同一信道时射频要来回跳，
+ *  STA 会「关联成功了却拿不到 DHCP 地址」。把热点挪到路由器所在的信道，
+ *  两边共用一个信道，热点可以一直开着，STA 也能正常拿到 IP。
+ *
+ *  扫不到就用默认信道（PROV_AP_CHANNEL），不阻塞流程。
+ *
+ * @param out_ch 找到时写入信道
+ * @return 找到返回 true，扫不到返回 false */
+static bool find_saved_ssid_channel(uint8_t *out_ch)
+{
+    creds_t c;
+    if (creds_load(&c) != ESP_OK || c.ssid[0] == '\0') {
+        return false;
+    }
+
+    /* 缓冲区放静态区：wifi_ap_record_t 一个 112 字节，16 个就是 1.8KB，
+       放栈上会直接爆掉 retry_task 的 3KB 任务栈。全文件只有这一处用。 */
+    static wifi_ap_record_t recs[SCAN_CHAN_LOOKUP_MAX];
+    int n = wifi_prov_scan(recs, SCAN_CHAN_LOOKUP_MAX);
+    for (int i = 0; i < n; i++) {
+        if (strcmp((const char *)recs[i].ssid, c.ssid) == 0) {
+            *out_ch = recs[i].primary;
+            ESP_LOGI(TAG, "已保存网络 \"%s\" 在信道 %d，热点跟随该信道", c.ssid, recs[i].primary);
+            return true;
+        }
+    }
+
+    ESP_LOGW(TAG, "扫不到已保存网络 \"%s\"，热点用默认信道 %d", c.ssid, PROV_AP_CHANNEL);
+    return false;
+}
+
 /** 断网超时后的备用热点：只开 SoftAP + captive DNS，不启 BLE 配网。
  *
  *  BLE 那套在「已配网之后回退」这条路上从没跑过，而 network_prov_mgr_* 用的是
@@ -302,7 +407,12 @@ static void fallback_ap_start(void)
     esp_wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(200));
 
-    if (!ap_start()) {
+    /* 热点信道跟路由器对齐：同信道时 STA 才拿得到 DHCP，
+       热点才能常开而不拖累后台重连。 */
+    uint8_t channel = PROV_AP_CHANNEL;
+    find_saved_ssid_channel(&channel);
+
+    if (!ap_start(channel)) {
         ESP_LOGE(TAG, "备用热点开启失败");
         return;
     }
@@ -340,6 +450,12 @@ static void fallback_ap_stop(void)
  */
 static void sta_start_connect(void)
 {
+    /* 本地模式明确不要联网：esp_wifi 里可能还留着旧网络的 STA 配置，
+       不拦住的话 STA_START 事件会把它连上，用户选的「不联网」就形同虚设。 */
+    if (s_local_mode) {
+        return;
+    }
+
     wifi_config_t cfg = { 0 };
     if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0] != '\0') {
         ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
@@ -465,12 +581,14 @@ static void enter_provisioning_mode(void)
     }
     s_provisioning = true;
     s_retry_count = 0;
-    s_retry_delay_ms = RETRY_MIN_MS;
 
     /* 顺序很关键：官方 BLE scheme 的 wifi_mode 硬编码为 WIFI_MODE_STA，
-     * 启动它会把 WiFi 模式改成 STA 从而关掉 AP。所以先起 BLE，再开 AP 改回 APSTA。 */
-    ble_prov_start();
-    if (!ap_start()) {
+     * 启动它会把 WiFi 模式改成 STA 从而关掉 AP。所以先起 BLE，再开 AP 改回 APSTA。
+     * 本地模式不启 BLE：用户根本没打算联网，这条路走不通。 */
+    if (!s_local_mode) {
+        ble_prov_start();
+    }
+    if (!ap_start(PROV_AP_CHANNEL)) {
         ESP_LOGE(TAG, "配网热点开启失败");
     }
     captive_dns_start();
@@ -488,6 +606,23 @@ static void enter_provisioning_mode(void)
 /* 重连任务                                                            */
 /* ------------------------------------------------------------------ */
 
+/** 算出下一次重连该等多久。
+ *
+ *  两段式：前 3 次按 1→2→4 秒快速试（覆盖路由器瞬断），之后固定 60 秒一次，
+ *  把射频完整让给热点，用户才能安稳连上热点去选使用方式。
+ *
+ * @return 本次重连前要等的毫秒数 */
+static int retry_delay_ms(void)
+{
+    if (s_retry_count <= 0) {
+        return RETRY_MIN_MS;
+    }
+    if (s_retry_count <= RETRY_FAST_STEPS) {
+        return RETRY_MIN_MS << (s_retry_count - 1);   /* 1、2、4 秒 */
+    }
+    return RETRY_STEADY_MS;
+}
+
 /* 独立任务做退避重连：绝不在事件回调里阻塞，否则会卡住整个事件循环。
  *
  * 关键点：无论是否处于配网模式都要重连。路由器恢复后设备必须能自动切回 STA，
@@ -501,9 +636,13 @@ static void retry_task(void *arg)
         uint32_t now = now_ms();
 
         if (s_connected) {
-            s_retry_delay_ms = RETRY_MIN_MS;
             s_retry_count = 0;
             next_try = 0;
+            continue;
+        }
+
+        /* 本地模式：用户明确不要联网，不做任何重连尝试 */
+        if (s_local_mode) {
             continue;
         }
 
@@ -517,18 +656,30 @@ static void retry_task(void *arg)
 
         /* 断网太久（多半是密码变了或路由器改名）→ 开备用热点让用户能重新填，
            但重连不停止。宽限期从「本次断网开始」算起，重试失败不再重置它。
-           STA 已经关联上就说明网络回来了，别去打断它。 */
+           STA 已经关联上就说明网络回来了，别去打断它。
+           让路窗口内不开热点：那段时间热点是关着的，STA 正需要独占射频。 */
         if (!s_fallback_ap && !s_provisioning &&
             s_disconnected_at != 0 && now - s_disconnected_at >= FALLBACK_AP_GRACE_MS &&
+            now >= s_ap_yield_until &&
             !sta_is_associated()) {
             fallback_ap_start();
+        }
+
+        /* 有连接尝试要立刻发起时不等退避 */
+        if (s_force_try) {
+            s_force_try = false;
+            next_try = 0;
         }
 
         if (now < next_try) {
             continue;
         }
-        next_try = now + s_retry_delay_ms;
-        s_retry_delay_ms = (s_retry_delay_ms < RETRY_MAX_MS) ? s_retry_delay_ms * 2 : RETRY_MAX_MS;
+        int delay = retry_delay_ms();
+        /* 让路窗口短，退避也得跟着压下来，不然窗口过期一次都没试完 */
+        if (now < s_ap_yield_until && delay > YIELD_RETRY_MAX_MS) {
+            delay = YIELD_RETRY_MAX_MS;
+        }
+        next_try = now + delay;
 
         esp_err_t err = esp_wifi_connect();
         if (err != ESP_OK && err != ESP_ERR_WIFI_CONN && err != ESP_ERR_WIFI_STATE) {
@@ -579,6 +730,15 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         ESP_LOGI(TAG, "有设备离开配网热点");
 
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        /* 本地模式本来就不联网，IP 掉了是预期内的。
+           这里必须直接返回：热点是用户唯一的入口，收掉它手机当场掉线；
+           s_on_state(false) 还会把仪表盘换成配网页，把用户正在做的事打断。 */
+        if (s_local_mode) {
+            ESP_LOGD(TAG, "本地模式下 IP 丢失（预期内），保持热点不变");
+            s_connected = false;
+            return;
+        }
+
         /* 链路可能还在，但 DHCP 租约没了。主动断开一次，让重连流程重新走一遍。 */
         s_connected = false;
         if (s_disconnected_at == 0) {
@@ -590,23 +750,37 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         }
 
         /* 备用热点开着时，STA 的 DHCP 收不到应答（单射频，AP 发射挤掉 STA 接收），
-           于是「关联成功但拿不到 IP」。这里再不断开，retry_task 重连时热点还开着，
-           永远拿不到 IP —— 死循环。先把热点收掉，把射频让给 STA 再重连。 */
+           于是「关联成功但拿不到 IP」。把热点收掉，留一段让路窗口专供 STA，
+           窗口里连上就恢复联网；窗口到期还没连上，retry_task 会把热点开回来。
+           注意窗口必须存在：没有它，热点关掉一秒就被重开，STA 永远抢不到
+           一段完整的无干扰时间，设备会卡在热点里再也切不回路由器。 */
         if (s_fallback_ap) {
-            ESP_LOGW(TAG, "收掉备用热点后再重连，否则拿不到 IP");
+            ESP_LOGW(TAG, "收掉备用热点，让路 %d ms 给 STA，否则拿不到 IP",
+                     FALLBACK_STA_YIELD_MS);
             fallback_ap_stop();
+            s_ap_yield_until = now_ms() + FALLBACK_STA_YIELD_MS;
+            s_force_try = true;
         }
         esp_wifi_disconnect();
 
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        /* 本地模式不该有 IP：切模式那一刻可能刚连上旧路由器，
+           留着就等于用户选了「不联网」设备却在偷偷联网。立刻断开。 */
+        if (s_local_mode) {
+            ESP_LOGW(TAG, "本地模式下拿到 IP，断开连接");
+            esp_wifi_disconnect();
+            return;
+        }
+
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
         ESP_LOGI(TAG, "已连接路由器，IP: %s", s_ip);
         s_connected = true;
         s_disconnected_at = 0;
-        s_retry_delay_ms = RETRY_MIN_MS;
         s_retry_count = 0;
         s_switching = false;     /* 切换成功，重连任务恢复常态 */
+        s_ap_yield_until = 0;    /* 已经连上了，让路窗口没必要留着 */
+        s_force_try = false;
 
         /* 新网络真的连上了，才把它作为长期凭据存进 NVS */
         if (s_pending_ssid[0] != '\0') {
@@ -758,7 +932,8 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    xTaskCreate(retry_task, "wifi_retry", 3072, NULL, 5, NULL);
+    /* 栈给到 4KB：重连任务里会走 fallback_ap_start → 找信道 → 扫描这条链 */
+    xTaskCreate(retry_task, "wifi_retry", 4096, NULL, 5, NULL);
 
     esp_netif_create_default_wifi_sta();
     esp_netif_create_default_wifi_ap();
@@ -777,24 +952,42 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_STA_LOST_IP, &on_wifi_event, NULL, NULL));
 
-    /* 判断是否已有凭据：先读自己的 NVS，再回退到 esp_wifi 保存的配置 */
+    /* 判断是否已有凭据：先读自己的 NVS，再回退到 esp_wifi 保存的配置。
+     * 本地模式优先：用户选了「不联网」，连凭据都不去碰。 */
     creds_t c;
     wifi_config_t sta_cfg = { 0 };
     bool have_creds = false;
 
-    if (creds_load(&c) == ESP_OK && c.ssid[0] != '\0') {
-        sta_apply(c.ssid, c.password);
-        have_creds = true;
-    } else if (esp_wifi_get_config(WIFI_IF_STA, &sta_cfg) == ESP_OK && sta_cfg.sta.ssid[0] != '\0') {
-        /* 可能是通过官方 BLE 配网存的（esp_wifi 自己落的 NVS），收编到我们的存储 */
-        creds_save((const char *)sta_cfg.sta.ssid, (const char *)sta_cfg.sta.password);
-        sta_start_connect();
-        have_creds = true;
+    s_local_mode = local_flag_load();
+
+    if (!s_local_mode) {
+        if (creds_load(&c) == ESP_OK && c.ssid[0] != '\0') {
+            sta_apply(c.ssid, c.password);
+            have_creds = true;
+        } else if (esp_wifi_get_config(WIFI_IF_STA, &sta_cfg) == ESP_OK && sta_cfg.sta.ssid[0] != '\0') {
+            /* 可能是通过官方 BLE 配网存的（esp_wifi 自己落的 NVS），收编到我们的存储 */
+            creds_save((const char *)sta_cfg.sta.ssid, (const char *)sta_cfg.sta.password);
+            sta_start_connect();
+            have_creds = true;
+        }
     }
 
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    if (!have_creds) {
+    if (s_local_mode) {
+        /* 本地模式：只开热点，不连任何路由器。
+           用 APSTA 而不是纯 AP —— STA 接口得留着，否则切回联网时
+           esp_wifi_scan_start 会失败（纯 AP 模式没有 STA 接口，扫描无从发起）。
+           STA 侧不连接靠 s_local_mode 拦住 sta_start_connect 与 retry_task。 */
+        ESP_LOGI(TAG, "本地模式：只开热点 %s（%s），不连接任何路由器",
+                 PROV_AP_SSID, WIFI_PROV_AP_IP);
+        s_provisioning = true;
+        if (!ap_start(PROV_AP_CHANNEL)) {
+            ESP_LOGE(TAG, "本地模式的热点开启失败");
+        }
+        captive_dns_start();
+        dhcp_set_dns_to_ap();
+    } else if (!have_creds) {
         enter_provisioning_mode();
     } else {
         ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
@@ -821,6 +1014,88 @@ bool wifi_prov_is_provisioning(void)
 }
 
 /**
+ * 当前是否处于本地模式（只开热点，不连路由器）。
+ */
+bool wifi_prov_is_local_mode(void)
+{
+    return s_local_mode;
+}
+
+/**
+ * 切到本地模式的任务体。
+ *
+ * 延时 1.5 秒是给网页的 HTTP 响应留出发送时间 ——
+ * 之后设备会切到纯 AP 模式，手机随即就与设备的 STA 侧失联。
+ */
+static void local_mode_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(1500));
+
+    ESP_LOGI(TAG, "切到本地模式：断开路由器，热点常驻，不再重连");
+
+    esp_wifi_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(300));
+
+    /* 热点必须开着 —— 用户就是靠它访问设备的。
+       从联网状态切过来时热点还没开，这里补开。
+       ap_start() 设的是 APSTA：STA 接口留着给切回联网时扫描用，
+       连接靠 s_local_mode 拦住，不会真的去连路由器。 */
+    if (!s_provisioning && !s_fallback_ap) {
+        bool ok = ap_start(PROV_AP_CHANNEL);
+        if (!ok) {
+            /* 驱动可能还在退出「连接中」状态，隔一会儿再试一次 */
+            vTaskDelay(pdMS_TO_TICKS(500));
+            ok = ap_start(PROV_AP_CHANNEL);
+        }
+        if (ok) {
+            captive_dns_start();
+            dhcp_set_dns_to_ap();
+            s_provisioning = true;
+        } else {
+            ESP_LOGE(TAG, "本地模式的热点开启失败，设备没有可访问地址");
+        }
+    }
+
+    s_connected = false;
+    s_disconnected_at = 0;
+    s_retry_count = 0;
+
+    /* 本地模式的热点是「常驻热点」，不是「断网备用热点」。
+       两者语义必须分开：备用热点开着时 STA 拿不到 IP 会触发让路、收掉热点，
+       本地模式不需要让路 —— 收掉热点等于把用户唯一的入口也关了，手机当场掉线。 */
+    s_fallback_ap = false;
+    s_provisioning = true;
+
+    if (s_on_state) {
+        s_on_state(false, s_on_state_ctx);
+    }
+
+    ESP_LOGI(TAG, "已进入本地模式，访问 %s 即可控制设备", WIFI_PROV_AP_IP);
+
+    vTaskDelete(NULL);
+}
+
+/**
+ * 切到本地模式：不连路由器，只开热点。
+ *
+ * 延时执行（1.5 秒），给网页的 HTTP 响应先发出去。
+ */
+esp_err_t wifi_prov_enable_local_mode(void)
+{
+    /* 标志先置位：重连任务与 STA_START 事件从这一刻起就不再碰路由器了 */
+    s_local_mode = true;
+    local_flag_save(true);
+
+    if (xTaskCreate(local_mode_task, "wifi_local", 3072, NULL, 5, NULL) == pdPASS) {
+        return ESP_OK;
+    }
+    ESP_LOGE(TAG, "本地模式切换任务创建失败");
+    s_local_mode = false;
+    local_flag_save(false);
+    return ESP_FAIL;
+}
+
+/**
  * 取当前用户能访问的 IP 地址。
  *
  * STA 没连上但备用热点开着时，返回的是 SoftAP 的地址；否则返回 STA 拿到的地址，
@@ -828,8 +1103,13 @@ bool wifi_prov_is_provisioning(void)
  */
 const char *wifi_prov_get_ip(void)
 {
-    if (!s_connected && s_fallback_ap) {
+    if (!s_connected && (s_fallback_ap || s_local_mode)) {
         return CAPTIVE_DNS_AP_IP;
+    }
+    if (!s_connected) {
+        /* 断网中且还没开热点：此刻没有任何可访问地址。s_ip 里还留着上次
+           拿到的旧地址，直接返回会让人以为设备还能从那个 IP 访问。 */
+        return "0.0.0.0";
     }
     return s_ip;
 }
@@ -1015,6 +1295,11 @@ bool wifi_prov_is_provisioned(void)
  */
 esp_err_t wifi_prov_clear_credentials(void)
 {
+    /* 本地模式标志一起清：连都不连了，留着「本地模式」标记没有意义，
+       恢复出厂后设备应该回到未配网状态。 */
+    s_local_mode = false;
+    local_flag_save(false);
+
     nvs_handle_t h;
     esp_err_t err = nvs_open(CREDS_NVS_NAMESPACE, NVS_READWRITE, &h);
     if (err == ESP_OK) {
@@ -1120,6 +1405,13 @@ esp_err_t wifi_prov_submit_credentials(const char *ssid, const char *password)
 {
     if (ssid == NULL || ssid[0] == '\0') {
         return ESP_ERR_INVALID_ARG;
+    }
+
+    /* 用户填了 WiFi 凭据 = 选了「联网使用」，本地模式到此为止 */
+    if (s_local_mode) {
+        s_local_mode = false;
+        local_flag_save(false);
+        ESP_LOGI(TAG, "收到 WiFi 凭据，退出本地模式");
     }
 
     /* 凭据先放内存里当「待生效」，真的连上了才写进 NVS。

@@ -7,8 +7,25 @@
 | 场景 | 机制 |
 |------|------|
 | 首次使用（没有凭据） | 自动开配网热点 + BLE 配网服务，等用户填 |
-| 临时断网（路由器重启、ISP 抖动） | 无限退避重连（1→2→4→8→16→30 秒封顶），路由器回来自动回网 |
-| 凭据失效（密码改了 / SSID 改名 / 路由器没了） | 连续断网 30 秒后自动开**备用热点**，用户连上去重新填凭据 |
+| 临时断网（路由器重启、ISP 抖动） | 两段式重连：前 3 次按 1→2→4 秒快速试，之后固定 60 秒一次，路由器回来自动回网 |
+| 凭据失效（密码改了 / SSID 改名 / 路由器没了） | 连续断网 10 秒后自动开**备用热点**，用户连上去重新填凭据 |
+
+## 断网期间热点常开，路由器回来自动切回
+
+ESP32 是单射频，SoftAP 与 STA 共用一颗天线，这一条决定了断网时的所有行为：
+
+| 机制 | 做法 | 为什么 |
+|------|------|------|
+| 热点信道跟随路由器 | 开备用热点前扫一遍网，找到已保存 SSID 所在的信道，把 SoftAP 挪到那个信道（扫不到才用 ch6） | AP 与 STA 不同信道时射频要来回跳，STA 会「关联上了却拿不到 DHCP」。同信道才能共存 |
+| 让路窗口 | STA 关联上却拿不到 IP（`IP_EVENT_STA_LOST_IP`）时收掉热点，留 **8 秒**专供 STA 跑完一次完整连接 + DHCP；窗口到期没连上再把热点开回来 | 没有这个窗口，热点关掉 1 秒就被 `retry_task` 重开，STA 永远抢不到一段完整的无干扰时间，设备会卡在热点里再也切不回路由器 |
+| 让路窗口内压缩间隔 | 窗口内重连间隔压到 3 秒 | 窗口只有 8 秒，稳态 60 秒的话一次都试不完 |
+
+结果：
+
+- 路由器真不在了 → STA 只会报 `reason=201`，**不触发让路**，备用热点从头到尾常开，手机连着不会掉线。
+- 路由器回来了 → STA 关联上，DHCP 被干扰时触发一次让路（关热点 8 秒）→ 连上 → 热点关闭、
+  屏幕 IP 换回 STA 地址、云端重连。整个过程设备自己完成，用户不用管。
+- 用户主动选了「仅本地使用」→ 本地模式，热点常驻、后台一次都不重连，除非用户在配网页提交 WiFi 凭据。
 
 ## 两条配网路径
 
@@ -17,6 +34,21 @@
 
 两条路径最终都收敛到同一份凭据（NVS 命名空间 `mzt_wifi`，键 `cred`）。
 
+## 本地模式（用户选「不联网」）
+
+用户在配网页上可以选「仅本地使用」：设备**不连任何路由器**，只开自己的热点，
+用户在热点上登录后就能本地控温。
+
+| 项 | 做法 |
+|----|------|
+| 标志 | NVS `mzt_wifi`/`local`（u8），**持久** —— 重启后依然是本地模式 |
+| 开机行为 | 只开 SoftAP + captive DNS，**不读凭据、不发 STA 连接**。WiFi 模式是 `WIFI_MODE_APSTA`（不是纯 AP）—— 纯 AP 没有 STA 接口，扫描会失败，切回联网时选不了网络 |
+| 后台重连 | `retry_task` 见到本地模式直接跳过，**一次都不重连** |
+| 退出 | 没有单独的退出接口：用户在配网页提交 WiFi 凭据时（`wifi_prov_submit_credentials()`）自动清掉标志并转去连接路由器 |
+
+与「备用热点」的区别：备用热点是断网时的**临时**回退（路由器一回来就关掉，
+后台仍在重连）；本地模式是用户主动选的**持久**状态，后台压根不联网。
+
 ## 对外接口
 
 ```c
@@ -24,7 +56,8 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx);  /* 启动并注�
 bool      wifi_prov_is_connected(void);     /* 已连上并拿到 IP */
 bool      wifi_prov_is_provisioning(void);   /* 热点开着，用户可用 10.10.10.10 访问设备 */
 bool      wifi_prov_is_provisioned(void);    /* 有过凭据（含待生效的） */
-const char *wifi_prov_get_ip(void);          /* 当前可访问地址 */
+bool      wifi_prov_is_local_mode(void);     /* 本地模式：只开热点，不连路由器 */
+const char *wifi_prov_get_ip(void);          /* 当前可访问地址：热点开着=10.10.10.10，联网=STA 地址，都没=0.0.0.0 */
 
 int  wifi_prov_scan(wifi_ap_record_t *out, int max);  /* 扫描附近热点（阻塞约 2 秒） */
 void wifi_prov_sort_by_rssi(wifi_ap_record_t *list, int n);
@@ -32,6 +65,9 @@ int  wifi_prov_get_last_reason(void);        /* 最后一次断开的原因码 *
 const char *wifi_prov_reason_text(int reason);
 
 esp_err_t wifi_prov_submit_credentials(const char *ssid, const char *password);
+
+/* 本地模式 */
+esp_err_t wifi_prov_enable_local_mode(void);   /* 切到本地模式（延时 1.5 秒执行） */
 
 /* 断开与凭据读取 */
 bool      wifi_prov_get_credentials(char *ssid, size_t ssid_size,
@@ -45,12 +81,12 @@ esp_err_t wifi_prov_disconnect(void);
 | 接口 | 做什么 |
 |------|--------|
 | `wifi_prov_get_credentials()` | 取已保存的 SSID 与密码（**明文**，设备自己存的）。配网页用它显示「连的是哪个、密码是什么」 |
-| `wifi_prov_clear_credentials()` | 擦掉 `mzt_wifi/cred`，并调 `esp_wifi_restore()` 清掉 ESP-WiFi 自己那份 STA 配置 |
+| `wifi_prov_clear_credentials()` | 擦掉 `mzt_wifi/cred` 与 `mzt_wifi/local`（本地模式标志），并调 `esp_wifi_restore()` 清掉 ESP-WiFi 自己那份 STA 配置 |
 | `wifi_prov_disconnect()` | 延时 1.5 秒后：清凭据 → 断开 STA → 进配网模式（开热点 `multi-zone-thermo`） |
 
 两条要记住的：
 
-- **断开必须连凭据一起清**。不清的话重连任务会按退避策略（最长 30 秒一次）把你又连回去，
+- **断开必须连凭据一起清**。不清的话重连任务会按重连节奏（稳态 60 秒一次）把你又连回去，
   「断开」等于没断。代价是设备之后没有网络可用，要用手机连它的热点重新配网。
 - **`esp_wifi_restore()` 只清 WiFi 自己那份 NVS**（`sta.ssid` / `sta.pswd` 等），
   **不动本项目的其它命名空间** —— 实测过：`mzt_ctrl` / `mzt_sched` / `mzt_aliyun`
@@ -93,6 +129,10 @@ bool captive_dns_selftest(void);
   （已在连接中 / 已连接），重连循环里要当正常情况跳过，不要刷警告。
 - **BLE 配网只在首次配网时启用**：断网回退时开的备用热点**不启 BLE** ——
   那条路从未跑过，而 `network_prov_mgr_*` 是 `ESP_ERROR_CHECK`，失败即 abort 复位。
+  **本地模式同样不启 BLE**：用户压根没打算联网，这条路走不通。
+- **本地模式必须拦住 `sta_start_connect()`**：`esp_wifi` 里可能还留着旧网络的 STA 配置，
+  不拦住的话 `STA_START` 事件会把它连上 —— 用户选的「不联网」就形同虚设。
+  同理，本地模式下收到 `STA_GOT_IP` 要立刻断开（切模式那一刻刚连上的残留）。
 
 ## 相关文件
 
