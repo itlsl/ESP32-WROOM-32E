@@ -193,8 +193,8 @@
   border-radius: 20rpx;
   background: #fff;
   text-align: center;
-  font-size: 40rpx;
-  font-weight: 600;
+  font-size: 34rpx;
+  color: #0071e3;
   letter-spacing: 2rpx;
 }
 
@@ -204,12 +204,6 @@
   font-size: 24rpx;
   color: #86868b;
   line-height: 1.6;
-}
-
-.secbtn {
-  margin-top: 20rpx;
-  background: #f2f2f7;
-  color: #1d1d1f;
 }
 
 .refresh {

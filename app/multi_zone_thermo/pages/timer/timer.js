@@ -95,6 +95,8 @@ Page({
     formHour: '07',
     formMinute: '30',
     formSecond: '00',
+    /* 时间盒上的文字：空表示还没选过，显示引导文案 */
+    timeText: '',
     /* 三列滚动选择器：时(0~23) / 分(0~59) / 秒(0~59) */
     timeRange: [[], [], []],
     timeSel: [7, 30, 0],
@@ -135,10 +137,34 @@ Page({
       secs.push(pad(i));
     }
     this.setData({ timeRange: [hours, mins, secs], weekSel: this._weekSel(0) });
+    this._resetTime();
   },
 
   onShow: function () {
+    /* 每次进页面把时间选择器复位到当前时间，点开就是此刻 */
+    this._resetTime();
     this._load();
+  },
+
+  /**
+   * 把时间选择器复位到当前时间。
+   *
+   * 定时由设备时钟执行，但小程序端拿不到设备时间，用手机时间代替。
+   * 复位后时间盒回到引导文案，表示「还没选过」。
+   */
+  _resetTime: function () {
+    var d = new Date();
+    var h = d.getHours();
+    var m = d.getMinutes();
+    var s = d.getSeconds();
+
+    this.setData({
+      timeSel: [h, m, s],
+      formHour: pad(h),
+      formMinute: pad(m),
+      formSecond: pad(s),
+      timeText: ''
+    });
   },
 
   /** 拉一次定时表 */
@@ -275,7 +301,8 @@ Page({
       timeSel: sel,
       formHour: range[0][sel[0]],
       formMinute: range[1][sel[1]],
-      formSecond: range[2][sel[2]]
+      formSecond: range[2][sel[2]],
+      timeText: range[0][sel[0]] + ':' + range[1][sel[1]] + ':' + range[2][sel[2]]
     });
   },
 
@@ -334,28 +361,6 @@ Page({
     };
 
     this._send(tasks, '更新');
-  },
-
-  /** 加一条 1 分钟后的定时，用来验证整条链路通不通 */
-  onTest: function () {
-    var list = this._current();
-
-    if (list.length >= MAX_TASKS) {
-      wx.showToast({ title: '最多 ' + MAX_TASKS + ' 条定时', icon: 'none' });
-      return;
-    }
-
-    var now = new Date(Date.now() + 60000);
-    var task = {
-      enable: true,
-      hour: now.getHours(),
-      minute: now.getMinutes(),
-      second: now.getSeconds(),
-      days: DAILY,
-      on: this.data.formOn
-    };
-
-    this._send(list.concat([task]), '添加');
   },
 
   /** 立即刷新 */

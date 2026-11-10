@@ -13,7 +13,7 @@
  *
  * 其他约定：
  *   - 主面板的所有实时数据都取自 zone_ctrl，本组件只读不存；整机共用一个目标温度，不是每路一个
- *   - 除配网页和主面板外，还兼做 captive portal：用通配路由把手机的联网探测请求 302 到 192.168.4.1
+ *   - 除配网页和主面板外，还兼做 captive portal：用通配路由把手机的联网探测请求 302 到热点地址
  *     （这条路由同时负责把未注册的探测路径统一导向配网页）
  *   - 路由条数受 httpd_config_t.max_uri_handlers 限制，加路由时必须同步调大，否则注册失败
  */
@@ -293,39 +293,109 @@ static const char *PAGE_PROVISION_HTML =
     ".foot{margin-top:18px;font-size:13px;color:#86868b;line-height:1.6}" \
     ".warn{display:none;margin-bottom:14px;padding:12px 14px;border-radius:10px;"
     "background:#fff2f0;color:#c0392b;font-size:14px;line-height:1.5}" \
+    /* 使用方式选择：两个可点的条目，卡在配网页最上面 */
+    ".mt{font-size:13px;color:#86868b;padding:14px 16px 0}" \
+    ".useitem{display:flex;align-items:center;gap:12px;padding:14px 16px;"
+    "border-top:1px solid #f0f0f0;cursor:pointer}" \
+    ".useitem:active{background:#f2f2f7}" \
+    ".ui{width:38px;height:38px;border-radius:11px;flex:none;display:flex;"
+    "align-items:center;justify-content:center;font-size:19px;"
+    "background:#e8f2ff;color:#0071e3}" \
+    ".ut{flex:1;min-width:0}" \
+    ".ut b{display:block;font-size:15px;font-weight:600}" \
+    ".ut span{display:block;font-size:12px;color:#86868b;margin-top:3px;line-height:1.5}" \
+    ".err{color:#c0392b;font-size:14px;min-height:20px;margin-top:12px;line-height:1.6}" \
     "</style></head><body><div class=\"wrap\">"
     "<div id=\"backtop\" style=\"display:none;margin-bottom:12px\">"
     "<a href=\"/wifi-cancel\" style=\"font-size:14px;color:#0071e3;text-decoration:none\">"
     "← 返回设置</a></div>"
     "<h1>配置网络</h1>"
-    "<p class=\"sub\">请选择设备要连接的无线网络</p>"
+    "<p class=\"sub\" id=\"ptitle\">先选这台设备要怎么用</p>"
     "<div class=\"warn\" id=\"warn\"></div>"
-    "<div class=\"card\"><div class=\"top\"><span id=\"cnt\">正在扫描附近网络…</span>"
+    /* 已经在本地模式时给出说明：切换使用方式只发生在配网页，
+       此刻用户看到的就是「当前是本地模式，要联网就往下选网络」。 */
+    "<div class=\"warn\" id=\"lmode\" style=\"display:none\">"
+    "当前是本地模式（不联网）。选「连接路由器」并填写密码即可联网。</div>"
+    /* 使用方式：联网是首选，放第一张；仅本地是备选，放第二张。
+       两张卡片是并列的入口，不做成互斥的标签页 ——
+       用户可能先看联网那栏，回头又改主意要本地。 */
+    "<div class=\"card\" id=\"modecard\" style=\"margin-bottom:14px\">"
+    "<div class=\"mt\">使用方式</div>"
+    "<div class=\"useitem\" id=\"uNet\"><div class=\"ui\">📶</div>"
+    "<div class=\"ut\"><b>连接路由器（联网使用）</b>"
+    "<span>连上路由器后用设备屏幕上的 IP 访问；小程序与定时功能需要联网</span>"
+    "</div></div>"
+    "<div class=\"useitem\" id=\"uLocal\"><div class=\"ui\">📴</div>"
+    "<div class=\"ut\"><b>仅本地使用（不联网）</b>"
+    "<span>设备只开自己的热点，手机连上后输入管理密码就能控温，不需要路由器</span>"
+    "</div></div></div>"
+    /* 网络列表：点「连接路由器」才展开 */
+    "<div class=\"card\" id=\"netcard\" style=\"display:none\">"
+    "<div class=\"top\"><span id=\"cnt\">正在扫描附近网络…</span>"
     "<button class=\"refresh\" id=\"rf\">刷新</button></div>"
     "<div class=\"curbox\" id=\"curbox\" style=\"display:none\">"
     "<span class=\"dot g\"></span>当前连接：<span id=\"curssid\">--</span></div>"
     "<div id=\"list\"><div class=\"ap\"><div class=\"aprow\">"
-    "<span class=\"nm\">正在扫描附近网络…</span></div></div></div></div>"
+    "<span class=\"nm\">正在扫描附近网络…</span></div></div></div>"
+    "<div class=\"lk\" id=\"backmode\" style=\"display:none;padding:12px 16px\">"
+    "<a href=\"#\" onclick=\"backToMode();return false;\">‹ 返回使用方式选择</a></div></div>"
     "<p class=\"foot\">也可使用 Espressif App 通过蓝牙 (BLE) 配网。<br>"
-    "配网热点：multi-zone-thermo &nbsp; 地址：192.168.4.1</p>"
-    "</div><script>"
+    "配网热点：multi-zone-thermo &nbsp; 地址：" WIFI_PROV_AP_IP "</p>"
+    "</div><script>" JS_PWD
+    /* 从设置页进来的「WiFi 配置」（/wifi-setup）只负责换网络，
+       不再问一次「本地还是联网」—— 使用方式已经在配网阶段定过了。
+       这个选择只在首次配网（/）与本地模式（/setup）时出现。 */
+    "var PICK_MODE=(location.pathname!=='/wifi-setup');"
+    "if(!PICK_MODE){"
+    "document.getElementById('modecard').style.display='none';"
+    "document.getElementById('netcard').style.display='block';"
+    "document.getElementById('ptitle').textContent='选择要连接的 WiFi 网络';}"
+    /* 点「连接路由器」才展开网络列表；点「仅本地使用」跳登录页 ——
+       管理密码在那儿输，登录成功设备就切到本地模式。 */
+    "document.getElementById('uNet').onclick=function(){"
+    "document.getElementById('modecard').style.display='none';"
+    "document.getElementById('netcard').style.display='block';"
+    "document.getElementById('backmode').style.display='block';"
+    "document.getElementById('ptitle').textContent='选择要连接的 WiFi 网络';"
+    /* 扫描期间 SoftAP 发不出信标（单射频），手机会当场掉线。
+       所以列表默认不扫，等用户点了「连接路由器」真要用列表时再扫。 */
+    "scan();};"
+    "document.getElementById('uLocal').onclick=function(){"
+    "location.href='/login?local=1';};"
+    "function backToMode(){"
+    "if(!PICK_MODE)return;"
+    "document.getElementById('netcard').style.display='none';"
+    "document.getElementById('backmode').style.display='none';"
+    "document.getElementById('modecard').style.display='block';"
+    "document.getElementById('ptitle').textContent='先选这台设备要怎么用';}"
     "var list=[];var sel=-1;var selSsid='';var scanning=false;var pwVal='';" \
-    "var curSsid='';var curPw='';"
+    "var curSsid='';var curPw='';var savedSsid='';"
+    /* 已是本地模式时把提示摆在最前面，并把「仅本地使用」标成当前状态，
+       免得用户以为还得再选一次。 */
+    "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
+    "if(d&&d.local){"
+    "document.getElementById('lmode').style.display='block';"
+    "document.getElementById('uLocal').querySelector('.ut b')"
+    ".textContent='仅本地使用（当前使用方式）';}});"
     "function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');}"
     "function setCur(s){curSsid=s;var b=document.getElementById('curbox');"
     "if(s){b.style.display='block';document.getElementById('curssid').textContent=s;}"
     "else{b.style.display='none';}}"
     "function draw(){var h='';for(var i=0;i<list.length;i++){var a=list[i];"
     "var isCur=(curSsid&&a.ssid===curSsid);"
+    /* 已保存但当前没连着（本地模式 / 刚断网）：单独标一下，
+       它仍然给「连接」按钮，不能当成「已连接」给「断开连接」。 */
+    "var isSaved=(!isCur&&savedSsid&&a.ssid===savedSsid);"
     "h+='<div class=\"ap'+(i===sel?' sel':'')+(isCur?' cur':'')+'\" data-i=\"'+i+'\">';"
     "h+='<div class=\"aprow\"><span class=\"dot'+(a.secure?'':' g')+'\"></span>';"
     "h+='<span class=\"nm\">'+esc(a.ssid)+'</span>';"
     "if(isCur){h+='<span class=\"badge\">已连接</span>';}"
+    "else if(isSaved){h+='<span class=\"badge\">已保存</span>';}"
     "h+='<span class=\"lk\">'+(a.secure?'🔒':'')+'</span>';"
     "h+='<span class=\"rs\">'+a.rssi+' dBm</span></div>';"
     "if(i===sel){h+='<div class=\"apform\">';"
     "h+='<label>WiFi 密码</label>';"
-    "h+='<div class=\"pw\"><input id=\"pw\" type=\"password\" value=\"'+esc(pwVal)+'\" placeholder=\"'+(isCur?'已保存的密码':'若加密网络请输入密码')+'\" autocomplete=\"off\">';"
+    "h+='<div class=\"pw\"><input id=\"pw\" type=\"password\" value=\"'+esc(pwVal)+'\" placeholder=\"'+((isCur||isSaved)?'已保存的密码':'若加密网络请输入密码')+'\" autocomplete=\"off\">';"
     "h+='<button type=\"button\" class=\"eye\" id=\"eye\" aria-label=\"显示密码\">显示</button></div>';"
     /* 已经连着的那个网络：给「断开连接」，不给「连接」——
        再点一次连接只是把同样的凭据重连一遍，没有意义。 */
@@ -342,9 +412,9 @@ static const char *PAGE_PROVISION_HTML =
     "var i=parseInt(el.getAttribute('data-i'),10);"
     "if(isNaN(i)||i>=list.length)return;"
     "if(i!==sel)pwVal='';sel=i;selSsid=list[i].ssid;"
-    /* 点已连接的那个网络：把已保存的密码取回来预填进密码框。
+    /* 点已连接或已保存的那个网络：把已保存的密码取回来预填进密码框。
        默认仍是密文，点「显示」才看得到明文。 */
-    "if(curSsid&&list[i].ssid===curSsid){"
+    "if((curSsid&&list[i].ssid===curSsid)||(savedSsid&&list[i].ssid===savedSsid)){"
     "if(curPw){pwVal=curPw;}"
     "else{fetch('/api/wifi').then(function(r){return r.json();}).then(function(d){"
     "curPw=d.password||'';pwVal=curPw;draw();});}}"
@@ -365,7 +435,7 @@ static const char *PAGE_PROVISION_HTML =
     "fetch('/api/wifi/disconnect',{method:'POST'}).then(function(r){return r.json();})"
     ".then(function(d){var w=document.getElementById('warn');w.style.display='block';"
     "w.style.background='#fff8e1';w.style.color='#8a6d00';"
-    "w.textContent='已断开连接。手机请改连设备热点 multi-zone-thermo（192.168.4.1）重新配网。';})"
+    "w.textContent='已断开连接。手机请改连设备热点 multi-zone-thermo（" WIFI_PROV_AP_IP "）重新配网。';})"
     ".catch(function(){disc.disabled=false;disc.textContent='断开连接';});};}"
     "var back=document.getElementById('back');"
     "if(back){back.onclick=function(ev){ev.stopPropagation();sel=-1;selSsid='';pwVal='';draw();};}"
@@ -382,7 +452,7 @@ static const char *PAGE_PROVISION_HTML =
     "w.style.background='#fff8e1';w.style.color='#8a6d00';"
     "w.textContent='正在切换到新网络，手机会断开与设备热点的连接。'+"
     "'请把手机连回你自己的路由器，设备连上后屏幕上会显示新的 IP 地址。'+"
-    "'若切换失败，30 秒后设备会重新开启热点 multi-zone-thermo，可在 192.168.4.1 重新配置。';"
+    "'若切换失败，30 秒后设备会重新开启热点 multi-zone-thermo，可在 " WIFI_PROV_AP_IP " 重新配置。';"
     "b.textContent='切换中…';b.disabled=true;})"
     ".catch(function(){b.textContent='连接';b.style.opacity=1;b.disabled=false;});}"
     "function scan(){var btn=document.getElementById('rf');btn.disabled=true;btn.textContent='扫描中…';"
@@ -401,9 +471,15 @@ static const char *PAGE_PROVISION_HTML =
     "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
     "if(d.connected){document.getElementById('backtop').style.display='block';}"
     "if(d.connected&&d.ssid){setCur(d.ssid);}"
+    /* 没连着的时候（本地模式 / 刚断网）也把「上次保存的那个网络」标出来，
+       点它就能自动预填已存的密码 —— 否则用户得靠手打，打错就是 reason=15。
+       注意它不是「当前连接」，所以只标「已保存」，按钮仍是「连接」。 */
+    "else{fetch('/api/wifi').then(function(r){return r.json();}).then(function(w){"
+    "if(w&&w.ok&&w.ssid){savedSsid=w.ssid;draw();}});}"
     "if(d.error&&d.error!=='无'){var w=document.getElementById('warn');"
     "w.style.display='block';w.textContent='上次连接失败：'+d.error;}});"
-    "scan();"
+    /* /wifi-setup 一进来就是要选网络，直接扫；/setup 只选使用方式，不扫 */
+    "if(!PICK_MODE){scan();}"
     "</script></body></html>";
 
 /* -------------------------- 连接中 -------------------------- */
@@ -415,16 +491,22 @@ static const char *PAGE_CONNECTING_HTML =
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
     "<meta http-equiv=\"refresh\" content=\"3\">"
     "<title>正在连接</title><style>" CSS_COMMON
-    ".center{text-align:center;padding:70px 20px}"
+    ".center{text-align:center;padding:60px 20px 30px}"
     ".spin{width:34px;height:34px;margin:0 auto 22px;border:3px solid #d2d2d7;"
     "border-top-color:#0071e3;border-radius:50%;animation:sp 1s linear infinite}"
     "@keyframes sp{to{transform:rotate(360deg)}}"
     ".err{margin-top:20px;font-size:14px;color:#c0392b;line-height:1.6}"
+    ".tip{margin-top:24px;font-size:13px;color:#86868b;line-height:1.7}"
+    ".lk{display:inline-block;margin-top:18px;font-size:14px;color:#0071e3;"
+    "text-decoration:none}"
     "</style></head><body><div class=\"wrap\"><div class=\"center\">"
     "<div class=\"spin\"></div>"
     "<h1>正在连接网络</h1>"
     "<p class=\"sub\">请稍候，正在与路由器握手…</p>"
     "<p class=\"err\" id=\"e\"></p>"
+    "<p class=\"tip\">设备连上路由器后会关闭热点，手机会断开与设备的连接。<br>"
+    "请把手机连回路由器，用设备屏幕上显示的新 IP 访问。</p>"
+    "<a class=\"lk\" href=\"/wifi-setup\">连不上？重新选择网络</a>"
     "</div></div><script>"
     "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
     "if(d.error&&d.error!=='无'){document.getElementById('e').textContent=d.error;}"
@@ -564,6 +646,11 @@ static const char *PAGE_DASHBOARD_HTML =
     "<p class=\"sub\">multi_zone_thermo</p>"
     "<div class=\"pwarn\" id=\"pw\" style=\"display:none\">"
     "还在使用初始密码 123456，<a href=\"/password\">点这里改掉</a></div>"
+    /* 本地模式提示：设备不联网，小程序与定时都用不了，得说清楚 */
+    "<div class=\"pwarn\" id=\"lwarn\" style=\"display:none\">"
+    "本地模式：设备不连接路由器，只能通过设备热点访问。"
+    "小程序和定时功能需要联网，当前不可用。"
+    "<a href=\"/setup\">点这里连接路由器</a></div>"
     "<div class=\"tabs\">"
     "<button id=\"t1\" class=\"on\" onclick=\"tab('d')\">实时数据</button>"
     "<button id=\"t2\" onclick=\"tab('c')\">温室配置</button>"
@@ -664,6 +751,9 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('mw').textContent=d.ssid||'--';"
     "document.getElementById('mm').textContent=d.mqtt?'已连接':'未连接';"
     "document.getElementById('mi').textContent=d.ip;"
+    /* 本地模式的提示条：状态是设备给的，每 4 秒刷新一次 */
+    "var lw=document.getElementById('lwarn');"
+    "if(lw){lw.style.display=d.local?'block':'none';}"
     "document.getElementById('dw').className='dot '+(d.connected?'g':'');"
     "document.getElementById('dm').className='dot '+(d.mqtt?'g':'');"
     "if(d.state==='success'||d.state==='connecting'){location.href='/'+d.state;}"
@@ -683,7 +773,7 @@ static const char *PAGE_DASHBOARD_HTML =
 static const char *PAGE_SETTINGS_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>设置 - multi_zone_thermo</title><style>" CSS_COMMON
+    "<title>设置 - multi_zone_thermo</title><style>" CSS_COMMON CSS_PWD
     ".ent{display:flex;align-items:center;gap:14px;padding:18px 16px;"
     "border-bottom:1px solid #f0f0f0;text-decoration:none;color:inherit}"
     ".ent:last-child{border-bottom:0}"
@@ -703,6 +793,7 @@ static const char *PAGE_SETTINGS_HTML =
     ".mrow button{width:40px;height:40px;flex:none;padding:0;font-size:22px;"
     "line-height:1;background:#f2f2f7;color:#1d1d1f}"
     ".mrow button[disabled]{color:#c7c7cc}"
+    ".err{color:#c0392b;font-size:14px;min-height:20px;margin-top:12px;line-height:1.6}"
     ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
     "text-decoration:none}"
     /* 通用确认框。类名一律带 lg 前缀 —— 各页面都定义了 .warn / .sec
@@ -903,7 +994,7 @@ static const char *PAGE_LOGIN_HTML =
     CSS_PWD
     "</style></head><body><div class=\"wrap\">"
     "<h1>多温区温控</h1>"
-    "<p class=\"sub\">请先登录</p>"
+    "<p class=\"sub\" id=\"lsub\">请先登录</p>"
     "<div class=\"box\">"
     "<div class=\"warn\" id=\"w\" style=\"display:none\">"
     "当前仍在使用出厂初始密码 123456，谁都猜得到，请登录后立刻改掉。</div>"
@@ -919,11 +1010,18 @@ static const char *PAGE_LOGIN_HTML =
     "登录后请到「设置 → 管理密码」改成自己的密码。</p>"
     "</div><script>"
     JS_PWD
+    /* 从配网页的「仅本地使用」跳过来时带着 ?local=1：
+       登录成功设备就切到本地模式（只开热点、不连路由器）。
+       配网模式平时是禁止登录的，这条路径要放行 —— 用户是自己选的本地模式。 */
+    "var TO_LOCAL=(location.search.indexOf('local=1')>=0);"
+    "if(TO_LOCAL){"
+    "document.getElementById('lsub').textContent='登录后设备进入「仅本地使用」模式';"
+    "document.getElementById('sb').textContent='登录并进入本地模式';}"
     "function login(){"
     "var b=document.getElementById('sb');"
     "var e=document.getElementById('e');"
     "b.disabled=true;e.textContent='';"
-    "fetch('/login',{method:'POST',"
+    "fetch('/login'+location.search,{method:'POST',"
     "headers:{'Content-Type':'application/x-www-form-urlencoded'},"
     "body:new URLSearchParams({u:document.getElementById('u').value,"
     "p:document.getElementById('p').value})})"
@@ -1248,7 +1346,7 @@ static const char *PAGE_TIMER_HTML =
     "transform:translateY(-50%);border-top:1px solid #d2d2d7;border-bottom:1px solid #d2d2d7;"
     "pointer-events:none;z-index:1}"
     ".ttrigger{padding:14px 8px;border:1px solid #d2d2d7;border-radius:10px;background:#fff;"
-    "text-align:center;font-size:18px;font-weight:600;letter-spacing:2px}"
+    "text-align:center;font-size:16px;color:#0071e3}"
     ".tpmask{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;"
     "align-items:flex-end;z-index:100}"
     ".tpmask.show{display:flex}"
@@ -1281,10 +1379,9 @@ static const char *PAGE_TIMER_HTML =
     "<button id=\"bweek\" onclick=\"dset(0)\">自定义</button></div>"
     "<div class=\"days\" id=\"wd\"></div></div>"
     "<div class=\"sec\"><div class=\"sct\">选择时间</div>"
-    "<div class=\"ttrigger\" id=\"ttg\" onclick=\"openTP()\">07:30:00</div>"
+    "<div class=\"ttrigger\" id=\"ttg\" onclick=\"openTP()\">点击选择时间</div>"
     "<div class=\"hint\">点击选择时分秒。设备时间以网络校时为准（北京时间），校时之前定时不会执行。</div></div>"
     "<div class=\"sec\"><button onclick=\"add(this)\">添加定时</button>"
-    "<button class=\"sec\" style=\"margin-top:10px\" onclick=\"test1(this)\">1 分钟后测试</button>"
     "</div></div>"
     "</div>"
     "<div class=\"tpmask\" id=\"tpmask\" onclick=\"closeTP(event)\">"
@@ -1302,34 +1399,48 @@ static const char *PAGE_TIMER_HTML =
     "var WD=[{n:'周一',b:2},{n:'周二',b:4},{n:'周三',b:8},{n:'周四',b:16},"
     "{n:'周五',b:32},{n:'周六',b:64},{n:'周日',b:1}];"
     "var DAILY=127,actv=1,dmode=1,dmask=0,busy=0,dev={valid:false,time:''},"
-    "curH=7,curM=30,curS=0;"
+    "curH=0,curM=0,curS=0,tpChosen=0;"
     "function pad(n){return (n<10?'0':'')+n;}"
+    /* 当前时刻：优先取设备校时后的北京时间（定时以设备时钟为准），
+       设备还没校时退回浏览器本地时间 */
+    "function curHMS(){var p,d;"
+    "if(dev&&dev.valid&&dev.time){p=dev.time.split(' ')[1].split(':');"
+    "return [parseInt(p[0],10),parseInt(p[1],10),parseInt(p[2],10)];}"
+    "d=new Date();return [d.getHours(),d.getMinutes(),d.getSeconds()];}"
+    /* 时间盒：没选过就显示引导文案，选过才显示时分秒 */
+    "function showHMS(){document.getElementById('ttg').textContent=tpChosen?"
+    "pad(curH)+':'+pad(curM)+':'+pad(curS):'点击选择时间';}"
     /* 加/删定时要等设备发 HTTPS 去改云端，一次 5 秒上下。
        点下去先把按钮置灰改成「xx中…」，让用户知道在干活；
        busy 期间跳过 5 秒一次的自动刷新，否则按钮会被重新渲染冲掉。 */
-    "function lock(el,txt){busy=1;if(el){el.disabled=true;el.textContent=txt;}}"
-    "function fail(){busy=0;alert('请求超时，请重试');load();}"
-    "function done(d,msg){busy=0;if(!d.ok)alert(d.msg||msg);load();}"
+    "function lock(el,txt){busy=1;if(el){"
+    "if(el.getAttribute('data-orig')===null)el.setAttribute('data-orig',el.textContent);"
+    "el.disabled=true;el.textContent=txt;}}"
+    /* 解锁：把按钮恢复成原来的文字并可点。fixed 位置的按钮
+       （如「添加定时」）不会随列表重渲染重建，不解锁就一直卡在「添加中…」 */
+    "function unlock(el){busy=0;if(el){el.disabled=false;"
+    "var o=el.getAttribute('data-orig');if(o!==null)el.textContent=o;}}"
+    "function fail(btn){unlock(btn);alert('请求超时，请重试');load();}"
+    "function done(d,msg,btn){unlock(btn);if(!d.ok)alert(d.msg||msg);load();}"
     /* 填一列滚轮：n 个补零项 */
     "function fillCol(id,n){var el=document.getElementById(id),i,h='';"
     "for(i=0;i<n;i++){h+='<div class=\"pitem\">'+pad(i)+'</div>';}"
     "el.innerHTML=h;}"
     /* 读一列滚轮当前停在哪一项：snap 后 scrollTop 是 40 的倍数 */
     "function pval(id){var el=document.getElementById(id);return Math.round(el.scrollTop/40);}"
-    /* 点时间盒：弹出滚轮，并滚到当前选中值 */
-    "function openTP(){document.getElementById('tpmask').className='tpmask show';"
-    "document.getElementById('ch').scrollTop=curH*40;"
-    "document.getElementById('cm').scrollTop=curM*40;"
-    "document.getElementById('cs').scrollTop=curS*40;}"
+    /* 点时间盒：弹出滚轮，滚轮停在当前时间；没选过就一直停在当前时间 */
+    "function openTP(){var t=curHMS();"
+    "document.getElementById('tpmask').className='tpmask show';"
+    "document.getElementById('ch').scrollTop=t[0]*40;"
+    "document.getElementById('cm').scrollTop=t[1]*40;"
+    "document.getElementById('cs').scrollTop=t[2]*40;}"
     /* 确定：读三列的值，更新显示并关闭 */
-    "function okTP(){curH=pval('ch');curM=pval('cm');curS=pval('cs');"
-    "document.getElementById('ttg').textContent=pad(curH)+':'+pad(curM)+':'+pad(curS);"
+    "function okTP(){curH=pval('ch');curM=pval('cm');curS=pval('cs');tpChosen=1;showHMS();"
     "document.getElementById('tpmask').className='tpmask';}"
     /* 取消：关闭。点遮罩空白处才关，点面板内不关 */
     "function closeTP(e){if(e&&e.target.id!=='tpmask')return;"
     "document.getElementById('tpmask').className='tpmask';}"
-    "function init(){fillCol('ch',24);fillCol('cm',60);fillCol('cs',60);"
-    "document.getElementById('ttg').textContent=pad(curH)+':'+pad(curM)+':'+pad(curS);"
+    "function init(){fillCol('ch',24);fillCol('cm',60);fillCol('cs',60);showHMS();"
     "var wd=document.getElementById('wd');"
     "WD.forEach(function(w){var b=document.createElement('button');"
     "b.textContent=w.n;b.onclick=function(){dmask^=w.b;this.className=dmask&w.b?'on':'';};"
@@ -1365,24 +1476,15 @@ static const char *PAGE_TIMER_HTML =
     "function add(b){"
     "var days=daysVal();"
     "if(!days){alert('请至少选择一个星期');return;}"
+    /* 没选过时间就按当前时间加，与滚轮默认位置一致 */
+    "if(!tpChosen){var t=curHMS();curH=t[0];curM=t[1];curS=t[2];}"
     "lock(b,'添加中…');"
     "post('/api/timer/add',{on:actv,hour:curH,min:curM,sec:curS,days:days})"
-    ".then(function(d){done(d,'添加失败');}).catch(fail);}"
-    /* 1 分钟后测试：用设备自己的时间算，避免手机与设备有时差 */
-    "function test1(b){"
-    "if(!dev.valid){alert('设备还没有校时，无法测试');return;}"
-    "var p=dev.time.split(' ')[1].split(':');"
-    "var s=(parseInt(p[0],10)*3600+parseInt(p[1],10)*60+parseInt(p[2],10)+60)%86400;"
-    "var h=Math.floor(s/3600),m=Math.floor(s%3600/60),c=s%60;"
-    "lock(b,'添加中…');"
-    "post('/api/timer/add',{on:actv,hour:h,min:m,sec:c,days:DAILY})"
-    ".then(function(d){"
-    "busy=0;if(d.ok){alert('已添加测试定时：'+pad(h)+':'+pad(m)+':'+pad(c)+' 将执行');}"
-    "else{alert(d.msg||'添加失败');}load();}).catch(fail);}"
+    ".then(function(d){done(d,'添加失败',b);}).catch(function(){fail(b);});}"
     "function del(b,i){lock(b,'删除中…');post('/api/timer/del',{index:i})"
-    ".then(function(d){done(d,'删除失败');}).catch(fail);}"
+    ".then(function(d){done(d,'删除失败',b);}).catch(function(){fail(b);});}"
     "function tog(b,i,en){lock(b,'处理中…');post('/api/timer/toggle',{index:i,en:en})"
-    ".then(function(d){done(d,'操作失败');}).catch(fail);}"
+    ".then(function(d){done(d,'操作失败',b);}).catch(function(){fail(b);});}"
     "init();load();setInterval(load,5000);"
     "</script></body></html>";
 
@@ -1506,6 +1608,9 @@ static esp_err_t send_page(httpd_req_t *req, const char *page)
  * 配网模式（设备自己在开热点）下额外放行配网页与热点扫描：
  * 这时候连上热点的多半是正在配网的人，但也可能是邻居，
  * 不能让他们顺带拿到设备密钥或吸合继电器。
+ *
+ * 本地模式例外：用户明确选了「就在本地用」，但热点仍是开放网络，
+ * 所以控制设备必须登录 —— 这正是本地模式存在的意义（本地也能控温）。
  */
 static bool path_is_public(const char *uri)
 {
@@ -1519,6 +1624,11 @@ static bool path_is_public(const char *uri)
         return true;
     }
 
+    /* 本地模式：什么都得登录（登录页本身在上面已放行） */
+    if (wifi_prov_is_local_mode()) {
+        return false;
+    }
+
     if (!wifi_prov_is_provisioning()) {
         return false;
     }
@@ -1526,6 +1636,7 @@ static bool path_is_public(const char *uri)
     /* 配网模式：只放行配网页、热点扫描与状态查询 */
     if (strcmp(uri, "/") == 0 ||
         strcmp(uri, "/wifi-setup") == 0 ||
+        strcmp(uri, "/setup") == 0 ||
         strcmp(uri, "/wifi") == 0 ||
         strcmp(uri, "/api/scan") == 0 ||
         strcmp(uri, "/api/status") == 0) {
@@ -1674,9 +1785,17 @@ static esp_err_t root_get_handler(httpd_req_t *req)
     if (!require_login(req)) {
         return ESP_OK;
     }
-    /* 配网模式下只给配网页：面板上的写操作都要过登录，
-       给一个点不动、还会把人引到登录页的半截界面没有意义。 */
+    /* 本地模式：用户已经登录，直接给主面板 ——
+       这就是「不联网也能控温」的入口。 */
+    if (wifi_prov_is_local_mode()) {
+        return send_page(req, PAGE_DASHBOARD_HTML);
+    }
+    /* 配网模式下：提交凭据后或切回联网后处于「连接中」，
+       给连接中页让用户看到进度；否则给配网页。 */
     if (wifi_prov_is_provisioning()) {
+        if (current_page() == PAGE_CONNECTING) {
+            return send_page(req, PAGE_CONNECTING_HTML);
+        }
         return send_page(req, PAGE_PROVISION_HTML);
     }
 
@@ -1855,9 +1974,13 @@ static esp_err_t aliyun_api_post_handler(httpd_req_t *req)
 }
 
 /**
- * GET /wifi-setup ——「切换 WiFi」入口：把页面切到配网页面，选好新网络后提交即可改连。
+ * GET /wifi-setup —— 设置页的「WiFi 配置」入口：只负责换 WiFi，不问使用方式。
  *
- * 只有已连上路由器时才改状态，否则保持当前的连接中/成功页。
+ * 已联网时这个页面就是纯粹的 WiFi 列表 —— 使用方式在配网阶段就定过了，
+ * 没必要再问一遍（前端按路径把「使用方式」那张卡藏掉）。
+ *
+ * 本地模式（不联网）例外：用户来这里就是为了切回联网，所以跳到 /setup ——
+ * 那里带「使用方式」二选一。
  */
 static esp_err_t wifi_setup_handler(httpd_req_t *req)
 {
@@ -1865,8 +1988,29 @@ static esp_err_t wifi_setup_handler(httpd_req_t *req)
     if (!require_login(req)) {
         return ESP_OK;
     }
+    if (wifi_prov_is_local_mode()) {
+        httpd_resp_set_status(req, "302 Found");
+        httpd_resp_set_hdr(req, "Location", "/setup");
+        httpd_resp_send(req, NULL, 0);
+        return ESP_OK;
+    }
     if (wifi_prov_is_connected()) {
         s_page = PAGE_PROVISION;
+    }
+    ESP_LOGI(TAG, "访问 %s", req->uri);
+    return send_page(req, PAGE_PROVISION_HTML);
+}
+
+/**
+ * GET /setup —— 带「使用方式」二选一的配网页。
+ *
+ * 首次配网（根路径）与本地模式下的「切回联网」都走这里。
+ */
+static esp_err_t setup_page_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
     }
     ESP_LOGI(TAG, "访问 %s", req->uri);
     return send_page(req, PAGE_PROVISION_HTML);
@@ -1987,7 +2131,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
 
     snprintf(json, sizeof(json),
              "{\"state\":\"%s\",\"zones\":[%s],\"mqtt\":%s,\"ip\":\"%s\","
-             "\"connected\":%s,\"provisioned\":%s,\"ssid\":\"%s\","
+             "\"connected\":%s,\"provisioned\":%s,\"local\":%s,\"ssid\":\"%s\","
              "\"target\":%.0f,\"maxt\":%.0f,\"mode\":%d,\"power\":%s,"
              "\"hystAuto\":%.1f,\"hystHeat\":%.1f,\"hystEco\":%.1f,"
              "\"error\":\"%s\"}",
@@ -1995,6 +2139,7 @@ static esp_err_t status_get_handler(httpd_req_t *req)
              aliyun_mqtt_is_connected() ? "true" : "false", ip,
              wifi_prov_is_connected() ? "true" : "false",
              wifi_prov_is_provisioned() ? "true" : "false",
+             wifi_prov_is_local_mode() ? "true" : "false",
              ssid_esc,
              zone_ctrl_get_target(),
              zone_ctrl_get_max_target(),
@@ -2580,7 +2725,7 @@ static esp_err_t captive_portal_handler(httpd_req_t *req)
         return ESP_OK;
     }
     httpd_resp_set_status(req, "302 Found");
-    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
+    httpd_resp_set_hdr(req, "Location", "http://" WIFI_PROV_AP_IP "/");
     httpd_resp_send(req, NULL, 0);
     return ESP_OK;
 }
@@ -2603,6 +2748,9 @@ static esp_err_t login_page_handler(httpd_req_t *req)
  * POST /login —— 校验用户名与口令。
  *
  * 成功时 web_auth_login() 已经把会话 Cookie 写进了响应头。
+ *
+ * 带 ?local=1 时表示「用户是从配网页的『仅本地使用』过来的」：
+ * 登录成功后设备切到本地模式（只开热点、不连路由器）。
  */
 static esp_err_t login_post_handler(httpd_req_t *req)
 {
@@ -2622,11 +2770,19 @@ static esp_err_t login_post_handler(httpd_req_t *req)
     body_get(body, "p", pass, sizeof(pass));
     free(body);
 
+    /* 选了「仅本地使用」才走这条路的用户：登录后设备切本地模式 */
+    char query[32] = { 0 };
+    httpd_req_get_url_query_str(req, query, sizeof(query));
+    bool to_local = (strstr(query, "local=1") != NULL);
+
     /* 配网模式（设备自己在开热点）下不给登录。
        备用热点是开放网络，任何人都能连上来；
        初始密码 123456 是公开的，放开登录等于把加热器交出去。
-       配网时也不需要登录 —— 配网页不归登录管。 */
-    if (wifi_prov_is_provisioning()) {
+       配网时也不需要登录 —— 配网页不归登录管。
+
+       本地模式是用户明确选的「就在本地控温」，要放行登录，
+       否则用户拿到设备却控不了。 */
+    if (wifi_prov_is_provisioning() && !wifi_prov_is_local_mode() && !to_local) {
         httpd_resp_set_status(req, "403 Forbidden");
         httpd_resp_set_type(req, "application/json");
         httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"配网模式下不能登录，请连上路由器后再试\"}");
@@ -2634,6 +2790,13 @@ static esp_err_t login_post_handler(httpd_req_t *req)
     }
 
     bool ok = web_auth_login(req, user, pass);
+
+    if (ok && to_local) {
+        /* 标志是立即置位的，浏览器随后跳 / 拿到的就是本地模式的仪表盘。
+           断开路由器由 wifi_prov 内部延时 1.5 秒做，不影响这次响应。 */
+        wifi_prov_enable_local_mode();
+        ESP_LOGI(TAG, "用户选择「仅本地使用」，已切换到本地模式");
+    }
 
     char json[96];
     snprintf(json, sizeof(json), "{\"ok\":%s,\"msg\":\"%s\"}",
@@ -2917,6 +3080,7 @@ esp_err_t web_server_start(void)
         { .uri = "/logout",      .method = HTTP_GET,  .handler = logout_handler },
         { .uri = "/wifi",        .method = HTTP_POST, .handler = wifi_post_handler },
         { .uri = "/wifi-setup",  .method = HTTP_GET,  .handler = wifi_setup_handler },
+        { .uri = "/setup",       .method = HTTP_GET,  .handler = setup_page_handler },
         { .uri = "/wifi-cancel", .method = HTTP_GET,  .handler = wifi_cancel_handler },
         { .uri = "/api/status",  .method = HTTP_GET,  .handler = status_get_handler },
         { .uri = "/api/scan",    .method = HTTP_GET,  .handler = scan_get_handler },

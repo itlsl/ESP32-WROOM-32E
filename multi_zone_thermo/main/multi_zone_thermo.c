@@ -330,20 +330,21 @@ static void oled_draw(void)
         }
     }
     u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
+    /* 本地模式与断网备用热点都只有热点可用，但含义完全不同：
+       前者是用户主动选的持久状态，后者是路由器掉了的临时回退。 */
     draw_text_fit(&s_u8g2, 1, OLED_ROW1_TEXT_Y, OLED_COL1_END - 2,
-                  ssid[0] ? ssid : (prov ? "AP" : "---"), 6);
+                  ssid[0] ? ssid
+                          : (wifi_prov_is_local_mode() ? "LOCAL"
+                                                       : (prov ? "AP" : "---")), 6);
 
     /* ---- 区域 2：IP 地址 ---- */
+    /* wifi_prov_get_ip() 已经把三种情况分清了：联网时是 STA 地址；
+       热点开着（配网 / 备用热点 / 本地模式）时是 SoftAP 地址；
+       都没开时返回 0.0.0.0 —— 那时确实没有任何可访问地址。
+       0.0.0.0 显示在屏幕上像设备死机，换成 "--"。 */
     char ip[16];
-    if (wifi_prov_is_connected()) {
-        snprintf(ip, sizeof(ip), "%s", wifi_prov_get_ip());
-    } else if (prov) {
-        /* 配网模式下本机可访问地址是 SoftAP 的地址 */
-        snprintf(ip, sizeof(ip), "%s", "192.168.4.1");
-    } else {
-        /* 断网重连中，SoftAP 还没开，没有可访问地址 */
-        snprintf(ip, sizeof(ip), "%s", "0.0.0.0");
-    }
+    const char *addr = wifi_prov_get_ip();
+    snprintf(ip, sizeof(ip), "%s", strcmp(addr, "0.0.0.0") == 0 ? "--" : addr);
     u8g2_SetFont(&s_u8g2, u8g2_font_6x10_tf);
     int w = u8g2_GetStrWidth(&s_u8g2, ip);
     int ip_y = OLED_ROW1_IP_Y;
@@ -467,7 +468,7 @@ static void on_wifi_state(bool connected, void *ctx)
  * 程序入口：初始化各硬件与服务，然后在主循环里跑周期任务。
  *
  * 初始化顺序有讲究：OLED → 温度传感器 → 温控/继电器 → WiFi → HTTP 服务。
- * HTTP 必须最后起且不能等 WiFi：配网模式下手机正是靠 192.168.4.1 打开配网页面的，
+ * HTTP 必须最后起且不能等 WiFi：配网模式下手机正是靠热点地址打开配网页面的，
  * 那时还连不上路由器。
  */
 void app_main(void)
@@ -507,11 +508,11 @@ void app_main(void)
     /* --- WiFi 与配网 --- */
     ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL));
 
-    /* HTTP 服务必须现在就起：配网模式下手机正是通过 192.168.4.1 打开配网页面的，
+    /* HTTP 服务必须现在就起：配网模式下手机正是通过热点地址打开配网页面的，
      * 那时还没连上路由器。页面内容由 root_get_handler 按连接状态自动切换。 */
     ESP_ERROR_CHECK(web_server_start());
     s_web_started = true;
-    ESP_LOGI(TAG, "HTTP 服务已启动（配网模式下访问 http://192.168.4.1/）");
+    ESP_LOGI(TAG, "HTTP 服务已启动（配网模式下访问 http://%s/）", WIFI_PROV_AP_IP);
 
     /* --- 主循环：刷新屏幕 + 周期采样 + 温区轮播 + 周期上报 --- */
     uint32_t last_sample = 0;
@@ -552,12 +553,22 @@ void app_main(void)
 
         oled_draw();
 
+        /* 本地模式：不连路由器，云端自然连不上，主动把它停掉省得一直重连。
+           退出本地模式后 s_aliyun_started 复位，重新联网时这一段会自动再启动。 */
+        if (wifi_prov_is_local_mode()) {
+            if (s_aliyun_started) {
+                s_aliyun_started = false;
+                aliyun_mqtt_stop();
+                ESP_LOGI(TAG, "本地模式：已停止云端连接");
+            }
+        }
+
         /* 云端接入等 SNTP 对上时间再启动：签名里的时间戳取的是系统时间，
            没对上时是 1970 年，阿里云会判定设备时间异常直接拒连接。
            三元组的来源：NVS（web 设置页录入）优先；
            NVS 没有时回退到编译期常量（main/aliyun_key.h，不入 git），
            并把这份编译期值灌进 NVS，之后 web 改了就覆盖 NVS。 */
-        if (!s_aliyun_started && scheduler_time_valid()) {
+        if (!s_aliyun_started && !wifi_prov_is_local_mode() && scheduler_time_valid()) {
             s_aliyun_started = true;
 
             aliyun_credentials_t cred;

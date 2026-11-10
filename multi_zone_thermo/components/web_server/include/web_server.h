@@ -2,9 +2,9 @@
  * web_server —— HTTP 服务
  *
  * 一个 httpd 同时承担三个角色：
- *   - 配网页面（未配网时）：手机连上 SoftAP 后浏览器访问 192.168.4.1
+ *   - 配网页面（未配网时）：手机连上 SoftAP 后浏览器访问热点地址
  *   - 远程控温页面（配网后）：手机/电脑在同一路由器下访问设备 IP
- *   - captive portal 劫持：把手机的联网探测请求 302 到 192.168.4.1
+ *   - captive portal 劫持：把手机的联网探测请求 302 到热点地址
  *
  * 主面板的数据全部来自 zone_ctrl，本组件只读不存；整机共用一个目标温度。
  */
@@ -23,15 +23,18 @@ extern "C" {
  * 注册的路由：
  *   GET  /            配网页面 / 连接中页 / 成功页 / 主面板（按当前状态自动切换）
  *   POST /wifi        提交 WiFi 凭据（ssid、password）
- *   GET  /wifi-setup  「切换 WiFi」入口，返回配网页面
+ *   GET  /wifi-setup  「切换 WiFi」入口，返回配网页面（只换网络，不问使用方式）
+ *   GET  /setup       带「使用方式」二选一的配网页（首次配网、本地模式切回联网）
  *   GET  /wifi-cancel 放弃切换，302 跳回 /
+ *   POST /login       提交 u / p。带 ?local=1 时表示用户选了「仅本地使用」，
+ *                     登录成功后设备切到本地模式（只开热点、不连路由器）
  *   GET  /api/status  JSON 状态：页面状态、各温区温度与加热状态、目标温度、
- *                     模式、整机开关、连接状态、SSID、IP、MQTT 状态
+ *                     模式、整机开关、连接状态、SSID、IP、MQTT 状态、本地模式标志
  *   GET  /api/scan    JSON：附近 WiFi 热点列表（scanning 标志表示还在扫）
  *   GET  /api/target  JSON：?value=<x> 设置整机目标温度（℃）
  *   GET  /api/mode    JSON：?mode=<n> 设置模式（0 自动 / 3 制热 / 5 节能）
  *   GET  /api/power   JSON：?on=<0|1> 整机温控总开关
- *   GET/HEAD 通配     captive portal 劫持，未注册路径 302 到 192.168.4.1
+ *   GET/HEAD 通配     captive portal 劫持，未注册路径 302 到热点地址
  */
 esp_err_t web_server_start(void);
 
