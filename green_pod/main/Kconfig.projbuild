@@ -1,0 +1,59 @@
+menu "green_pod"
+
+menu "本地终端（RK3562）接入"
+
+config GP_TERMINAL_IP
+    string "本地终端 IP 地址"
+    default "192.168.1.100"
+    help
+        GreenPod 终端（RK3562）在局域网中的 IP 地址。
+
+        ESP32 主动连接终端，所以这里填的是**终端**的地址，不是 ESP32 自己的。
+        契约见终端侧 agent_docs/protocol.md。
+
+config GP_TERMINAL_PORT
+    int "本地终端 TCP 端口"
+    default 9527
+    range 1 65535
+    help
+        与终端侧协议约定的接入端口。终端配置项 listen_port 须与此一致。
+
+config GP_AUTH_KEY
+    string "终端接入共享密钥"
+    default ""
+    help
+        ESP32 在 hello 帧里带给终端的共享密钥，两侧必须一致。
+
+        留空表示暂不携带密钥（终端侧尚未启用校验时用）。
+        **这个值是凭据，不要提交进 git** —— 部署时在本地改这个值再编译，
+        或改用终端侧下发的临时密钥机制。
+
+config GP_DEVICE_ID_PREFIX
+    string "设备 ID 前缀"
+    default "esp32"
+    help
+        deviceId = 前缀 + MAC 地址后 6 位，例如 esp32-a1b2c3。
+
+        多块板子烧同一份固件时靠 MAC 后缀区分，不会撞号。
+
+endmenu
+
+config GP_RELAY_GPIOS
+    string "继电器 GPIO（逗号分隔，6 路）"
+    default "13,14,27,17,18,19"
+    help
+        控制加热继电器的 GPIO 号，逗号分隔，顺序与温度通道一一对应：
+        第 1 个对通道 1，第 2 个对通道 2 …… 共 6 路。
+
+        必须是输出引脚；GPIO34~39 已被 NTC 的 ADC1 占用，不能用。
+
+config GP_RELAY_ACTIVE_LOW
+    bool "继电器低电平触发"
+    default n
+    help
+        常见的继电器模块是低电平吸合（低电平触发），勾选这一项。
+        如果你的模块是高电平吸合，保持不勾选。
+
+        本项目实测用的模块是高电平触发，所以默认不勾选。
+
+endmenu
