@@ -308,19 +308,27 @@ static void send_result(const char *id, bool ok, const char *err)
 /**
  * 解析终端下发的定时表数组。
  *
+ * 校验比「字段在不在」更多一层：**范围**也要查。
+ * 不查范围的话，超界的值会被 `(uint8_t)` 悄悄截断 —— 例如 days=300 截成 44，
+ * 44 恰好是个合法的星期掩码，于是被当成「设了 44」接受，用户完全不知道自己填错了。
+ *
  * @param arr       数组节点
  * @param out       输出的任务数组
  * @param max       数组容量
  * @param out_count 实际条数
- * @return true 全部条目合法；false 有条目字段缺失
+ * @param err       出错原因（中文，终端直接透传给用户）
+ * @param err_cap   err 缓冲区长度
+ * @return true 全部条目合法；false 有条目不合法
  */
-static bool parse_schedule(const cJSON *arr, sched_task_t *out, int max, int *out_count)
+static bool parse_schedule(const cJSON *arr, sched_task_t *out, int max, int *out_count,
+                           char *err, size_t err_cap)
 {
     int n = 0;
     const cJSON *item;
 
     cJSON_ArrayForEach(item, arr) {
         if (n >= max) {
+            snprintf(err, err_cap, "定时表条目超限: %d（最多 %d 条）", n + 1, max);
             return false;
         }
 
@@ -331,7 +339,24 @@ static bool parse_schedule(const cJSON *arr, sched_task_t *out, int max, int *ou
 
         if (!cJSON_IsNumber(hour) || !cJSON_IsNumber(minute) ||
             !cJSON_IsNumber(second) || !cJSON_IsNumber(days)) {
+            snprintf(err, err_cap, "定时表第 %d 条缺少 hour/minute/second/days", n);
             return false;
+        }
+
+        /* 范围校验：查原值，不查截断后的值 */
+        const struct { const cJSON *node; const char *name; double lo, hi; } fields[] = {
+            { hour,   S_HOUR,   0, 23 },
+            { minute, S_MINUTE, 0, 59 },
+            { second, S_SECOND, 0, 59 },
+            { days,   S_DAYS,   1, SCHED_DAILY },
+        };
+        for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+            double v = fields[i].node->valuedouble;
+            if (v < fields[i].lo || v > fields[i].hi) {
+                snprintf(err, err_cap, "定时表第 %d 条 %s 越界: %.0f",
+                         n, fields[i].name, v);
+                return false;
+            }
         }
 
         out[n].on      = json_bool(cJSON_GetObjectItemCaseSensitive(item, S_ON), false);
@@ -429,9 +454,8 @@ static bool apply_params(const cJSON *args, char *err, size_t cap)
 
         /* 定时表是整张表：有一条不合法就整批拒绝，
            宁可让终端显示「设置失败」重发，也不能一半生效一半不生效。 */
-        if (!parse_schedule(item, tasks, SCHED_MAX_TASKS, &count)) {
-            snprintf(err, cap, "定时表格式非法");
-            return false;
+        if (!parse_schedule(item, tasks, SCHED_MAX_TASKS, &count, err, cap)) {
+            return false;   /* err 里已经是具体原因（哪一条哪个字段越界） */
         }
 
         esp_err_t err_code = scheduler_replace_all(tasks, count);

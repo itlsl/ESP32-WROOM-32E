@@ -345,7 +345,9 @@ ESPPORT=/dev/ttyUSB0 idf.py -C green_pod flash
 靠 MAC 区分板子，同一份固件烧到多块板上不会撞号。
 
 接入密钥是 `CONFIG_GP_AUTH_KEY`。**这是凭据，不要提交进 git** ——
-部署时在本地改这个值再编译。留空表示暂不携带密钥（终端侧尚未启用校验时）。
+部署时在本地改这个值再编译。**两端必须一致，且不能为空**：
+终端侧 `gp_config_validate()` 把 `auth_key` 列为必填，为空时 `greenpodd` 进程直接不启动。
+（固件这边留空也只是发出 `"key":""`，终端会判 `bad_key` 并断开。）
 
 ### 联调期的网络拓扑（临时代理）
 
@@ -357,7 +359,7 @@ ESPPORT=/dev/ttyUSB0 idf.py -C green_pod flash
 ├── ESP32   192.0.2.14    ← WiFi
 └── 电脑    192.0.2.5     ← WiFi
     └── ICS 网卡 198.51.100.1/24
-        └── RK3562 198.51.100.115   ← 网线
+        └── RK3562 198.51.100.146   ← 网线
 ```
 
 **ESP32 够不到 `198.51.100.0/24`。** 它的默认网关是手机（`192.0.2.1`），
@@ -376,7 +378,7 @@ ESPPORT=/dev/ttyUSB0 idf.py -C green_pod flash
 代理再转给 RK3562：
 
 ```bash
-socat TCP-LISTEN:9527,bind=192.0.2.5,fork,reuseaddr TCP:198.51.100.115:9527
+socat TCP-LISTEN:9527,bind=192.0.2.5,fork,reuseaddr TCP:198.51.100.146:9527
 ```
 
 此时 ESP32 的 `GP_TERMINAL_IP` 填 **192.0.2.5**（电脑的 WiFi 地址）。
@@ -394,14 +396,18 @@ socat TCP-LISTEN:9527,bind=192.0.2.5,fork,reuseaddr TCP:198.51.100.115:9527
 |------|--------|------|
 | `GP_TERMINAL_IP` | `192.168.1.100` | 终端（RK3562）的 IP。**填终端的地址，不是设备自己的** |
 | `GP_TERMINAL_PORT` | `9527` | 终端的 TCP 接入端口，须与终端配置项 `listen_port` 一致 |
-| `GP_AUTH_KEY` | ``（空） | 接入共享密钥，两侧必须一致。留空 = 暂不携带密钥 |
+| `GP_AUTH_KEY` | ``（空） | 接入共享密钥，两侧必须一致且非空。联调期实际用 `REDACTED_TERMINAL_KEY` |
 | `GP_DEVICE_ID_PREFIX` | `esp32` | 设备 ID 前缀，后面接 MAC 后 3 字节 |
 | `GP_RELAY_GPIOS` | `13,14,27,17,18,19` | 继电器引脚，顺序与温度通道一致 |
 | `GP_RELAY_ACTIVE_LOW` | `n` | 勾上 = 低电平吸合。本项目实测为**高电平触发** |
 | `LWIP_MAX_SOCKETS` | `32` | lwIP socket 上限，默认 10 太小，httpd 一多连接就拒绝新连接 |
 
-**接入密钥不进 `sdkconfig`**（那是入库的共享配置）。在本地改 `GP_AUTH_KEY` 再编译，
-仓库里永远不会出现真实凭据。
+**接入密钥不进 `sdkconfig`**（那是入库的共享配置）。Kconfig 默认值是空，
+联调时在本地把 `GP_AUTH_KEY` 改成实际值再编译 —— 这一行是**本地改动，提交前必须还原**，
+否则真实凭据会跟着进仓库。
+
+> 联调期两端的实际值是 `REDACTED_TERMINAL_KEY`（研发用，正式部署前换成正式密钥）。
+
 ## 8. 已知限制与注意事项
 
 - **6 路全部走真实采样**：`SENSOR_REAL_MASK` 为 `0x3F`，6 路 NTC 都接实物传感器。
