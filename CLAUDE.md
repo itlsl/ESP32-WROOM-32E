@@ -14,8 +14,8 @@ ESP32 嵌入式固件开发仓库。仓库内可并存多个相互独立的 ESP-
 
 | 项目 | 路径 | 芯片 | 说明 |
 |------|------|------|------|
-| hello_world | `hello_world/` | esp32 | ESP-IDF 模板示例，程序入口 `main/hello_world_main.c` |
 | multi_zone_thermo | `multi_zone_thermo/` | esp32 | 多路多温区温控，WiFi 远程控温。入口 `main/multi_zone_thermo.c` |
+| green_pod | `green_pod/` | esp32 | 多路多温区温控，**不上云**，改用 TCP 连本地终端（RK3562）。入口 `main/green_pod.c` |
 
 本文档描述的约定对**所有**子项目通用。下面的命令里 `<项目>` 一律指代本表中的路径。
 
@@ -41,7 +41,7 @@ idf idf.py -C <项目> monitor        # 看日志（会独占串口，前台阻�
 idf idf.py -C <项目> fullclean      # 清干净重编（改了 sdkconfig 后建议执行）
 ```
 
-例：`idf idf.py -C hello_world build`。
+例：`idf idf.py -C multi_zone_thermo build`。
 
 ### 非交互 shell（Claude 的 Bash 工具、tmux）
 
@@ -66,7 +66,8 @@ usbipd list                          # 动态查 BUSID + VID:PID，绝不写死
 
 **烧录参数**：串口端口从 `CLAUDE.local.md` 读取，通过 `ESPPORT` 环境变量传入；不传则由 idf.py 自动探测。
 
-硬件在环测试（ESP-IDF 模板自带 `pytest_hello_world.py`，需板子在线）：
+硬件在环测试（`idf idf.py create` 生成的模板自带 `pytest_hello_world.py`，需板子在线；
+已删除的 hello_world 里那份随项目一起没了，新建的子项目会重新带一个）：
 
 ```bash
 idf idf.py -C <项目> pytest           # 需已安装 pytest-embedded 系列包
@@ -140,6 +141,28 @@ pytest-embedded 当前**未安装**，需要时再装；它不是提交前的必
 - **追求优雅。** 代码跑通后，考虑一轮重构。让代码比你接手时更好。
 - **保存经验。** 自动记忆负责个人连续性。团队知识（决策、模式、踩坑）用 `/remember`。
 - **编辑而非重启。** 改进提示词或方案时，编辑上一条消息而不是开新会话。相关问题合并到一条消息里问。
+
+## 文档约定
+
+每个子项目、每个组件都要有自己的 README.md，布局与 `multi_zone_thermo` 一致：
+
+```
+<项目>/
+├── README.md              项目总览：能干什么、硬件接线、目录结构、编译烧录、配置项、已知限制
+├── main/
+│   └── README.md          入口层：初始化顺序、周期任务、版面、依赖
+└── components/
+    ├── README.md          组件索引与依赖关系图
+    └── <组件名>/
+        ├── README.md      该组件的职责、对外接口、依赖、踩过的坑
+        └── CMakeLists.txt
+```
+
+- **组件的职责、对外接口、依赖、踩过的坑** 这四项是每个组件 README 的必填内容。
+- **新建组件必须同时建 README.md**，不许留空。删组件要把它的 README 一起删。
+- **改代码就改 README**：功能行为、配置项、接口、硬件接线、目录结构任一变化，
+  对应的 README 必须同一轮改掉，不允许文档落后于代码。
+- **组件改名 / 删除 / 拆分** 时，`components/README.md` 的索引与依赖关系图要同步改。
 
 ## 项目规则
 
