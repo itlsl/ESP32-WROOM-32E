@@ -20,7 +20,7 @@ module.exports = {
   productKey: 'k26mfdknpS0',
 
   /** 设备三元组里的 DeviceName */
-  deviceName: 'SmartHub6',
+  deviceName: 'SmartHub6-2',
 
   /** 轮询间隔（毫秒）。设备每 5 秒上报一次，快照滞后最多 5 秒 */
   pollIntervalMs: 4000,
