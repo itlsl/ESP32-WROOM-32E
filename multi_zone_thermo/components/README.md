@@ -5,6 +5,7 @@
 | 组件 | 一句话职责 | 详细文档 |
 |------|------|------|
 | [`temp_sensors/`](temp_sensors/) | 6 路 NTC 温度采集（ADC1），逐路切换真实采样/模拟值 | [README](temp_sensors/README.md) |
+| [`sht4x/`](sht4x/) | SHT4x 环境温湿度采集（I2C1），自采样并缓存最新值 | [README](sht4x/README.md) |
 | [`relay/`](relay/) | 6 路加热继电器 GPIO 输出，高/低电平触发可配 | [README](relay/README.md) |
 | [`zone_ctrl/`](zone_ctrl/) | 温控状态机：温度 / 目标 / 模式 / 开关的**唯一真源** | [README](zone_ctrl/README.md) |
 | [`scheduler/`](scheduler/) | 定时任务（到点开关整机）+ SNTP 网络对时 | [README](scheduler/README.md) |
@@ -35,6 +36,9 @@
            └───────────────────────┼───────────► web_server
                             （只读 zone_ctrl 的状态）
                                    │
+                                   ├──► sht4x
+                                   │    （只读环境温湿度缓存）
+                                   │
                                    ├──► factory_reset ──► wifi_prov
                                    │    （清 WiFi 凭据）    （擦 NVS / 复位）
                                    │
@@ -54,6 +58,8 @@
   这样换云平台只需替换 `aliyun_*` 两个组件，业务层不动。
 - **定时表整体替换**：云端下发的是完整的 `schedule` 数组，`aliyun_thing` 调
   `scheduler_replace_all()` 一次性覆盖；一条不合法就整批拒绝。
+- **`sht4x` 只做采集**：`web_server` 读的是它缓存好的值，不会因为网页轮询就去驱动 I2C ——
+  一次高精度测量要阻塞 15ms，挂在 httpd handler 上会拖慢所有接口。
 - **`factory_reset` 擦的是别人的 NVS**：「恢复出厂设置」是整机级的操作，
   跨组件，所以由它集中列出要擦的键（`mzt_ctrl` / `mzt_sched` / `mzt_wifi`）。
   擦完重启，各组件的 `init()` 自己回默认值 —— 所以不需要给每个组件加 reset 接口。

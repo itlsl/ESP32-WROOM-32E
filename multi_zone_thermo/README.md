@@ -15,6 +15,7 @@
 | 多路测温 | 6 路 NTC 接 ADC1（GPIO36/39/34/35/32/33），**整机共用一个目标温度** |
 | 多路加热 | 6 路继电器（GPIO13/14/27/17/18/19，高电平触发），按「实测 < 目标 → 吸合」判定 |
 | OLED 显示 | SSD1306 128×64，实时显示 WiFi 名、IP、目标温度、当前温区实测温度与加热状态 |
+| 环境温湿度 | SHT4x 传感器（I2C1，GPIO4/5），在**网页「实时数据」栏底部**显示环境温度与湿度；传感器未接时显示 `--` |
 | 局域网网页 | 仪表盘 + 温控卡片 + 定时设置 + WiFi 切换，端口 80 |
 | 定时开关 | 到点自动开关整机温控（每天或指定星期），时间取自网络 SNTP 对时；**网页与云端两端的定时表双向同步** |
 | 云端控制 | 阿里云物联网平台：手机 APP 可改模式 / 目标温度 / 开关机 / 手动接管某路继电器，6 路温度与加热状态一并上报 |
@@ -37,6 +38,8 @@
 |------|------|------|
 | OLED SDA | 21 | I2C，SSD1306，地址 0x3C，400kHz |
 | OLED SCL | 22 | |
+| SHT4x SDA | 4 | I2C1，SHT40/41/45，地址 0x44，100kHz |
+| SHT4x SCL | 5 | ⚠️ GPIO5 是 strapping 脚，见 `components/sht4x/README.md` |
 | 温室1 温度 | 36 | ADC1_CH0，NTC 分压 |
 | 温室2 温度 | 39 | ADC1_CH3 |
 | 温室3 温度 | 34 | ADC1_CH6 |
@@ -80,6 +83,7 @@ multi_zone_thermo/
 ├── components/               组件索引与依赖关系
 │   ├── README.md
 │   ├── temp_sensors/         6 路 NTC 采集（ADC1），逐路切换真实采样/模拟值
+│   ├── sht4x/                SHT4x 环境温湿度（I2C1：GPIO4/5），2 秒采样一次并缓存
 │   ├── relay/                6 路继电器 GPIO 输出（高/低电平触发可配）
 │   ├── zone_ctrl/            温控状态机：温度、目标、模式、开关的唯一真源
 │   ├── scheduler/            定时任务（到点开关整机）+ SNTP 网络对时
@@ -101,6 +105,7 @@ multi_zone_thermo/
 |------|------|
 | [`components/README.md`](components/README.md) | 组件索引与依赖关系图 |
 | [`components/temp_sensors/README.md`](components/temp_sensors/README.md) | ADC1 通道表、真实/模拟路径切换、NTC 换算 |
+| [`components/sht4x/README.md`](components/sht4x/README.md) | SHT4x 接线、CRC 校验、换算公式、GPIO5 strapping 脚的坑 |
 | [`components/relay/README.md`](components/relay/README.md) | 继电器引脚表、有效电平 |
 | [`components/zone_ctrl/README.md`](components/zone_ctrl/README.md) | 温控判据、模式规则、唯一真源约定 |
 | [`components/scheduler/README.md`](components/scheduler/README.md) | 定时任务模型、SNTP 对时、触发判定 |
@@ -112,6 +117,7 @@ multi_zone_thermo/
 | [`main/README.md`](main/README.md) | 初始化顺序、周期任务、OLED 版面、协议解析 |
 
 **数据流**：`temp_sensors` 读数 → `zone_ctrl` 判定并驱动 `relay` → `web_server` 与 `aliyun_thing` 只读 `zone_ctrl` 的状态。
+`sht4x` 独立采样并缓存环境温湿度，`web_server` 只读它的缓存。
 依赖方向单一（外层依赖内层），温度/目标/加热状态只有 `zone_ctrl` 一处存放，网页与 APP 不会各存一份而打架。
 
 ---

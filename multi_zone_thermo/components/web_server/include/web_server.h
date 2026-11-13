@@ -29,7 +29,8 @@ extern "C" {
  *   POST /login       提交 u / p。带 ?local=1 时表示用户选了「仅本地使用」，
  *                     登录成功后设备切到本地模式（只开热点、不连路由器）
  *   GET  /api/status  JSON 状态：页面状态、各温区温度与加热状态、目标温度、
- *                     模式、整机开关、连接状态、SSID、IP、MQTT 状态、本地模式标志
+ *                     模式、整机开关、连接状态、SSID、IP、MQTT 状态、本地模式标志、
+ *                     环境温湿度（envT / envH / envOk）
  *   GET  /api/scan    JSON：附近 WiFi 热点列表（scanning 标志表示还在扫）
  *   GET  /api/target  JSON：?value=<x> 设置整机目标温度（℃）
  *   GET  /api/mode    JSON：?mode=<n> 设置模式（0 自动 / 3 制热 / 5 节能）
