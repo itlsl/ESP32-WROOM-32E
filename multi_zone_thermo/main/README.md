@@ -8,7 +8,7 @@
 
 | 职责 | 在哪 |
 |------|------|
-| 初始化 OLED / 温度传感器 / 温控 / 定时 / WiFi / HTTP | `app_main()` |
+| 初始化 OLED / 温度传感器 / 环境温湿度 / 温控 / 定时 / WiFi / HTTP | `app_main()` |
 | 主循环：周期采样、温控判定、OLED 重画、温区轮播、云端上报 | `app_main()` 的 `while (1)` |
 | OLED 版面绘制 | `oled_draw()` |
 | WiFi 状态回调 → SNTP 对时 | `on_wifi_state()` |
@@ -20,7 +20,7 @@
 ## 初始化顺序（不能乱）
 
 ```
-OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → aliyun_thing → WiFi → HTTP 服务
+OLED → temp_sensors → sht4x → zone_ctrl(含 relay) → scheduler → aliyun_thing → WiFi → HTTP 服务
 ```
 
 **HTTP 必须最后起，而且不能等 WiFi**：配网模式下手机正是靠 `10.10.10.10`
@@ -29,11 +29,15 @@ OLED → temp_sensors → zone_ctrl(含 relay) → scheduler → aliyun_thing �
 **阿里云接入不在初始化阶段启动**：签名里的时间戳取系统时间，没校过时是 1970 年，
 broker 会直接拒。主循环检测到 `scheduler_time_valid()` 后才调 `aliyun_mqtt_start()`。
 
+**`sht4x_init()` 失败不能 abort**：传感器没接是正常情况（只是网页显示 `--`），
+用 `ESP_ERROR_CHECK` 会让整机陷入重启循环。所以这里只打警告。
+
 ## 周期任务
 
 | 任务 | 周期 | 常量 |
 |------|------|------|
 | 采样 + 温控判定 | 2 秒 | `SENSOR_SAMPLE_INTERVAL_MS` |
+| 环境温湿度采样（`sht4x` 组件自带任务，不在主循环里） | 2 秒 | `SHT4X_SAMPLE_INTERVAL_MS` |
 | OLED 重画 | 1 秒 | `OLED_REFRESH_INTERVAL_MS` |
 | 温区轮播（切到下一个**启用**的路并定格其温度） | 5 秒 | `OLED_ZONE_ROTATE_MS` |
 | 阿里云属性上报（全部属性一条 JSON） | 5 秒 | `MQTT_REPORT_INTERVAL_MS` |

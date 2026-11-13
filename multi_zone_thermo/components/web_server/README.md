@@ -124,7 +124,7 @@
 | GET | `/wifi-setup` | 设置页的「WiFi 配置」入口，返回**纯网络列表**（不含「使用方式」二选一 —— 那个选择在配网阶段就定过了）。点**已连接**的那个网络时，密码框里预填已保存的密码（默认密文，点「显示」才看得到），按钮是「断开连接」而不是「连接」。本地模式下访问会 302 到 `/setup` |
 | GET | `/setup` | 带「使用方式」二选一的配网页。首次配网（根路径 `/`）与本地模式切回联网都走这里 |
 | GET | `/wifi-cancel` | 放弃切换，302 跳回 `/settings`（配网页从设置页进来） |
-| GET | `/api/status` | JSON：页面状态、各温区温度与加热状态、是否启用（`en`）、目标温度、目标温度上限（`maxt`）、模式、开关、连接状态、SSID、IP、MQTT 状态、最后断线原因、每路手动接管状态、**本地模式标志（`local`）** |
+| GET | `/api/status` | JSON：页面状态、各温区温度与加热状态、是否启用（`en`）、目标温度、目标温度上限（`maxt`）、模式、开关、连接状态、SSID、IP、MQTT 状态、最后断线原因、每路手动接管状态、**本地模式标志（`local`）**、**环境温湿度（`envT` / `envH` / `envOk`）** |
 | GET | `/api/wifi` | JSON：`ssid`、`password`（已保存的 WiFi 密码，明文）、`connected`。配网页用它显示「连的是哪个、密码是什么」 |
 | POST | `/api/wifi/disconnect` | 断开当前 WiFi 连接并清掉凭据，设备回到配网模式 |
 | GET | `/api/scan` | JSON：附近热点列表（`scanning` 为 true 表示还在扫） |
@@ -161,8 +161,8 @@ float     web_server_get_target(void);
 
 ## 依赖
 
-`esp_http_server` / `esp_netif` / `wifi_prov` / `aliyun_mqtt` / `aliyun_thing` / `factory_reset` / `zone_ctrl` / `scheduler` / `nvs_flash` / `mbedtls`。
-**数据全部来自 `zone_ctrl`，本组件只读不存**（定时任务除外，存在 `scheduler` 里）。
+`esp_http_server` / `esp_netif` / `wifi_prov` / `aliyun_mqtt` / `aliyun_thing` / `factory_reset` / `zone_ctrl` / `scheduler` / `sht4x` / `nvs_flash` / `mbedtls`。
+**数据全部来自 `zone_ctrl`，本组件只读不存**（定时任务除外，存在 `scheduler` 里；环境温湿度来自 `sht4x` 的缓存，同样只读）。
 
 `aliyun_thing` 那一项是为了两件事：注册口令哈希的校验回调（云端认证用），
 依赖方向是本组件 → `aliyun_thing`，不反向。
@@ -226,6 +226,9 @@ float     web_server_get_target(void);
   「启用的温室」(`/zones`) 就走这条路，主面板不放入口。
 - **温度无效时显示 `--`**：`/api/status` 里该路温度会是 -99（读数无效），
   前端渲染时判断 `< -50` 就显示 `--`，不显示 `-99℃`。
+- **环境温湿度贴在实时数据栏底部**：数据来自 `sht4x` 的缓存（不是这里驱动 I2C），
+  `envOk` 为 false（没采到或上次读失败）时显示 `--`。
+  传感器没接不影响别的功能 —— `sht4x_init()` 失败只在日志里告警，不会让整机重启。
 - **温室编号从 1 开始**：前端 `zones` 数组下标是 0-based，接口要 1-based，
   前端必须传 `i+1`。传 0 会直接 400（后端把 0 当成非法值）。
 - **定时设置的入口只有一处**：在主面板「温室配置」页签内（`.cfg` 底部的 `.tlink`），

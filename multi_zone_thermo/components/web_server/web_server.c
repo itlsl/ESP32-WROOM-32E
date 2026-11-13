@@ -34,6 +34,7 @@
 #include "aliyun_thing.h"
 #include "factory_reset.h"
 #include "scheduler.h"
+#include "sht4x.h"
 #include "zone_ctrl.h"
 
 #define TAG "web_server"
@@ -579,6 +580,11 @@ static const char *PAGE_DASHBOARD_HTML =
     "font-size:20px;font-weight:700;letter-spacing:1px;line-height:1.3}" \
     ".zt{flex:1;font-size:30px;font-weight:600;color:#0071e3}" \
     ".zt.hot{color:#ff2d55}" \
+    /* 环境温湿度（SHT4x）：贴在实时数据卡片底部，跟着实时数据页签一起显隐 */
+    ".env{display:flex;border-top:1px solid #f0f0f0;padding:14px 16px}" \
+    ".env>div{flex:1;text-align:center}" \
+    ".env b{display:block;font-size:24px;font-weight:700;color:#0071e3}" \
+    ".env span{display:block;font-size:12px;color:#86868b;margin-top:4px}" \
     ".cfg{padding:24px 18px;text-align:center}"
     ".cst{font-size:26px;font-weight:800;color:#1d1d1f}"
     ".cbig{font-size:78px;font-weight:800;color:#0071e3;line-height:1.05;"
@@ -657,6 +663,10 @@ static const char *PAGE_DASHBOARD_HTML =
     "</div>"
     "<div class=\"card\" id=\"vd\">"
     "<div id=\"zones\"></div>"
+    "<div class=\"env\">"
+    "<div><b id=\"envT\">--</b><span>环境温度 (℃)</span></div>"
+    "<div><b id=\"envH\">--</b><span>环境湿度 (%RH)</span></div>"
+    "</div>"
     "</div>"
     "<div class=\"card hide\" id=\"vc\"><div class=\"cfg\">"
     "<div class=\"cst\" id=\"cst\">--</div>"
@@ -730,6 +740,9 @@ static const char *PAGE_DASHBOARD_HTML =
     "function load(){api('/api/status').then(function(d){"
     "cur=d;"
     "document.getElementById('zones').innerHTML=rows(d.zones);"
+    /* 环境温湿度：读数无效时显示 --，别显示 0℃ 让人以为测到了 */
+    "document.getElementById('envT').textContent=d.envOk?d.envT.toFixed(1):'--';"
+    "document.getElementById('envH').textContent=d.envOk?d.envH.toFixed(1):'--';"
     "var hot=d.zones.some(function(z){return z.hot;});"
     "var tg=document.getElementById('tg');"
     "if(tg){tg.innerHTML='目标温度 <b>'+d.target.toFixed(0)+'</b> <em>℃</em>';}"
@@ -2129,11 +2142,17 @@ static esp_err_t status_get_handler(httpd_req_t *req)
     }
     json_escape(ssid_esc, sizeof(ssid_esc), cur_ssid);
 
+    /* 环境温湿度：读 sht4x 的缓存，不在这里触发 I2C 测量 */
+    float env_temp = 0.0f;
+    float env_rh = 0.0f;
+    bool env_ok = sht4x_get_latest(&env_temp, &env_rh);
+
     snprintf(json, sizeof(json),
              "{\"state\":\"%s\",\"zones\":[%s],\"mqtt\":%s,\"ip\":\"%s\","
              "\"connected\":%s,\"provisioned\":%s,\"local\":%s,\"ssid\":\"%s\","
              "\"target\":%.0f,\"maxt\":%.0f,\"mode\":%d,\"power\":%s,"
              "\"hystAuto\":%.1f,\"hystHeat\":%.1f,\"hystEco\":%.1f,"
+             "\"envT\":%.2f,\"envH\":%.2f,\"envOk\":%s,"
              "\"error\":\"%s\"}",
              page_state_name(), zones,
              aliyun_mqtt_is_connected() ? "true" : "false", ip,
@@ -2148,6 +2167,8 @@ static esp_err_t status_get_handler(httpd_req_t *req)
              zone_ctrl_get_hysteresis(ZONE_MODE_AUTO),
              zone_ctrl_get_hysteresis(ZONE_MODE_HEAT),
              zone_ctrl_get_hysteresis(ZONE_MODE_ECO),
+             env_temp, env_rh,
+             env_ok ? "true" : "false",
              wifi_prov_reason_text(wifi_prov_get_last_reason()));
 
     httpd_resp_set_type(req, "application/json");

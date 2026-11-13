@@ -3,6 +3,7 @@
  *
  * 硬件接线：
  *   - SSD1306 OLED，I2C @ SDA=GPIO21 / SCL=GPIO22，地址 0x3C
+ *   - SHT4x 温湿度，I2C1 @ SDA=GPIO4 / SCL=GPIO5，地址 0x44
  *   - NTC 分压接 ADC1：GPIO36 / 39 / 34 / 35 / 32 / 33，依次是温度通道 1~6
  *   - 加热继电器：GPIO13 / 14 / 27 / 17 / 18 / 19，顺序与温度通道一致，高电平触发
  *
@@ -40,6 +41,7 @@
 #include "aliyun_thing.h"
 #include "aliyun_key.h"   /* 编译期三元组（不入 git），NVS 没有时用它灌一次 */
 #include "temp_sensors.h"
+#include "sht4x.h"
 #include "zone_ctrl.h"
 #include "scheduler.h"
 
@@ -494,6 +496,15 @@ void app_main(void)
 
     /* --- 温度传感器 --- */
     ESP_ERROR_CHECK(temp_sensors_init());
+
+    /* --- 环境温湿度（SHT4x，接在 I2C1 上） ---
+       传感器没接时不算错误：组件内部会一直重试，网页显示「--」即可。
+       所以这里不能用 ESP_ERROR_CHECK —— 那会让整机陷入重启循环。 */
+    esp_err_t sht_err = sht4x_init();
+    if (sht_err != ESP_OK) {
+        ESP_LOGW(TAG, "SHT4x 初始化失败（%s），环境温湿度显示不可用",
+                 esp_err_to_name(sht_err));
+    }
 
     /* --- 温控与继电器 --- */
     ESP_ERROR_CHECK(zone_ctrl_init());
