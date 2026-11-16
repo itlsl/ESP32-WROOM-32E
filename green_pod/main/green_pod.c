@@ -506,7 +506,10 @@ void app_main(void)
     ESP_ERROR_CHECK(tcp_thing_start());
 
     /* --- WiFi 与配网 --- */
-    ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL));
+    /* 板子 AP 的预置凭据从 Kconfig 读进来传进去：设备是终端的专属终端，
+       出厂就该连板子热点，不用人工配网。SSID 留空则退回纯配网流程。 */
+    ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL,
+                                    CONFIG_GP_AP_SSID, CONFIG_GP_AP_PASSWORD));
 
     /* HTTP 服务必须现在就起：配网模式下手机正是通过热点地址打开配网页面的，
      * 那时还没连上路由器。页面内容由 root_get_handler 按连接状态自动切换。 */

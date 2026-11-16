@@ -38,6 +38,34 @@ config GP_DEVICE_ID_PREFIX
 
 endmenu
 
+menu "板子 AP 直连"
+
+config GP_AP_SSID
+    string "板子热点 SSID"
+    default "GreenPod"
+    help
+        GreenPod 终端（RK3562）开的 WiFi 热点名。
+
+        填了它，ESP32 开机就自动关联这个热点，不需要人工配网。
+        留空表示不直连，走原有配网流程（手机热点 + 浏览器配网）。
+
+        直连的优先级**高于** NVS 里保存的旧凭据：出厂固件就该连板子，
+        不该被「上次配过别的网络」挡住。
+
+config GP_AP_PASSWORD
+    string "板子热点密码"
+    default "12345678"
+    help
+        板子热点的 WPA2 密码，与 RK3562 侧 hostapd 的 wpa_passphrase 一致。
+
+        留空表示板子热点是开放网络（不加密）。
+
+        这是出厂统一密码，所有板子一样，会随固件进 git —— 它属于公开出厂信息，
+        不是真正的安全边界。真正的接入控制是应用层的终端接入密钥
+        （GP_AUTH_KEY），两者不要用同一个值。
+
+endmenu
+
 config GP_RELAY_GPIOS
     string "继电器 GPIO（逗号分隔，6 路）"
     default "13,14,27,17,18,19"

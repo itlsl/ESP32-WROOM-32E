@@ -8,7 +8,7 @@
 | [`relay/`](relay/) | 6 路加热继电器 GPIO 输出，高/低电平触发可配 | [README](relay/README.md) |
 | [`zone_ctrl/`](zone_ctrl/) | 温控状态机：温度 / 目标 / 模式 / 开关的**唯一真源** | [README](zone_ctrl/README.md) |
 | [`scheduler/`](scheduler/) | 定时任务（到点开关整机）+ SNTP 网络对时 | [README](scheduler/README.md) |
-| [`wifi_prov/`](wifi_prov/) | WiFi 连接与配网（BLE + SoftAP 网页），含断网兜底热点 | [README](wifi_prov/README.md) |
+| [`wifi_prov/`](wifi_prov/) | WiFi 连接与配网（出厂直连板子 AP / BLE + SoftAP 网页），含断网兜底热点 | [README](wifi_prov/README.md) |
 | [`web_server/`](web_server/) | HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal | [README](web_server/README.md) |
 | [`factory_reset/`](factory_reset/) | 长按 BOOT 键恢复出厂（忘了密码的物理兜底） | [README](factory_reset/README.md) |
 | [`tcp_client/`](tcp_client/) | 连本地终端的 TCP 客户端：连接、退避重连、JSON Lines 分帧 | [README](tcp_client/README.md) |

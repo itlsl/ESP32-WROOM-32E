@@ -723,7 +723,7 @@ CONFIG_PARTITION_TABLE_MD5=y
 # 本地终端（RK3562）接入
 #
 # default:
-CONFIG_GP_TERMINAL_IP="192.0.2.5"
+CONFIG_GP_TERMINAL_IP="10.10.10.1"
 # default:
 CONFIG_GP_TERMINAL_PORT=9527
 # default:
@@ -731,6 +731,15 @@ CONFIG_GP_AUTH_KEY=""
 # default:
 CONFIG_GP_DEVICE_ID_PREFIX="esp32"
 # end of 本地终端（RK3562）接入
+
+#
+# 板子 AP 直连
+#
+# default:
+CONFIG_GP_AP_SSID="GreenPod"
+# default:
+CONFIG_GP_AP_PASSWORD="12345678"
+# end of 板子 AP 直连
 
 # default:
 CONFIG_GP_RELAY_GPIOS="13,14,27,17,18,19"

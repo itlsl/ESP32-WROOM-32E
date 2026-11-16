@@ -8,6 +8,10 @@
  * 凭据优先读本组件自管的 NVS，读不到再回退到 esp_wifi 自身保存的配置。
  * 新凭据「先试后存」：真的连上才写 NVS，切换失败 20 秒自动回滚到原网络。
  *
+ * 板子 AP 直连：调用方传入板子热点的 SSID 与密码时，开机直接连那个热点，
+ * 优先级**高于** NVS 里保存的旧凭据 —— 设备是终端的专属终端，出厂就该连板子，
+ * 不该被「上次配过别的网络」挡住。不传则退回纯配网流程。
+ *
  * 平台约束：ESP32 经典款只有一颗射频，AP 与 STA 共用，扫描时 SoftAP 发不出信标，
  * 会让连着热点的客户端掉线，所以扫描一次只扫一轮，列表由调用方反复刷新累积。
  */
@@ -27,7 +31,7 @@ extern "C" {
 typedef void (*wifi_prov_state_cb_t)(bool connected, void *ctx);
 
 /** 配网热点自身的地址：手机连上热点后浏览器访问这个 IP */
-#define WIFI_PROV_AP_IP       "10.10.10.10"
+#define WIFI_PROV_AP_IP       "10.10.20.10"
 
 /** 配网热点网段的掩码 */
 #define WIFI_PROV_AP_NETMASK  "255.255.255.0"
@@ -37,15 +41,19 @@ typedef void (*wifi_prov_state_cb_t)(bool connected, void *ctx);
  *
  * 行为：
  *   - NVS 里有「本地模式」标志 → 只开 SoftAP，不连任何路由器（见 wifi_prov_is_local_mode）
+ *   - 传了板子 AP 的 SSID → 直接连板子热点，优先级最高
  *   - NVS 里有凭据 → 直接以 STA 模式连接
  *   - 没有凭据 → 同时开启 SoftAP 配网页面与 BLE 配网服务，等待配网
  *   - 连接失败会自动重连；连上后关闭 SoftAP，停止 BLE 配网服务
  *   - 连续断网超过 30 秒会自动开「备用热点」供重新填凭据，期间仍在后台重连原网络
  *
- * @param cb   连接状态变化回调，可为 NULL
- * @param ctx  回调上下文
+ * @param cb                 连接状态变化回调，可为 NULL
+ * @param ctx                回调上下文
+ * @param preset_ap_ssid     板子热点的 SSID。传 NULL 或空串表示不直连，走配网流程
+ * @param preset_ap_password 板子热点的密码。传 NULL 或空串表示该热点是开放网络
  */
-esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx);
+esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx,
+                           const char *preset_ap_ssid, const char *preset_ap_password);
 
 /** 当前是否已连上路由器并获得 IP */
 bool wifi_prov_is_connected(void);

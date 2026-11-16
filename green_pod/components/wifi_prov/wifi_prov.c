@@ -103,6 +103,11 @@ static char s_pending_ssid[33];
 static char s_pending_password[64];
 static bool s_ble_prov_running;
 static char s_ip[16] = "0.0.0.0";
+/* 板子 AP 的预置凭据：由调用方在启动时传入。
+   不写进本组件的 NVS —— ESP-IDF 自己那份 STA 配置已经存了一份，重连与
+   「恢复出厂设置」都不受影响。 */
+static char s_preset_ssid[33];
+static char s_preset_password[64];
 
 /** 取当前时刻（毫秒），基于 FreeRTOS tick 单调递增，可直接相减算时间差。 */
 static uint32_t now_ms(void)
@@ -389,6 +394,144 @@ static bool find_saved_ssid_channel(uint8_t *out_ch)
     return false;
 }
 
+/* 附近 AP 诊断任务是否在跑：避免反复断开时重复创建 */
+static volatile bool s_scan_diag_running;
+/* 连续失败多少次后才启动附近 AP 诊断：前几次留给纯 STA 关联 */
+#define SCAN_DIAG_AFTER_FAILS 3
+/* 预置直连每一轮等多久算失败：关联 + 拿 DHCP 地址通常几秒就够 */
+#define PRESET_CONNECT_TIMEOUT_MS 15000
+/* 预置直连任务是否已启动过 */
+static volatile bool s_preset_connect_started;
+/* 预置的 STA 配置是否已就位：没就位之前后台重连不能动，否则会拿着旧配置
+   去连，把 STA 占在「连接中」状态，挡住预置直连的 set_config */
+static volatile bool s_preset_ready;
+
+static bool sta_apply_preset(const char *ssid, const char *password, int attempt);
+static void fallback_ap_start(void);
+
+/** 等一次关联的结果：连上了返回 true，超时返回 false。 */
+static bool wait_for_connect(uint32_t timeout_ms)
+{
+    uint32_t t0 = now_ms();
+    while (now_ms() - t0 < timeout_ms) {
+        if (s_connected) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    return false;
+}
+
+/**
+ * 预置直连 worker：串行完成「选方式 → 关联 → 失败换方式重试」全过程。
+ *
+ * **必须串行，不能每个 attempt 起一个任务**：两个任务并发会互相顶掉配置
+ * （一个写无密码、一个写带密码，最终 esp_wifi 里留下哪一份取决于时序，
+ * 不可控）。这里用一个任务跑完整个流程，期间后台重连避让
+ * （`s_preset_ready` 为假），配置由这个任务独占。
+ */
+static void preset_connect_task(void *arg)
+{
+    (void)arg;
+
+    /* 等 STA 接口就绪：set_mode(STA) 之后射频刚切过来，立刻扫描会得到
+       0 个热点，set_config 也会返回 ESP_ERR_WIFI_STATE。 */
+    vTaskDelay(pdMS_TO_TICKS(300));
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+        /* 用户正在切换网络就撒手：别把人家刚提交的配置顶掉 */
+        if (s_switching || s_pending_ssid[0] != '\0') {
+            ESP_LOGW(TAG, "检测到用户正在切换网络，放弃预置直连");
+            break;
+        }
+
+        if (!sta_apply_preset(s_preset_ssid, s_preset_password, attempt)) {
+            ESP_LOGE(TAG, "预置直连配置写入失败，开备用热点留个入口");
+            fallback_ap_start();
+            break;
+        }
+
+        if (wait_for_connect(PRESET_CONNECT_TIMEOUT_MS)) {
+            ESP_LOGI(TAG, "预置直连成功");
+            s_preset_ready = true;
+            vTaskDelete(NULL);
+            return;
+        }
+        ESP_LOGW(TAG, "预置 AP 第 %d 次关联失败", attempt + 1);
+    }
+
+    /* 交回后台重连（它会用当前 esp_wifi 里的配置继续试） */
+    s_preset_ready = true;
+    vTaskDelete(NULL);
+}
+
+/** 把 wifi_auth_mode_t 的枚举值翻成可读名字，用于诊断日志。 */
+static const char *authmode_text(wifi_auth_mode_t mode)
+{
+    switch (mode) {
+        case WIFI_AUTH_OPEN:        return "OPEN";
+        case WIFI_AUTH_WEP:         return "WEP";
+        case WIFI_AUTH_WPA_PSK:     return "WPA_PSK";
+        case WIFI_AUTH_WPA2_PSK:    return "WPA2_PSK";
+        case WIFI_AUTH_WPA_WPA2_PSK:return "WPA/WPA2_PSK";
+        case WIFI_AUTH_WPA3_PSK:    return "WPA3_PSK";
+        case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA2/WPA3_PSK";
+        default:                    return "其它";
+    }
+}
+
+/**
+ * 附近 AP 诊断：连不上的时候，把空口上扫到的 AP 全打出来。
+ *
+ * 关联失败的 reason code 只说「没找到这个 AP」，不说「看到了什么」。
+ * 排查「板子明明开着热点，设备却关联不上」时，需要知道那个 SSID 到底在不在
+ * 空口上、在哪个信道、信号多强、宣告的加密方式是什么 —— 这几样直接决定往哪查
+ * （是驱动没发信标，还是信标发在了别的信道，还是加密方式对不上）。
+ *
+ * **扫到目标 AP 就退出**：ESP32 是一颗射频，扫描期间 STA 没法关联，
+ * 诊断扫描跑得越勤，关联越难成功。目标都看见了还连不上，问题不在「看不见」，
+ * 该让出射频给关联。
+ */
+static void scan_diag_task(void *arg)
+{
+    (void)arg;
+    static wifi_ap_record_t recs[SCAN_CHAN_LOOKUP_MAX];
+
+    for (int round = 0; round < 3 && !s_connected; round++) {
+        int n = wifi_prov_scan(recs, SCAN_CHAN_LOOKUP_MAX);
+        bool found_target = false;
+
+        if (n > 0) {
+            for (int i = 0; i < n; i++) {
+                const wifi_ap_record_t *r = &recs[i];
+                ESP_LOGI(TAG, "附近 AP: \"%s\" ch%d RSSI %d 加密 %s "
+                         "bssid %02x:%02x:%02x:%02x:%02x:%02x",
+                         (const char *)r->ssid, r->primary, r->rssi,
+                         authmode_text(r->authmode),
+                         r->bssid[0], r->bssid[1], r->bssid[2],
+                         r->bssid[3], r->bssid[4], r->bssid[5]);
+                if (s_preset_ssid[0] != '\0' &&
+                    strcmp((const char *)r->ssid, s_preset_ssid) == 0) {
+                    found_target = true;
+                }
+            }
+        } else {
+            ESP_LOGW(TAG, "附近 AP 扫描失败或无结果");
+        }
+
+        if (found_target) {
+            ESP_LOGI(TAG, "目标 AP \"%s\" 可见，停止诊断扫描，把射频让给关联",
+                     s_preset_ssid);
+            break;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(10000));
+    }
+
+    s_scan_diag_running = false;
+    vTaskDelete(NULL);
+}
+
 /** 断网超时后的备用热点：只开 SoftAP + captive DNS，不启 BLE 配网。
  *
  *  BLE 那套在「已配网之后回退」这条路上从没跑过，而 network_prov_mgr_* 用的是
@@ -443,6 +586,19 @@ static void fallback_ap_stop(void)
 /* ------------------------------------------------------------------ */
 
 /**
+ * 发起一次 STA 连接。
+ *
+ * 统一收口，所有连接尝试都走这里，避免各处漏掉同样的设置。
+ */
+static void sta_connect(void)
+{
+    esp_err_t err = esp_wifi_connect();
+    if (err != ESP_OK && err != ESP_ERR_WIFI_CONN && err != ESP_ERR_WIFI_STATE) {
+        ESP_LOGW(TAG, "esp_wifi_connect 失败: %s", esp_err_to_name(err));
+    }
+}
+
+/**
  * 用 esp_wifi 里已保存的 STA 配置发起一次连接。
  *
  * 开机时凭据可能来自 esp_wifi 自己的 NVS，所以先把读回来的配置重新 set 一遍，
@@ -456,34 +612,126 @@ static void sta_start_connect(void)
         return;
     }
 
+    /* 预置直连模式下，连接由 sta_apply_preset 发起 —— 它得先扫描才知道
+       目标 AP 用不用密码。这里必须让开，否则会用还没设好的配置去连，
+       而且 set_config 会撞上「STA 正在连接」而失败。 */
+    if (s_preset_ssid[0] != '\0') {
+        return;
+    }
+
     wifi_config_t cfg = { 0 };
     if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK && cfg.sta.ssid[0] != '\0') {
         ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
-        esp_err_t err = esp_wifi_connect();
-        if (err != ESP_OK && err != ESP_ERR_WIFI_CONN) {
-            ESP_LOGW(TAG, "esp_wifi_connect 失败: %s", esp_err_to_name(err));
-        }
+        sta_connect();
     }
 }
 
 /**
  * 改写 STA 配置并立即发起连接。
  *
- * PMF 设为 capable 而非 required：部分老路由器不支持 PMF，强制要求会直接连不上。
- * threshold.authmode 设为 WPA2_PSK 意味着只接受 WPA2 及以上的加密方式。
+ * PMF 一律不宣告（capable=false）：PMF 是 WPA3 的可选增强，板子 AP 没开
+ * ieee80211w。宣告了 PMF 但对端不支持时，某些组合会让握手起不来。
+ *
+ * threshold.authmode 一律设成 WIFI_AUTH_OPEN —— 它的含义是「扫描结果不过滤加密方式，
+ * 允许关联任意加密的 AP」，**不是**「用开放方式连」。
+ * 之前设成 WPA2_PSK 时踩过坑：那个值会在**扫描阶段**就把加密方式对不上的 BSS 丢掉，
+ * 现场表现是「诊断扫描明明看见这个热点，esp_wifi_connect 却一直报 NO_AP_FOUND」。
+ * 密码照旧带上，实际握手仍按 AP 宣告的方式走。
  */
-static void sta_apply(const char *ssid, const char *password)
+static bool sta_apply(const char *ssid, const char *password)
 {
     wifi_config_t cfg = { 0 };
+    bool has_password = (password != NULL && password[0] != '\0');
+
     strncpy((char *)cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid) - 1);
     strncpy((char *)cfg.sta.password, password ? password : "", sizeof(cfg.sta.password) - 1);
-    cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
-    cfg.sta.pmf_cfg.capable = true;
+    cfg.sta.threshold.authmode = WIFI_AUTH_OPEN;
+    cfg.sta.pmf_cfg.capable = false;
     cfg.sta.pmf_cfg.required = false;
 
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
-    ESP_LOGI(TAG, "开始连接 WiFi: %s", ssid);
-    esp_wifi_connect();
+    /* 不用 ESP_ERROR_CHECK：STA 正在连接时 set_config 会返回 ESP_ERR_WIFI_CONN，
+       用 ESP_ERROR_CHECK 就是直接 abort 复位。失败只记日志，由调用方决定重试。 */
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "设置 STA 配置失败（%s）: %s", ssid, esp_err_to_name(err));
+        return false;
+    }
+    ESP_LOGI(TAG, "已配置 WiFi: %s（%s）", ssid,
+             has_password ? "WPA2" : "开放网络");
+    return true;
+}
+
+/**
+ * 按目标 AP 实际宣告的加密方式决定怎么连。
+ *
+ * 为什么不能一律用「WPA2 + 密码」：
+ * STA 配置里的 threshold.authmode 会在**扫描阶段**过滤掉加密方式对不上的 BSS。
+ * 这个板子 AP 的 beacon，ESP32 有时读不出 RSN IE（读成 OPEN），于是：
+ *   - 阈值设 WPA2_PSK → 扫描阶段就把这个 BSS 丢掉 → esp_wifi_connect 报 NO_AP_FOUND
+ *   - 阈值设 OPEN + 带密码 → ESP-IDF 觉得「密码长度像 WPA2」，自动把阈值改回 WPA2_PSK
+ *     （日志：Password length matches WPA2 standards, authmode threshold changes）
+ *     → 还是被丢掉
+ * 于是唯一能走到关联阶段的组合是「阈值 OPEN + 不带密码」。
+ *
+ * **两轮试**：第一轮按扫描结果选（读到明确的 WPA2 就带密码，读到 OPEN 或没扫到就无密码），
+ * 第一轮连不上就用配置的密码再试一轮。
+ *
+ * 第二轮覆盖的是「第一轮那次扫描恰好失败」的情况 —— 板子刚起 AP 还没发信标、
+ * 射频被占、扫描被 `ESP_ERR_WIFI_STATE` 挡掉。这时第一轮会挑成「无密码」，
+ * 第二轮用配置里的密码再试一次。
+ *
+ * 它**修不了**「AP 的 RSN IE 读不出来」的情况：带密码时 ESP-IDF 会把扫描阈值
+ * 强制改回 `WIFI_AUTH_WPA2_PSK`（见上面那条 `authmode threshold changes` 日志），
+ * 读作 `OPEN` 的 AP 在扫描阶段就被过滤掉，照样连不上 —— 那是板子侧 beacon
+ * 的问题，只能等驱动修。
+ *
+ * @param attempt 第几轮（0 = 首轮，1 = 改用配置的密码重试）
+ * @return true 配置已写入且连接已发起
+ */
+static bool sta_apply_preset(const char *ssid, const char *password, int attempt)
+{
+    bool use_password = (password != NULL && password[0] != '\0');
+
+    if (attempt == 0) {
+        wifi_auth_mode_t target_mode = WIFI_AUTH_UNKNOWN;
+
+        static wifi_ap_record_t recs[SCAN_CHAN_LOOKUP_MAX];
+        int n = wifi_prov_scan(recs, SCAN_CHAN_LOOKUP_MAX);
+        for (int i = 0; i < n; i++) {
+            if (strcmp((const char *)recs[i].ssid, ssid) == 0) {
+                target_mode = recs[i].authmode;
+                ESP_LOGI(TAG, "目标 AP \"%s\" 宣告加密方式 %s", ssid, authmode_text(target_mode));
+                break;
+            }
+        }
+
+        switch (target_mode) {
+        case WIFI_AUTH_WPA_PSK:
+        case WIFI_AUTH_WPA2_PSK:
+        case WIFI_AUTH_WPA_WPA2_PSK:
+        case WIFI_AUTH_WPA3_PSK:
+        case WIFI_AUTH_WPA2_WPA3_PSK:
+            /* AP 明确宣告是加密的，带密码连 */
+            break;
+        case WIFI_AUTH_OPEN:
+            ESP_LOGW(TAG, "目标 AP \"%s\" 读作开放网络，先按无密码方式关联", ssid);
+            use_password = false;
+            break;
+        default:
+            ESP_LOGW(TAG, "扫描没找到目标 AP \"%s\"，先按无密码方式试一次", ssid);
+            use_password = false;
+            break;
+        }
+    } else {
+        /* 第二轮：一律用配置的密码 */
+        ESP_LOGW(TAG, "改用配置的密码再试一次关联");
+    }
+
+    if (!sta_apply(ssid, use_password ? password : NULL)) {
+        return false;
+    }
+    sta_connect();
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -646,6 +894,13 @@ static void retry_task(void *arg)
             continue;
         }
 
+        /* 预置直连的配置还没就位时不重连：esp_wifi 里此刻还是空的，
+           连了也没目标，而且 STA 会一直占在「连接中」，
+           挡住 preset_connect_task 的 set_config。 */
+        if (s_preset_ssid[0] != '\0' && !s_preset_ready) {
+            continue;
+        }
+
         if (!wifi_prov_is_provisioned()) {
             continue;   /* 还没配过网，等用户填完凭据 */
         }
@@ -681,10 +936,7 @@ static void retry_task(void *arg)
         }
         next_try = now + delay;
 
-        esp_err_t err = esp_wifi_connect();
-        if (err != ESP_OK && err != ESP_ERR_WIFI_CONN && err != ESP_ERR_WIFI_STATE) {
-            ESP_LOGW(TAG, "重连调用失败: %s", esp_err_to_name(err));
-        }
+        sta_connect();
     }
 }
 
@@ -701,7 +953,22 @@ static void retry_task(void *arg)
 static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        sta_start_connect();
+        if (s_preset_ssid[0] != '\0') {
+            /* 预置直连：等 STA 接口就绪后由 preset_connect_task 接手 */
+            if (!s_preset_connect_started) {
+                s_preset_connect_started = true;
+                if (xTaskCreate(preset_connect_task, "preset_conn", 4096,
+                                NULL, 5, NULL) != pdPASS) {
+                    /* 任务没起来就不能一直占着「预置配置未就位」——
+                       那样后台重连永远避让，设备彻底失联。 */
+                    s_preset_connect_started = false;
+                    s_preset_ready = true;
+                    ESP_LOGE(TAG, "预置连接任务创建失败，退回后台重连");
+                }
+            }
+        } else {
+            sta_start_connect();
+        }
 
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
@@ -722,6 +989,24 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
 
         /* 不在这里转配网模式、也不阻止重连：断网是常态，路由器随时可能回来。
            重连由 retry_task 负责，退避到 30 秒一次，一直试下去。 */
+
+        /* 连不上时把周围 AP 打出来：reason code 只说「没找到」，得知道空口上
+           到底有什么才能定位是「没看到」还是「看到了连不上」。
+           延后到第 3 次失败才启动：前几次是纯 STA 关联，诊断扫描会跟它抢射频，
+           反而把本该成功的关联搅黄。
+           只在预置直连模式下开：纯配网模式下没有「目标 SSID」可比对，
+           这个任务会白跑满全程（见 scan_diag_task 里的说明）。 */
+        if (s_preset_ssid[0] != '\0' && !s_scan_diag_running &&
+            s_retry_count >= SCAN_DIAG_AFTER_FAILS) {
+            s_scan_diag_running = true;
+            if (xTaskCreate(scan_diag_task, "scan_diag", 4096, NULL, 4, NULL) != pdPASS) {
+                s_scan_diag_running = false;
+            }
+        }
+
+        /* 预置直连的「换一种加密方式重试」由 preset_connect_task 自己串行完成
+           （它会等本轮的结果再决定要不要换方式），这里不再另起任务 ——
+           两个任务并发会互相顶掉 esp_wifi 里的配置。 */
 
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
         ESP_LOGI(TAG, "有设备连上配网热点");
@@ -822,7 +1107,11 @@ static void sta_reconnect_to(const char *ssid, const char *password)
 {
     esp_wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(300));
-    sta_apply(ssid, password);
+    /* sta_apply 只写配置不发连接，这里必须显式发起 ——
+       切换期间后台重连是避让的（s_switching），没人替我们连。 */
+    if (sta_apply(ssid, password)) {
+        sta_connect();
+    }
 }
 
 /**
@@ -917,10 +1206,21 @@ static void disconnect_task(void *arg)
  * @param cb   连接状态变化回调，可为 NULL
  * @param ctx  回调上下文
  */
-esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
+esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx,
+                           const char *preset_ap_ssid, const char *preset_ap_password)
 {
     s_on_state = cb;
     s_on_state_ctx = ctx;
+
+    /* 板子 AP 的预置凭据：不写 NVS，只在内存里用 */
+    s_preset_ssid[0] = '\0';
+    s_preset_password[0] = '\0';
+    if (preset_ap_ssid != NULL) {
+        strncpy(s_preset_ssid, preset_ap_ssid, sizeof(s_preset_ssid) - 1);
+    }
+    if (preset_ap_password != NULL) {
+        strncpy(s_preset_password, preset_ap_password, sizeof(s_preset_password) - 1);
+    }
 
     /* NVS */
     esp_err_t err = nvs_flash_init();
@@ -960,7 +1260,9 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
 
     s_local_mode = local_flag_load();
 
-    if (!s_local_mode) {
+    /* 有预置的板子 AP 凭据时**不读** NVS 里的旧凭据：预置的优先级更高，
+       设备是终端的专属终端，不该被「上次配过别的网络」挡住。 */
+    if (!s_local_mode && s_preset_ssid[0] == '\0') {
         if (creds_load(&c) == ESP_OK && c.ssid[0] != '\0') {
             sta_apply(c.ssid, c.password);
             have_creds = true;
@@ -969,6 +1271,25 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
             creds_save((const char *)sta_cfg.sta.ssid, (const char *)sta_cfg.sta.password);
             sta_start_connect();
             have_creds = true;
+        }
+    }
+
+    /* 预置直连模式：先把 esp_wifi 里遗留的旧 STA 配置清掉。
+       **必须在 STA 接口启用之前** —— 一旦 esp_wifi_set_mode(WIFI_MODE_STA)，
+       驱动会拿 esp_wifi NVS 里存的旧配置自动发起连接，STA 立刻占在「连接中」，
+       之后所有 set_config 都撞上 ESP_ERR_WIFI_STATE
+       （那个错误的意思就是「WiFi still connecting」）。
+       这个时机（WiFi 还没 start、mode 还是 NULL）set_config 是允许的 ——
+       纯配网路径下面的 sta_apply() 也是这么写的。
+
+       清不掉不致命：出厂固件的 NVS 本来就是空的，清理只是为了兼容
+       「设备上存过别的路由器凭据」的情况。 */
+    if (!s_local_mode && s_preset_ssid[0] != '\0') {
+        wifi_config_t empty = { 0 };
+        esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &empty);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "清理旧的 STA 配置失败（不影响预置直连）: %s",
+                     esp_err_to_name(err));
         }
     }
 
@@ -987,6 +1308,15 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
         }
         captive_dns_start();
         dhcp_set_dns_to_ap();
+    } else if (s_preset_ssid[0] != '\0') {
+        /* 预置的板子 AP 凭据**优先于** NVS 里保存的旧凭据：
+           出厂固件连的就是板子，不该被「上次配过别的网络」挡住。
+           这条优先级是产品形态决定的 —— 设备是终端的专属终端，不是通用 WiFi 设备。
+
+           这里只把 STA 模式打开 —— 扫描与实际连接由 STA_START 事件触发的
+           preset_connect_task 接手（那时射频才真正就绪）。 */
+        ESP_LOGI(TAG, "使用预置板子 AP 凭据: %s", s_preset_ssid);
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     } else if (!have_creds) {
         enter_provisioning_mode();
     } else {
@@ -1439,6 +1769,9 @@ esp_err_t wifi_prov_submit_credentials(const char *ssid, const char *password)
         }
     }
 
-    sta_apply(ssid, password);
+    /* sta_apply 只写配置不发连接，这里要显式发起 */
+    if (sta_apply(ssid, password)) {
+        sta_connect();
+    }
     return ESP_OK;
 }
