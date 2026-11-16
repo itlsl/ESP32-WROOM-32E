@@ -373,9 +373,22 @@ static bool sta_is_associated(void)
  * @return 找到返回 true，扫不到返回 false */
 static bool find_saved_ssid_channel(uint8_t *out_ch)
 {
-    creds_t c;
-    if (creds_load(&c) != ESP_OK || c.ssid[0] == '\0') {
-        return false;
+    /* 目标 SSID：预置直连模式下就是固件里预置的那个板子 AP，
+       不能用 NVS 里的旧凭据 —— 那是上次配过的别的网络，跟板子 AP 没关系，
+       照着它找信道会把热点开到一个跟板子 AP 不同的信道上。 */
+    char saved_ssid[33];
+    const char *target;
+
+    if (s_preset_ssid[0] != '\0') {
+        target = s_preset_ssid;
+    } else {
+        creds_t c;
+        if (creds_load(&c) != ESP_OK || c.ssid[0] == '\0') {
+            return false;
+        }
+        strncpy(saved_ssid, c.ssid, sizeof(saved_ssid) - 1);
+        saved_ssid[sizeof(saved_ssid) - 1] = '\0';
+        target = saved_ssid;
     }
 
     /* 缓冲区放静态区：wifi_ap_record_t 一个 112 字节，16 个就是 1.8KB，
@@ -383,19 +396,23 @@ static bool find_saved_ssid_channel(uint8_t *out_ch)
     static wifi_ap_record_t recs[SCAN_CHAN_LOOKUP_MAX];
     int n = wifi_prov_scan(recs, SCAN_CHAN_LOOKUP_MAX);
     for (int i = 0; i < n; i++) {
-        if (strcmp((const char *)recs[i].ssid, c.ssid) == 0) {
+        if (strcmp((const char *)recs[i].ssid, target) == 0) {
             *out_ch = recs[i].primary;
-            ESP_LOGI(TAG, "已保存网络 \"%s\" 在信道 %d，热点跟随该信道", c.ssid, recs[i].primary);
+            ESP_LOGI(TAG, "目标网络 \"%s\" 在信道 %d，热点跟随该信道", target, recs[i].primary);
             return true;
         }
     }
 
-    ESP_LOGW(TAG, "扫不到已保存网络 \"%s\"，热点用默认信道 %d", c.ssid, PROV_AP_CHANNEL);
+    ESP_LOGW(TAG, "扫不到目标网络 \"%s\"，热点用默认信道 %d", target, PROV_AP_CHANNEL);
     return false;
 }
 
 /* 附近 AP 诊断任务是否在跑：避免反复断开时重复创建 */
 static volatile bool s_scan_diag_running;
+/* 诊断扫描一轮只做一次：连续失败时每断一次都会再触发一轮，
+   而扫描占着射频，STA 关联根本抢不过 —— 现场表现是掉线后十几分钟连不回来。
+   连上之后清零，下一次掉线还能再诊断。 */
+static volatile bool s_scan_diag_done;
 /* 连续失败多少次后才启动附近 AP 诊断：前几次留给纯 STA 关联 */
 #define SCAN_DIAG_AFTER_FAILS 3
 /* 预置直连每一轮等多久算失败：关联 + 拿 DHCP 地址通常几秒就够 */
@@ -529,6 +546,7 @@ static void scan_diag_task(void *arg)
     }
 
     s_scan_diag_running = false;
+    s_scan_diag_done = true;
     vTaskDelete(NULL);
 }
 
@@ -909,11 +927,22 @@ static void retry_task(void *arg)
             continue;   /* 正在切换网络，重连任务避让，别抢跑 */
         }
 
+        /* 附近 AP 诊断在扫的时候，STA 完全休息：单射频，扫描期间没法关联，
+           边扫边连等于两边都成不了。诊断扫完（或扫到目标）再恢复重连。 */
+        if (s_scan_diag_running) {
+            continue;
+        }
+
         /* 断网太久（多半是密码变了或路由器改名）→ 开备用热点让用户能重新填，
            但重连不停止。宽限期从「本次断网开始」算起，重试失败不再重置它。
            STA 已经关联上就说明网络回来了，别去打断它。
-           让路窗口内不开热点：那段时间热点是关着的，STA 正需要独占射频。 */
-        if (!s_fallback_ap && !s_provisioning &&
+           让路窗口内不开热点：那段时间热点是关着的，STA 正需要独占射频。
+
+           预置直连模式**不开**备用热点：凭据写在固件里，不存在「用户得重新填」
+           这回事，开热点只有一个作用 —— 跟 STA 抢那颗射频，把重连彻底拖死
+           （实测掉线后十几分钟连不回来）。这个模式下让射频完全归 STA。 */
+        if (s_preset_ssid[0] == '\0' &&
+            !s_fallback_ap && !s_provisioning &&
             s_disconnected_at != 0 && now - s_disconnected_at >= FALLBACK_AP_GRACE_MS &&
             now >= s_ap_yield_until &&
             !sta_is_associated()) {
@@ -997,7 +1026,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
            只在预置直连模式下开：纯配网模式下没有「目标 SSID」可比对，
            这个任务会白跑满全程（见 scan_diag_task 里的说明）。 */
         if (s_preset_ssid[0] != '\0' && !s_scan_diag_running &&
-            s_retry_count >= SCAN_DIAG_AFTER_FAILS) {
+            !s_scan_diag_done && s_retry_count >= SCAN_DIAG_AFTER_FAILS) {
             s_scan_diag_running = true;
             if (xTaskCreate(scan_diag_task, "scan_diag", 4096, NULL, 4, NULL) != pdPASS) {
                 s_scan_diag_running = false;
@@ -1063,6 +1092,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         s_connected = true;
         s_disconnected_at = 0;
         s_retry_count = 0;
+        s_scan_diag_done = false;   /* 连上了，下一次掉线还能再诊断一轮 */
         s_switching = false;     /* 切换成功，重连任务恢复常态 */
         s_ap_yield_until = 0;    /* 已经连上了，让路窗口没必要留着 */
         s_force_try = false;
