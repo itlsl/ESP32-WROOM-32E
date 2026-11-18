@@ -141,24 +141,6 @@ static const char *page_state_name(void)
 /* 页面样式与脚本（各页面共用）                                          */
 /* ------------------------------------------------------------------ */
 
-/* 基础样式抽成宏由各页面拼接复用，避免每个页面重复几百字节 CSS */
-#define CSS_COMMON \
-    "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}" \
-    "body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI'," \
-    "'PingFang SC','Microsoft YaHei',sans-serif;background:#f2f2f7;color:#1d1d1f}" \
-    ".wrap{max-width:480px;margin:0 auto;padding:28px 20px 40px}" \
-    "h1{font-size:24px;font-weight:600;margin:0 0 6px}" \
-    ".sub{font-size:14px;color:#86868b;margin:0 0 22px}" \
-    ".card{background:#fff;border-radius:14px;overflow:hidden;" \
-    "box-shadow:0 1px 3px rgba(0,0,0,.07)}" \
-    "button{font-family:inherit;font-size:16px;border:0;border-radius:10px;" \
-    "padding:13px 18px;background:#0071e3;color:#fff;width:100%;cursor:pointer}" \
-    "button:active{opacity:.75}" \
-    ".sec{background:#e8e8ed;color:#1d1d1f}" \
-    "input{width:100%;font-family:inherit;font-size:16px;padding:12px 14px;" \
-    "border:1px solid #d2d2d7;border-radius:10px;background:#fff}" \
-    "label{display:block;font-size:13px;color:#86868b;margin:16px 0 6px}"
-
 /* 各页面共用的前端小工具：统一发 POST、统一处理 401、统一转义。
    放在宏里是因为六个页面各写一遍太啰嗦，改一处漏一处更难查。
 
@@ -177,24 +159,320 @@ static const char *page_state_name(void)
 
 /* 密码框右侧的「显示 / 隐藏」按钮 —— 登录页、改密码页、配网页共用。
    密码输入框默认是密文，长密码和特殊字符没法核对，
-   加个眼睛按钮（这里是文字按钮，省掉 SVG 的引号转义）。
-
-   margin:0 必须写死：配网页里输入框外面套着 .apform，
-   而 .apform button{margin-top:10px} 的优先级比 .pw .eye 低 ——
-   那条 margin-top 会作用到这个绝对定位的按钮上，把整个按钮往下推 10px，
-   按钮就跟输入框对不齐了。 */
-#define CSS_PWD \
-    ".pw{position:relative}" \
-    ".pw input{padding-right:56px}" \
-    ".pw .eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);" \
-    "width:46px;height:32px;padding:0;margin:0;font-size:13px;" \
-    "background:transparent;color:#0071e3;border-radius:8px;cursor:pointer}" \
-    ".pw .eye:active{opacity:.6}"
-
+   加个眼睛按钮（这里是文字按钮，省掉 SVG 的引号转义）。 */
 #define JS_PWD \
     "function togglePwd(id,btn){var i=document.getElementById(id);" \
     "var s=(i.type==='password');i.type=s?'text':'password';" \
     "btn.textContent=s?'隐藏':'显示';}"
+
+/* ------------------------------------------------------------------ */
+/* Apple 风格设计系统（试点：登录页 / 仪表盘 / 设置页）                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * 设计依据是仓库根目录的 DESIGN-apple.md（苹果官网的设计语言分析）。
+ *
+ * 落地时做了三处取舍，说明一下免得后面看不懂：
+ *
+ * 1. 只做浅色。设计稿里的明暗交替 tile 是营销站手法，设备控制台要做成
+ *    跟随系统的暗色，等于多一整套配色变量；这里按开发者要求先固定浅色。
+ *
+ * 2. 状态色保留（加热橙 / 达标绿 / 异常红）。规范说「不要第二个品牌色」，
+ *    指的是交互强调色；温控状态是语义色，而且都带文字，不靠颜色单独传达。
+ *    但全部改成平涂 —— 原来的渐变药丸 + 投影是 iOS 风，与规范冲突。
+ *
+ * 3. 阴影只留给产品图。规范里整个系统只有一处阴影，且只给照片。
+ *    所以卡片一律用 1px 发丝边框（#e0e0e0）代替阴影。
+ *
+ * 类名一律 a- 前缀：各页面共用的 .warn / .sec / .card / .pill 这些通用类名
+ * 会被别的页面的样式盖掉（README「关键约束」里记过这个坑），
+ * 所以新样式不碰任何裸类名。
+ */
+#define CSS_APPLE \
+    ":root{" \
+    "--blue:#0066cc;--blue-focus:#0071e3;--blue-tint:#f0f6fd;" \
+    "--ink:#1d1d1f;--ink-80:#333333;--muted:#86868b;--muted-48:#7a7a7a;" \
+    "--canvas:#f5f5f7;--surface:#ffffff;--pearl:#fafafc;" \
+    "--hairline:#e0e0e0;--divider:#f0f0f0;" \
+    "--warm:#b25000;--warm-tint:#fff4e8;--ok:#157347;--ok-tint:#edf7f1;" \
+    "--bad:#b3261e;--bad-tint:#fdeeed;" \
+    "--r-lg:18px;--r-md:11px;--r-sm:8px;--r-pill:9999px;}" \
+    "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}" \
+    "body{margin:0;background:var(--canvas);color:var(--ink);font-family:system-ui," \
+    "-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Microsoft YaHei'," \
+    "'Helvetica Neue',Arial,sans-serif;font-size:17px;line-height:1.47;" \
+    "letter-spacing:-.374px;-webkit-font-smoothing:antialiased}" \
+    /* 顶部黑色 global nav：44px，SF Pro 12px，链接贴右 */ \
+    ".a-nav{background:#000;color:#fff;padding:0 24px;font-size:12px;letter-spacing:-.12px}" \
+    ".a-nav .a-inner{height:44px;max-width:980px;margin:0 auto;display:flex;align-items:center;gap:20px}" \
+    ".a-nav .a-brand{color:#fff;text-decoration:none;opacity:.92;letter-spacing:-.12px}" \
+    ".a-nav .a-right{margin-left:auto;display:flex;align-items:center;gap:18px}" \
+    ".a-nav a{color:#fff;text-decoration:none;opacity:.85;display:inline-flex;align-items:center;gap:5px}" \
+    ".a-nav a:active{opacity:.6}" \
+    ".a-nav svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6;" \
+    "stroke-linecap:round;stroke-linejoin:round}" \
+    /* 磨砂 sub-nav：52px，产品名 + 右侧页签 */ \
+    ".a-subnav{position:sticky;top:0;z-index:30;background:rgba(245,245,247,.8);" \
+    "-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);" \
+    "border-bottom:1px solid rgba(0,0,0,.08);padding:0 24px}" \
+    ".a-subnav .a-inner{max-width:980px;margin:0 auto;min-height:52px;display:flex;" \
+    "align-items:center;gap:12px;flex-wrap:wrap}" \
+    ".a-subnav .a-title{font-size:21px;font-weight:600;letter-spacing:.231px;white-space:nowrap}" \
+    ".a-subnav .a-right{margin-left:auto;display:flex;align-items:center;gap:10px}" \
+    ".a-subnav .a-back{color:var(--ink);opacity:.7;display:inline-flex;align-items:center;margin-right:-4px}" \
+    ".a-subnav .a-back svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;" \
+    "stroke-linecap:round;stroke-linejoin:round}" \
+    /* 分段控件（页签） */ \
+    ".a-tabs{display:inline-flex;padding:2px;background:rgba(0,0,0,.06);border-radius:var(--r-pill)}" \
+    ".a-tab{border:0;background:transparent;font-family:inherit;font-size:14px;font-weight:600;" \
+    "letter-spacing:-.224px;color:var(--ink-80);padding:8px 18px;min-height:36px;" \
+    "border-radius:var(--r-pill);cursor:pointer}" \
+    ".a-tab.on{background:var(--surface);color:var(--ink)}" \
+    /* 容器与卡片：卡片用发丝边框，不用阴影 */ \
+    ".a-wrap{max-width:980px;margin:0 auto;padding:24px 24px 72px}" \
+    ".a-stack{display:flex;flex-direction:column;gap:24px}" \
+    ".a-card{background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-lg);overflow:hidden}" \
+    /* 按钮：主蓝药丸 / 描边药丸 / 深色工具钮 */ \
+    ".a-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-family:inherit;" \
+    "font-size:17px;font-weight:400;line-height:1;letter-spacing:-.374px;color:#fff;background:var(--blue);" \
+    "border:0;border-radius:var(--r-pill);padding:11px 22px;min-height:44px;cursor:pointer;text-decoration:none}" \
+    ".a-btn:active{transform:scale(.95)}" \
+    ".a-btn:focus-visible{outline:2px solid var(--blue-focus);outline-offset:2px}" \
+    ".a-btn[disabled]{opacity:.35;cursor:default}" \
+    ".a-btn.ghost{background:transparent;color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}" \
+    ".a-btn.outline{background:var(--surface);color:var(--ink);box-shadow:inset 0 0 0 1px var(--hairline)}" \
+    ".a-btn.sm{font-size:14px;font-weight:600;letter-spacing:-.224px;padding:8px 15px;" \
+    "min-height:34px;border-radius:var(--r-sm)}" \
+    ".a-btn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;" \
+    "stroke-linecap:round;stroke-linejoin:round}" \
+    /* 表单 */ \
+    ".a-field{width:100%;font-family:inherit;font-size:17px;letter-spacing:-.374px;color:var(--ink);" \
+    "padding:12px 16px;min-height:44px;border:1px solid rgba(0,0,0,.08);border-radius:var(--r-md);" \
+    "background:var(--surface)}" \
+    ".a-field:focus{outline:none;border-color:var(--blue-focus)}" \
+    ".a-label{display:block;font-size:14px;font-weight:600;letter-spacing:-.224px;color:var(--ink-80);margin:0 0 8px}" \
+    ".a-hint{font-size:12px;line-height:1.8;letter-spacing:-.08px;color:var(--muted)}" \
+    /* 列表行 */ \
+    ".a-row{display:flex;align-items:center;gap:14px;padding:16px 20px;border-bottom:1px solid var(--divider);" \
+    "text-decoration:none;color:inherit}" \
+    ".a-row:last-child{border-bottom:0}" \
+    ".a-row .a-ico{width:44px;height:44px;border-radius:12px;flex:none;display:flex;align-items:center;" \
+    "justify-content:center;background:var(--blue-tint);color:var(--blue)}" \
+    ".a-row .a-ico svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.5;" \
+    "stroke-linecap:round;stroke-linejoin:round}" \
+    ".a-row .a-tx{flex:1;min-width:0}" \
+    ".a-row .a-tx b{display:block;font-size:17px;font-weight:600;letter-spacing:-.374px}" \
+    ".a-row .a-tx span{display:block;font-size:14px;font-weight:400;letter-spacing:-.224px;" \
+    "color:var(--muted);margin-top:2px}" \
+    ".a-row .a-chev{flex:none;color:#c7c7cc}" \
+    ".a-row .a-chev svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:2;" \
+    "stroke-linecap:round;stroke-linejoin:round}" \
+    /* 状态药丸：平涂，不描边不投影 */ \
+    ".a-tag{display:inline-flex;align-items:center;justify-content:center;padding:5px 14px;" \
+    "border-radius:var(--r-pill);font-size:14px;font-weight:600;letter-spacing:-.224px;" \
+    "line-height:1.4;white-space:nowrap}" \
+    ".a-tag.warm{background:var(--warm-tint);color:var(--warm)}" \
+    ".a-tag.ok{background:var(--ok-tint);color:var(--ok)}" \
+    ".a-tag.bad{background:var(--bad-tint);color:var(--bad)}" \
+    ".a-tag.mute{background:#f0f0f2;color:var(--muted-48)}" \
+    /* 提示条与错误 */ \
+    ".a-warn{background:#fff8e6;border:1px solid #f4e2b8;border-radius:var(--r-md);color:#8a6d00;" \
+    "font-size:14px;line-height:1.6;padding:12px 16px}" \
+    ".a-warn a{color:#8a6d00}" \
+    ".a-err{color:var(--bad);font-size:14px;line-height:1.6;min-height:20px;margin-top:12px}" \
+    ".a-hide{display:none}" \
+    /* 列表行：温室列表与设置项共用 */ \
+    ".a-zrow{display:flex;align-items:center;gap:16px;padding:16px 20px;border-bottom:1px solid var(--divider)}" \
+    ".a-zrow:last-child{border-bottom:0}" \
+    ".a-zrow .a-zn{font-size:17px;font-weight:600;letter-spacing:-.374px;flex:none;width:104px}" \
+    ".a-zrow .a-zt{flex:1;text-align:right;font-size:28px;font-weight:600;letter-spacing:-.374px}" \
+    ".a-zrow .a-zt.hot{color:var(--warm)}" \
+    ".a-zrow .a-tag{flex:none;min-width:78px}" \
+    ".a-empty{padding:48px 24px;text-align:center;font-size:14px;line-height:1.9;color:var(--muted)}" \
+    ".a-empty a{color:var(--blue);text-decoration:none}" \
+    ".a-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#c7c7cc;margin-right:6px}" \
+    ".a-dot.g{background:var(--ok)}" \
+    /* 步进行：设置页与回差页共用 */ \
+    ".a-mrow{display:flex;align-items:center;gap:12px;padding:16px 20px}" \
+    ".a-mrow .a-tx{flex:1;min-width:0}" \
+    ".a-mrow .a-tx b{display:block;font-size:17px;font-weight:600;letter-spacing:-.374px}" \
+    ".a-mrow .a-tx span{display:block;font-size:14px;letter-spacing:-.224px;color:var(--muted);margin-top:2px}" \
+    ".a-mrow .a-val{font-size:17px;font-weight:600;letter-spacing:-.374px;min-width:64px;text-align:right}" \
+    ".a-stepbtn{width:44px;height:44px;flex:none;border:1px solid var(--hairline);border-radius:50%;" \
+    "background:var(--surface);color:var(--ink);font-family:inherit;font-size:22px;line-height:1;cursor:pointer}" \
+    ".a-stepbtn[disabled]{color:#c7c7cc;opacity:.6}" \
+    "@media(min-width:834px){.a-cols{display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:start}}" \
+    "@media(max-width:833px){.a-subnav .a-title{font-size:19px}}" \
+    "@media(max-width:419px){.a-wrap{padding:16px 16px 56px}}"
+
+/* 仪表盘专用样式 */
+#define CSS_APPLE_DASH \
+    /* 焦点条：目标温度药丸 + 环境温湿度 */ \
+    ".a-focus{display:flex;align-items:center;gap:16px;padding:20px;flex-wrap:wrap}" \
+    ".a-focus .a-tg{display:inline-flex;align-items:baseline;gap:8px;padding:8px 16px;" \
+    "border-radius:var(--r-pill);background:var(--blue-tint);color:var(--blue);font-size:14px;" \
+    "font-weight:600;letter-spacing:-.224px;white-space:nowrap;flex:none}" \
+    ".a-focus .a-tg b{font-size:28px;font-weight:600;letter-spacing:-.374px}" \
+    ".a-focus .a-tg i{font-style:normal;font-size:17px;font-weight:400}" \
+    ".a-focus .a-env{margin-left:auto;display:flex;gap:20px;text-align:right}" \
+    ".a-focus .a-env b{display:block;font-size:17px;font-weight:600;letter-spacing:-.374px}" \
+    ".a-focus .a-env span{display:block;font-size:14px;letter-spacing:-.224px;color:var(--muted);margin-top:2px}" \
+    /* 温室行 */ \
+    /* 温控焦点区：56px 大字 */ \
+    ".a-hero{padding:40px 24px 28px;text-align:center}" \
+    ".a-hero .a-cur{font-size:14px;font-weight:600;letter-spacing:-.224px;color:var(--muted)}" \
+    ".a-hero .a-big{font-size:56px;font-weight:600;line-height:1.07;letter-spacing:-.28px;margin-top:8px}" \
+    ".a-hero .a-big i{font-style:normal;font-size:21px;font-weight:400;color:var(--muted);letter-spacing:.231px}" \
+    ".a-hero .a-cap{font-size:14px;color:var(--muted);margin-top:6px}" \
+    ".a-hero .a-time{font-size:14px;color:#aeaeb2;letter-spacing:-.224px;margin-top:10px}" \
+    ".a-info{display:flex;margin-top:28px;padding-top:18px;border-top:1px solid var(--divider)}" \
+    ".a-info>div{flex:1;text-align:center}" \
+    ".a-info b{display:block;font-size:17px;font-weight:600}" \
+    ".a-info span{display:block;font-size:14px;letter-spacing:-.224px;color:var(--muted);margin-top:2px}" \
+    /* 控制区 */ \
+    ".a-ctrl{display:flex;gap:12px;align-items:stretch;margin-top:20px}" \
+    ".a-ctrl .a-btn{flex:none}" \
+    ".a-step{flex:1;display:flex;align-items:center;justify-content:center;gap:10px}" \
+    ".a-step button{width:44px;height:44px;flex:none;border:1px solid var(--hairline);border-radius:50%;" \
+    "background:var(--surface);color:var(--ink);font-size:22px;line-height:1;cursor:pointer}" \
+    ".a-step button[disabled]{color:#c7c7cc;opacity:.6}" \
+    ".a-step .a-lb{font-size:14px;color:var(--muted);letter-spacing:-.224px;white-space:nowrap}" \
+    ".a-modes{display:flex;gap:12px;margin-top:20px}" \
+    ".a-mode{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 8px;" \
+    "border:1px solid var(--hairline);border-radius:var(--r-md);background:var(--surface);color:var(--muted);" \
+    "font-family:inherit;font-size:14px;font-weight:600;letter-spacing:-.224px;cursor:pointer}" \
+    ".a-mode svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.5;" \
+    "stroke-linecap:round;stroke-linejoin:round}" \
+    ".a-mode span{display:block}" \
+    ".a-mode.on{border-color:var(--blue);color:var(--blue);background:var(--blue-tint)}" \
+    /* 连接状态 */ \
+    ".a-meta{display:flex;flex-wrap:wrap;gap:8px 20px;padding:14px 20px;font-size:14px;" \
+    "letter-spacing:-.224px;color:var(--muted)}" \
+    ".a-dot.g{background:var(--ok)}"
+
+/* 登录页专用样式：白底、无卡片边框 —— 标题在上，表单直接跟下来 */
+#define CSS_APPLE_LOGIN \
+    ".a-login{min-height:100vh;display:flex;align-items:center;justify-content:center;" \
+    "padding:48px 20px;background:var(--surface)}" \
+    ".a-loginbox{width:100%;max-width:400px}" \
+    ".a-loginbox h1{font-size:40px;font-weight:600;line-height:1.1;letter-spacing:-.374px;margin:0 0 6px}" \
+    ".a-loginbox .a-sub{font-size:17px;color:var(--muted);margin:0 0 32px}" \
+    ".a-fieldgroup{margin-bottom:20px}" \
+    ".a-loginbox .a-btn{width:100%}"
+
+/* 子页面共用组件：分段控件、星期药丸、小节标题、状态条、居中页、密码框 */
+#define CSS_APPLE_SUB \
+    /* 分段控件（打开/关闭、每天/自定义） */ \
+    ".a-seg{display:inline-flex;padding:2px;background:rgba(0,0,0,.06);border-radius:var(--r-md)}" \
+    ".a-seg button{border:0;background:transparent;font-family:inherit;font-size:14px;font-weight:600;" \
+    "letter-spacing:-.224px;color:var(--ink-80);padding:8px 18px;min-height:36px;border-radius:9px;" \
+    "cursor:pointer}" \
+    ".a-seg button.on{background:var(--surface);color:var(--ink)}" \
+    /* 星期小药丸 */ \
+    ".a-chip{border:1px solid var(--hairline);background:var(--surface);border-radius:var(--r-pill);" \
+    "padding:0 16px;min-height:36px;font-family:inherit;font-size:14px;font-weight:600;" \
+    "letter-spacing:-.224px;color:var(--ink-80);cursor:pointer}" \
+    ".a-chip.on{border-color:var(--blue);background:var(--blue-tint);color:var(--blue)}" \
+    /* 卡内小节标题 */ \
+    ".a-sect{font-size:14px;font-weight:600;letter-spacing:-.224px;color:var(--muted);padding:18px 20px 8px}" \
+    /* 状态条（已配置 / 保存失败 / 提示） */ \
+    ".a-strip{padding:12px 20px;font-size:14px;letter-spacing:-.224px;border-bottom:1px solid var(--divider);" \
+    "background:var(--ok-tint);color:var(--ok)}" \
+    ".a-strip.bad{background:var(--bad-tint);color:var(--bad)}" \
+    ".a-strip.idle{background:var(--pearl);color:var(--muted)}" \
+    /* 居中页（连接中 / 连接成功） */ \
+    ".a-center{text-align:center;padding:72px 20px 40px}" \
+    ".a-center h1{font-size:40px;font-weight:600;line-height:1.1;letter-spacing:-.374px;margin:0 0 8px}" \
+    ".a-center .a-sub{font-size:17px;color:var(--muted);margin:0 0 24px}" \
+    ".a-spin{width:34px;height:34px;margin:0 auto 24px;border:3px solid #d2d2d7;" \
+    "border-top-color:var(--blue);border-radius:50%;animation:a-sp 1s linear infinite}" \
+    "@keyframes a-sp{to{transform:rotate(360deg)}}" \
+    ".a-ok{width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ok-tint);" \
+    "color:var(--ok);display:flex;align-items:center;justify-content:center}" \
+    ".a-ok svg{width:32px;height:32px;stroke:currentColor;fill:none;stroke-width:2;" \
+    "stroke-linecap:round;stroke-linejoin:round}" \
+    ".a-bar{width:150px;height:3px;background:#e5e5ea;border-radius:2px;margin:28px auto 0;overflow:hidden}" \
+    ".a-bar i{display:block;height:100%;background:var(--blue);width:0;animation:a-fill 3s linear forwards}" \
+    "@keyframes a-fill{to{width:100%}}" \
+    /* 密码框与页脚细则 */ \
+    ".a-pw{position:relative}" \
+    ".a-pw .a-field{padding-right:64px}" \
+    ".a-eye{position:absolute;right:8px;top:50%;transform:translateY(-50%);border:0;background:none;" \
+    "color:var(--blue);font-family:inherit;font-size:14px;font-weight:600;letter-spacing:-.224px;" \
+    "padding:6px 8px;margin:0;min-height:0;cursor:pointer}" \
+    ".a-foot{margin-top:20px;font-size:14px;line-height:1.6;color:var(--muted);letter-spacing:-.224px}" \
+    /* 页内说明文字 */ \
+    ".a-intro{font-size:14px;color:var(--muted);letter-spacing:-.224px;margin:0 0 16px;line-height:1.6}"
+
+/* ------------------------------------------------------------------ */
+/* 内联线性图标（stroke=currentColor，跟随所在容器的文字颜色）            */
+/* ------------------------------------------------------------------ */
+
+#define SVG_GEAR \
+    "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='3'/><path d='M19.4 15a1.65 1.65 0 0 0 .33 1.82" \
+    "l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0" \
+    "v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65" \
+    " 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82" \
+    "l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0" \
+    "v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65" \
+    " 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'/></svg>"
+
+#define SVG_CHEVRON \
+    "<svg viewBox='0 0 24 24'><path d='M9 18l6-6-6-6'/></svg>"
+
+#define SVG_SLIDERS \
+    "<svg viewBox='0 0 24 24'><path d='M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4'/><circle cx='16' cy='6' r='2'/>" \
+    "<circle cx='8' cy='12' r='2'/><circle cx='14' cy='18' r='2'/></svg>"
+
+#define SVG_WIFI \
+    "<svg viewBox='0 0 24 24'><path d='M2 9a15 15 0 0 1 20 0'/><path d='M5 12.5a10 10 0 0 1 14 0'/>" \
+    "<path d='M8.5 16a5.5 5.5 0 0 1 7 0'/><path d='M12 19.5h.01'/></svg>"
+
+#define SVG_LEAF \
+    "<svg viewBox='0 0 24 24'><path d='M4 20c0-7 5-13 16-14-1 11-7 16-13 16H4z'/><path d='M4 20c3-4 6-7 11-9'/></svg>"
+
+#define SVG_WRENCH \
+    "<svg viewBox='0 0 24 24'><path d='M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94" \
+    "l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z'/></svg>"
+
+#define SVG_CLOUD \
+    "<svg viewBox='0 0 24 24'><path d='M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.2 11.2 3.9 3.9 0 0 0 7 19h10.5z'/></svg>"
+
+#define SVG_KEY \
+    "<svg viewBox='0 0 24 24'><circle cx='7.5' cy='15.5' r='4.5'/><path d='M10.7 12.3L21 2'/><path d='M17 6l3 3'/></svg>"
+
+#define SVG_CLOCK \
+    "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='9'/><path d='M12 7v5l3 2'/></svg>"
+
+#define SVG_TARGET \
+    "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='9'/><circle cx='12' cy='12' r='3.5'/></svg>"
+
+#define SVG_SUN \
+    "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='4'/><path d='M12 2v2M12 20v2M4.9 4.9l1.4 1.4" \
+    "M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'/></svg>"
+
+#define SVG_MOON \
+    "<svg viewBox='0 0 24 24'><path d='M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z'/></svg>"
+
+#define SVG_POWER \
+    "<svg viewBox='0 0 24 24'><path d='M12 3v9'/><path d='M18.4 6.6a9 9 0 1 1-12.8 0'/></svg>"
+
+#define SVG_ARROWLEFT \
+    "<svg viewBox='0 0 24 24'><path d='M15 18l-6-6 6-6'/></svg>"
+
+/* 断开网络的 WiFi 图标（配网页「仅本地使用」） */
+#define SVG_OFFLINE \
+    "<svg viewBox='0 0 24 24'><path d='M2 9a15 15 0 0 1 20 0'/><path d='M5 12.5a10 10 0 0 1 14 0'/>" \
+    "<path d='M8.5 16a5.5 5.5 0 0 1 7 0'/><path d='M3 3l18 18'/></svg>"
+
+/* 对勾（连接成功页）。属性用双引号：这段会被拼进 JS 的单引号字符串里 */
+#define SVG_CHECK \
+    "<svg viewBox=\"0 0 24 24\"><path d=\"M20 6L9 17l-5-5\"/></svg>"
+
+/* 锁（配网页的热点行）。同样用双引号，会拼进 JS 字符串 */
+#define SVG_LOCK_JS \
+    "<svg viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/>" \
+    "<path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/></svg>"
 
 /* 长按 BOOT 键的确认框。
  *
@@ -218,18 +496,20 @@ static const char *HTML_FACTORY_RESET =
     "background:rgba(0,0,0,.5);display:none;align-items:center;"
     "justify-content:center;padding:24px}"
     ".frmsk.frshow{display:flex}"
-    ".frbox{width:100%;max-width:360px;background:#fff;border-radius:16px;padding:22px 20px}"
-    ".frbox h2{font-size:18px;margin:0 0 10px;color:#1d1d1f}"
-    ".frbox p{font-size:14px;color:#666;line-height:1.7;margin:0 0 16px}"
+    ".frbox{width:100%;max-width:360px;background:#fff;border:1px solid #e0e0e0;"
+    "border-radius:18px;padding:24px 22px;text-align:center}"
+    ".frbox h2{font-size:17px;font-weight:600;letter-spacing:-.374px;margin:0 0 8px;color:#1d1d1f}"
+    ".frbox p{font-size:14px;color:#86868b;line-height:1.6;margin:0 0 18px}"
     /* 按钮样式必须写全，而且类名要带自己的前缀。
        各页面都定义了 .warn / .sec 这类通用类名：登录页的 .warn 是橙色提示条的
        样式（会把字染成深黄），配网页的 .warn 干脆是 display:none（按钮会消失），
        定时页的 .sec 又带 padding 和 border-bottom。共用类名必被页面样式盖掉。 */
     ".frbox button{display:block;width:100%;margin-top:10px;font-family:inherit;"
-    "font-size:16px;border:0;border-radius:10px;padding:13px 18px;"
-    "background:#0071e3;color:#fff;cursor:pointer}"
-    ".frbox button.frwarn{background:#c0392b;color:#fff}"
-    ".frbox button.frsec{background:#e8e8ed;color:#1d1d1f}"
+    "font-size:17px;letter-spacing:-.374px;border:0;border-radius:9999px;padding:11px 22px;"
+    "min-height:44px;background:#0066cc;color:#fff;cursor:pointer}"
+    ".frbox button:active{transform:scale(.95)}"
+    ".frbox button.frwarn{background:#fff;color:#b3261e;box-shadow:inset 0 0 0 1px #e0e0e0}"
+    ".frbox button.frsec{background:#f0f0f2;color:#1d1d1f}"
     "</style>"
     "<div class=\"frmsk\" id=\"frmsk\"><div class=\"frbox\">"
     "<h2>检测到长按 BOOT 键</h2>"
@@ -266,83 +546,87 @@ static const char *HTML_FACTORY_RESET =
 static const char *PAGE_PROVISION_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>配置网络 - multi_zone_thermo</title><style>" CSS_COMMON CSS_PWD
-    ".top{display:flex;align-items:center;gap:10px;padding:12px 16px;"
-    "border-bottom:1px solid #f0f0f0;background:#fafafc}" \
-    ".top span{flex:1;font-size:13px;color:#86868b}" \
-    ".refresh{width:auto;padding:8px 16px;font-size:14px;background:#0071e3}" \
-    ".refresh[disabled]{background:#c7c7cc}" \
-    ".ap{border-bottom:1px solid #f0f0f0}" \
-    ".ap:last-child{border-bottom:0}" \
-    ".ap.sel{background:#e8f2ff}" \
-    ".aprow{display:flex;align-items:center;gap:12px;padding:13px 16px;"
-    "cursor:pointer}" \
-    ".apform{padding:0 16px 14px 16px}" \
-    ".apform label{margin-top:12px}" \
-    ".apform button{margin-top:10px}" \
-    ".apform .sec{background:#e8e8ed;color:#1d1d1f}" \
-    ".nm{flex:1;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" \
-    ".rs{font-size:13px;color:#86868b}" \
-    ".badge{flex:none;font-size:11px;color:#248a3d;background:#e3f7e9;" \
-    "border-radius:6px;padding:2px 7px}" \
-    ".ap.cur{background:#f1fbf4}" \
-    ".curbox{padding:11px 16px;border-bottom:1px solid #f0f0f0;" \
-    "font-size:14px;color:#248a3d;background:#f1fbf4}" \
-    ".lk{font-size:13px;color:#86868b}" \
-    ".dot{width:8px;height:8px;border-radius:50%;background:#c7c7cc}" \
-    ".dot.g{background:#34c759}" \
-    ".foot{margin-top:18px;font-size:13px;color:#86868b;line-height:1.6}" \
-    ".warn{display:none;margin-bottom:14px;padding:12px 14px;border-radius:10px;"
-    "background:#fff2f0;color:#c0392b;font-size:14px;line-height:1.5}" \
-    /* 使用方式选择：两个可点的条目，卡在配网页最上面 */
-    ".mt{font-size:13px;color:#86868b;padding:14px 16px 0}" \
-    ".useitem{display:flex;align-items:center;gap:12px;padding:14px 16px;"
-    "border-top:1px solid #f0f0f0;cursor:pointer}" \
-    ".useitem:active{background:#f2f2f7}" \
-    ".ui{width:38px;height:38px;border-radius:11px;flex:none;display:flex;"
-    "align-items:center;justify-content:center;font-size:19px;"
-    "background:#e8f2ff;color:#0071e3}" \
-    ".ut{flex:1;min-width:0}" \
-    ".ut b{display:block;font-size:15px;font-weight:600}" \
-    ".ut span{display:block;font-size:12px;color:#86868b;margin-top:3px;line-height:1.5}" \
-    ".err{color:#c0392b;font-size:14px;min-height:20px;margin-top:12px;line-height:1.6}" \
-    "</style></head><body><div class=\"wrap\">"
-    "<div id=\"backtop\" style=\"display:none;margin-bottom:12px\">"
-    "<a href=\"/wifi-cancel\" style=\"font-size:14px;color:#0071e3;text-decoration:none\">"
-    "← 返回设置</a></div>"
-    "<h1>配置网络</h1>"
-    "<p class=\"sub\" id=\"ptitle\">先选这台设备要怎么用</p>"
-    "<div class=\"warn\" id=\"warn\"></div>"
+    "<title>配置网络 - multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_SUB
+    /* 使用方式：两个可点的条目 */
+    ".a-use{display:flex;align-items:center;gap:14px;padding:16px 20px;"
+    "border-top:1px solid var(--divider);cursor:pointer}"
+    ".a-use:active{background:var(--blue-tint)}"
+    ".a-use .a-ico{width:44px;height:44px;border-radius:12px;flex:none;display:flex;"
+    "align-items:center;justify-content:center;background:var(--blue-tint);color:var(--blue)}"
+    ".a-use .a-ico svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.5;"
+    "stroke-linecap:round;stroke-linejoin:round}"
+    ".a-use .a-tx{flex:1;min-width:0}"
+    ".a-use .a-tx b{display:block;font-size:17px;font-weight:600;letter-spacing:-.374px}"
+    ".a-use .a-tx span{display:block;font-size:14px;color:var(--muted);margin-top:2px;"
+    "line-height:1.5;letter-spacing:-.224px}"
+    /* 网络列表卡片的头部 */
+    ".a-top{display:flex;align-items:center;gap:12px;padding:14px 20px;"
+    "border-bottom:1px solid var(--divider)}"
+    ".a-top span{flex:1;font-size:14px;color:var(--muted);letter-spacing:-.224px}"
+    /* 热点行 */
+    ".a-ap{border-bottom:1px solid var(--divider)}"
+    ".a-ap:last-child{border-bottom:0}"
+    ".a-ap.sel{background:var(--blue-tint)}"
+    ".a-aprow{display:flex;align-items:center;gap:12px;padding:14px 20px;cursor:pointer}"
+    ".a-nm{flex:1;font-size:17px;letter-spacing:-.374px;overflow:hidden;text-overflow:ellipsis;"
+    "white-space:nowrap}"
+    ".a-rs{font-size:14px;color:var(--muted);letter-spacing:-.224px}"
+    ".a-lock{flex:none;color:var(--muted);display:inline-flex}"
+    ".a-lock svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.6;"
+    "stroke-linecap:round;stroke-linejoin:round}"
+    ".a-badge{flex:none;font-size:12px;color:var(--ok);background:var(--ok-tint);"
+    "border-radius:var(--r-pill);padding:3px 10px;letter-spacing:-.08px}"
+    /* 选中某个热点后展开的密码表单 */
+    ".a-apform{padding:0 20px 18px}"
+    ".a-apform .a-field{margin-bottom:14px}"
+    ".a-apform .a-btn+.a-btn{margin-top:10px}"
+    /* 当前连接条 */
+    ".a-curbox{padding:12px 20px;border-bottom:1px solid var(--divider);font-size:14px;"
+    "color:var(--ok);background:var(--ok-tint);display:flex;align-items:center;gap:8px;"
+    "letter-spacing:-.224px}"
+    ".a-backlink{display:block;padding:14px 20px;font-size:14px;color:var(--blue);"
+    "text-decoration:none;letter-spacing:-.224px}"
+    "</style></head><body>"
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "</div></nav>"
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<a class=\"a-back\" href=\"/wifi-cancel\" id=\"backtop\" style=\"display:none\" aria-label=\"返回设置\">"
+    SVG_ARROWLEFT "</a>"
+    "<span class=\"a-title\" id=\"ptitle\">配置网络</span>"
+    "</div></div>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<div class=\"a-warn\" id=\"warn\" style=\"display:none\"></div>"
     /* 已经在本地模式时给出说明：切换使用方式只发生在配网页，
        此刻用户看到的就是「当前是本地模式，要联网就往下选网络」。 */
-    "<div class=\"warn\" id=\"lmode\" style=\"display:none\">"
+    "<div class=\"a-warn\" id=\"lmode\" style=\"display:none\">"
     "当前是本地模式（不联网）。选「连接路由器」并填写密码即可联网。</div>"
     /* 使用方式：联网是首选，放第一张；仅本地是备选，放第二张。
        两张卡片是并列的入口，不做成互斥的标签页 ——
        用户可能先看联网那栏，回头又改主意要本地。 */
-    "<div class=\"card\" id=\"modecard\" style=\"margin-bottom:14px\">"
-    "<div class=\"mt\">使用方式</div>"
-    "<div class=\"useitem\" id=\"uNet\"><div class=\"ui\">📶</div>"
-    "<div class=\"ut\"><b>连接路由器（联网使用）</b>"
+    "<div class=\"a-card\" id=\"modecard\">"
+    "<div class=\"a-sect\">使用方式</div>"
+    "<div class=\"a-use\" id=\"uNet\"><div class=\"a-ico\">" SVG_WIFI "</div>"
+    "<div class=\"a-tx\"><b>连接路由器（联网使用）</b>"
     "<span>连上路由器后用设备屏幕上的 IP 访问；小程序与定时功能需要联网</span>"
     "</div></div>"
-    "<div class=\"useitem\" id=\"uLocal\"><div class=\"ui\">📴</div>"
-    "<div class=\"ut\"><b>仅本地使用（不联网）</b>"
+    "<div class=\"a-use\" id=\"uLocal\"><div class=\"a-ico\">" SVG_OFFLINE "</div>"
+    "<div class=\"a-tx\"><b>仅本地使用（不联网）</b>"
     "<span>设备只开自己的热点，手机连上后输入管理密码就能控温，不需要路由器</span>"
     "</div></div></div>"
     /* 网络列表：点「连接路由器」才展开 */
-    "<div class=\"card\" id=\"netcard\" style=\"display:none\">"
-    "<div class=\"top\"><span id=\"cnt\">正在扫描附近网络…</span>"
-    "<button class=\"refresh\" id=\"rf\">刷新</button></div>"
-    "<div class=\"curbox\" id=\"curbox\" style=\"display:none\">"
-    "<span class=\"dot g\"></span>当前连接：<span id=\"curssid\">--</span></div>"
-    "<div id=\"list\"><div class=\"ap\"><div class=\"aprow\">"
-    "<span class=\"nm\">正在扫描附近网络…</span></div></div></div>"
-    "<div class=\"lk\" id=\"backmode\" style=\"display:none;padding:12px 16px\">"
-    "<a href=\"#\" onclick=\"backToMode();return false;\">‹ 返回使用方式选择</a></div></div>"
-    "<p class=\"foot\">也可使用 Espressif App 通过蓝牙 (BLE) 配网。<br>"
+    "<div class=\"a-card\" id=\"netcard\" style=\"display:none\">"
+    "<div class=\"a-top\"><span id=\"cnt\">正在扫描附近网络…</span>"
+    "<button class=\"a-btn sm\" id=\"rf\">刷新</button></div>"
+    "<div class=\"a-curbox\" id=\"curbox\" style=\"display:none\">"
+    "<span class=\"a-dot g\"></span>当前连接：<span id=\"curssid\">--</span></div>"
+    "<div id=\"list\"><div class=\"a-ap\"><div class=\"a-aprow\">"
+    "<span class=\"a-nm\">正在扫描附近网络…</span></div></div></div>"
+    "<a class=\"a-backlink\" id=\"backmode\" style=\"display:none\" href=\"#\" "
+    "onclick=\"backToMode();return false;\">‹ 返回使用方式选择</a></div>"
+    "<p class=\"a-foot\">也可使用 Espressif App 通过蓝牙 (BLE) 配网。<br>"
     "配网热点：multi-zone-thermo &nbsp; 地址：" WIFI_PROV_AP_IP "</p>"
-    "</div><script>" JS_PWD
+    "</div></div><script>" JS_PWD
     /* 从设置页进来的「WiFi 配置」（/wifi-setup）只负责换网络，
        不再问一次「本地还是联网」—— 使用方式已经在配网阶段定过了。
        这个选择只在首次配网（/）与本地模式（/setup）时出现。 */
@@ -376,7 +660,7 @@ static const char *PAGE_PROVISION_HTML =
     "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
     "if(d&&d.local){"
     "document.getElementById('lmode').style.display='block';"
-    "document.getElementById('uLocal').querySelector('.ut b')"
+    "document.getElementById('uLocal').querySelector('.a-tx b')"
     ".textContent='仅本地使用（当前使用方式）';}});"
     "function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\"/g,'&quot;');}"
     "function setCur(s){curSsid=s;var b=document.getElementById('curbox');"
@@ -387,29 +671,29 @@ static const char *PAGE_PROVISION_HTML =
     /* 已保存但当前没连着（本地模式 / 刚断网）：单独标一下，
        它仍然给「连接」按钮，不能当成「已连接」给「断开连接」。 */
     "var isSaved=(!isCur&&savedSsid&&a.ssid===savedSsid);"
-    "h+='<div class=\"ap'+(i===sel?' sel':'')+(isCur?' cur':'')+'\" data-i=\"'+i+'\">';"
-    "h+='<div class=\"aprow\"><span class=\"dot'+(a.secure?'':' g')+'\"></span>';"
-    "h+='<span class=\"nm\">'+esc(a.ssid)+'</span>';"
-    "if(isCur){h+='<span class=\"badge\">已连接</span>';}"
-    "else if(isSaved){h+='<span class=\"badge\">已保存</span>';}"
-    "h+='<span class=\"lk\">'+(a.secure?'🔒':'')+'</span>';"
-    "h+='<span class=\"rs\">'+a.rssi+' dBm</span></div>';"
-    "if(i===sel){h+='<div class=\"apform\">';"
-    "h+='<label>WiFi 密码</label>';"
-    "h+='<div class=\"pw\"><input id=\"pw\" type=\"password\" value=\"'+esc(pwVal)+'\" placeholder=\"'+((isCur||isSaved)?'已保存的密码':'若加密网络请输入密码')+'\" autocomplete=\"off\">';"
-    "h+='<button type=\"button\" class=\"eye\" id=\"eye\" aria-label=\"显示密码\">显示</button></div>';"
+    "h+='<div class=\"a-ap'+(i===sel?' sel':'')+'\" data-i=\"'+i+'\">';"
+    "h+='<div class=\"a-aprow\"><span class=\"a-dot'+(a.secure?'':' g')+'\"></span>';"
+    "h+='<span class=\"a-nm\">'+esc(a.ssid)+'</span>';"
+    "if(isCur){h+='<span class=\"a-badge\">已连接</span>';}"
+    "else if(isSaved){h+='<span class=\"a-badge\">已保存</span>';}"
+    "h+='<span class=\"a-lock\">'+(a.secure?'" SVG_LOCK_JS "':'')+'</span>';"
+    "h+='<span class=\"a-rs\">'+a.rssi+' dBm</span></div>';"
+    "if(i===sel){h+='<div class=\"a-apform\">';"
+    "h+='<label class=\"a-label\">WiFi 密码</label>';"
+    "h+='<div class=\"a-pw\"><input class=\"a-field\" id=\"pw\" type=\"password\" value=\"'+esc(pwVal)+'\" placeholder=\"'+((isCur||isSaved)?'已保存的密码':'若加密网络请输入密码')+'\" autocomplete=\"off\">';"
+    "h+='<button type=\"button\" class=\"a-eye\" id=\"eye\" aria-label=\"显示密码\">显示</button></div>';"
     /* 已经连着的那个网络：给「断开连接」，不给「连接」——
        再点一次连接只是把同样的凭据重连一遍，没有意义。 */
-    "if(isCur){h+='<button id=\"disc\">断开连接</button>';}"
-    "else{h+='<button id=\"go\">连接</button>';}"
-    "h+='<button id=\"back\" class=\"sec\">取消</button></div>';}"
+    "if(isCur){h+='<button class=\"a-btn\" id=\"disc\">断开连接</button>';}"
+    "else{h+='<button class=\"a-btn\" id=\"go\">连接</button>';}"
+    "h+='<button class=\"a-btn outline\" id=\"back\">取消</button></div>';}"
     "h+='</div>';}"
-    "if(!list.length){h='<div class=\"ap\"><div class=\"aprow\"><span class=\"nm\" style=\"color:#86868b\">'+(scanning?'正在扫描附近网络…':'未扫描到无线网络，点击右上角刷新重试')+'</span></div></div>';}"
+    "if(!list.length){h='<div class=\"a-ap\"><div class=\"a-aprow\"><span class=\"a-nm\" style=\"color:#86868b\">'+(scanning?'正在扫描附近网络…':'未扫描到无线网络，点击右上角刷新重试')+'</span></div></div>';}"
     "document.getElementById('list').innerHTML=h;"
     "document.getElementById('cnt').textContent=list.length?('共 '+list.length+' 个网络'):''; "
-    "var rows=document.querySelectorAll('.ap');"
+    "var rows=document.querySelectorAll('.a-ap');"
     "for(var k=0;k<rows.length;k++){(function(el){el.onclick=function(ev){"
-    "if(ev.target.closest('.apform'))return;"
+    "if(ev.target.closest('.a-apform'))return;"
     "var i=parseInt(el.getAttribute('data-i'),10);"
     "if(isNaN(i)||i>=list.length)return;"
     "if(i!==sel)pwVal='';sel=i;selSsid=list[i].ssid;"
@@ -435,7 +719,7 @@ static const char *PAGE_PROVISION_HTML =
     "disc.disabled=true;disc.textContent='正在断开…';"
     "fetch('/api/wifi/disconnect',{method:'POST'}).then(function(r){return r.json();})"
     ".then(function(d){var w=document.getElementById('warn');w.style.display='block';"
-    "w.style.background='#fff8e1';w.style.color='#8a6d00';"
+    "w.style.background='#fff8e6';w.style.color='#8a6d00';"
     "w.textContent='已断开连接。手机请改连设备热点 multi-zone-thermo（" WIFI_PROV_AP_IP "）重新配网。';})"
     ".catch(function(){disc.disabled=false;disc.textContent='断开连接';});};}"
     "var back=document.getElementById('back');"
@@ -450,7 +734,7 @@ static const char *PAGE_PROVISION_HTML =
        所以这里不能再跳转（跳过去也刷不出来）。改成就地提示，
        让用户把手机连回自己的路由器，新 IP 看设备屏幕。 */
     "var w=document.getElementById('warn');w.style.display='block';"
-    "w.style.background='#fff8e1';w.style.color='#8a6d00';"
+    "w.style.background='#fff8e6';w.style.color='#8a6d00';"
     "w.textContent='正在切换到新网络，手机会断开与设备热点的连接。'+"
     "'请把手机连回你自己的路由器，设备连上后屏幕上会显示新的 IP 地址。'+"
     "'若切换失败，30 秒后设备会重新开启热点 multi-zone-thermo，可在 " WIFI_PROV_AP_IP " 重新配置。';"
@@ -465,12 +749,12 @@ static const char *PAGE_PROVISION_HTML =
     "draw();btn.disabled=false;btn.textContent='刷新';}).catch(function(){"
     "scanning=false;"
     "document.getElementById('cnt').textContent='扫描失败';"
-    "document.getElementById('list').innerHTML='<div class=\"ap\"><div class=\"aprow\"><span class=\"nm\" style=\"color:#86868b\">扫描失败，点击右上角刷新重试</span></div></div>';"
+    "document.getElementById('list').innerHTML='<div class=\"a-ap\"><div class=\"a-aprow\"><span class=\"a-nm\" style=\"color:#86868b\">扫描失败，点击右上角刷新重试</span></div></div>';"
     "btn.disabled=false;btn.textContent='刷新';});}"
     "poll();}"
     "document.getElementById('rf').onclick=scan;"
     "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
-    "if(d.connected){document.getElementById('backtop').style.display='block';}"
+    "if(d.connected){document.getElementById('backtop').style.display='inline-flex';}"
     "if(d.connected&&d.ssid){setCur(d.ssid);}"
     /* 没连着的时候（本地模式 / 刚断网）也把「上次保存的那个网络」标出来，
        点它就能自动预填已存的密码 —— 否则用户得靠手打，打错就是 reason=15。
@@ -491,24 +775,16 @@ static const char *PAGE_CONNECTING_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
     "<meta http-equiv=\"refresh\" content=\"3\">"
-    "<title>正在连接</title><style>" CSS_COMMON
-    ".center{text-align:center;padding:60px 20px 30px}"
-    ".spin{width:34px;height:34px;margin:0 auto 22px;border:3px solid #d2d2d7;"
-    "border-top-color:#0071e3;border-radius:50%;animation:sp 1s linear infinite}"
-    "@keyframes sp{to{transform:rotate(360deg)}}"
-    ".err{margin-top:20px;font-size:14px;color:#c0392b;line-height:1.6}"
-    ".tip{margin-top:24px;font-size:13px;color:#86868b;line-height:1.7}"
-    ".lk{display:inline-block;margin-top:18px;font-size:14px;color:#0071e3;"
-    "text-decoration:none}"
-    "</style></head><body><div class=\"wrap\"><div class=\"center\">"
-    "<div class=\"spin\"></div>"
+    "<title>正在连接</title><style>" CSS_APPLE CSS_APPLE_SUB
+    "</style></head><body><div class=\"a-center\">"
+    "<div class=\"a-spin\"></div>"
     "<h1>正在连接网络</h1>"
-    "<p class=\"sub\">请稍候，正在与路由器握手…</p>"
-    "<p class=\"err\" id=\"e\"></p>"
-    "<p class=\"tip\">设备连上路由器后会关闭热点，手机会断开与设备的连接。<br>"
+    "<p class=\"a-sub\">请稍候，正在与路由器握手…</p>"
+    "<p class=\"a-err\" id=\"e\"></p>"
+    "<p class=\"a-intro\">设备连上路由器后会关闭热点，手机会断开与设备的连接。<br>"
     "请把手机连回路由器，用设备屏幕上显示的新 IP 访问。</p>"
-    "<a class=\"lk\" href=\"/wifi-setup\">连不上？重新选择网络</a>"
-    "</div></div><script>"
+    "<a class=\"a-btn ghost\" href=\"/wifi-setup\">连不上？重新选择网络</a>"
+    "</div><script>"
     "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
     "if(d.error&&d.error!=='无'){document.getElementById('e').textContent=d.error;}"
     "});"
@@ -521,20 +797,14 @@ static const char *PAGE_CONNECTING_HTML =
 static const char *PAGE_SUCCESS_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>连接成功</title><style>" CSS_COMMON
-    ".center{text-align:center;padding:76px 20px}"
-    ".ok{width:64px;height:64px;margin:0 auto 22px;border-radius:50%;"
-    "background:#34c759;color:#fff;font-size:36px;line-height:64px}"
-    ".bar{width:150px;height:3px;background:#e5e5ea;border-radius:2px;margin:26px auto 0;overflow:hidden}"
-    ".bar i{display:block;height:100%;background:#0071e3;width:0;animation:fill 3s linear forwards}"
-    "@keyframes fill{to{width:100%}}"
-    "</style></head><body><div class=\"wrap\"><div class=\"center\">"
-    "<div class=\"ok\">✓</div>"
+    "<title>连接成功</title><style>" CSS_APPLE CSS_APPLE_SUB
+    "</style></head><body><div class=\"a-center\">"
+    "<div class=\"a-ok\">" SVG_CHECK "</div>"
     "<h1>网络连接成功</h1>"
-    "<p class=\"sub\" id=\"ip\"></p>"
-    "<p class=\"sub\">3 秒后自动进入控制面板…</p>"
-    "<div class=\"bar\"><i></i></div>"
-    "</div></div><script>"
+    "<p class=\"a-sub\" id=\"ip\"></p>"
+    "<p class=\"a-sub\">3 秒后自动进入控制面板…</p>"
+    "<div class=\"a-bar\"><i></i></div>"
+    "</div><script>"
     "fetch('/api/status').then(function(r){return r.json();}).then(function(d){"
     "document.getElementById('ip').textContent='IP 地址：'+d.ip;});"
     "setTimeout(function(){location.href='/';},3000);"
@@ -553,166 +823,85 @@ static const char *PAGE_SUCCESS_HTML =
 static const char *PAGE_DASHBOARD_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>multi_zone_thermo</title><style>" CSS_COMMON
-    ".tabs{display:flex;gap:8px;margin-bottom:16px}"
-    ".tabs button{flex:1;background:#e8e8ed;color:#1d1d1f;font-size:15px;padding:10px}"
-    ".tabs button.on{background:#0071e3;color:#fff}"
-    ".hide{display:none}"
-    ".z{padding:16px;border-bottom:1px solid #f0f0f0;display:flex;"
-    "align-items:center;gap:14px}" \
-    ".z:last-child{border-bottom:0}" \
-    ".zn{width:74px;font-size:15px}" \
-    ".tg{display:inline-flex;align-items:baseline;gap:6px;padding:5px 14px;"
-    "border-radius:999px;white-space:nowrap;"
-    "background:linear-gradient(135deg,#ffb340 0%,#ff6a00 45%,#ff2d55 100%);"
-    "box-shadow:0 4px 14px rgba(255,80,20,.38);color:#fff;font-weight:600;font-size:13px}"
-    ".tg b{font-size:30px;font-weight:800;letter-spacing:.5px;line-height:1}"
-    ".tg em{font-style:normal;font-size:16px;opacity:.92}" \
-    ".zh{display:inline-block;padding:3px 12px;border-radius:999px;"
-    "background:linear-gradient(135deg,#ff9f0a,#ff2d55);color:#fff;"
-    "font-size:20px;font-weight:800;letter-spacing:1px;line-height:1.3;"
-    "box-shadow:0 3px 10px rgba(255,45,85,.32)}" \
-    ".zb{display:inline-block;padding:3px 12px;border-radius:999px;"
-    "background:#e8f2ff;color:#0071e3;"
-    "font-size:20px;font-weight:700;letter-spacing:1px;line-height:1.3}" \
-    ".ze{display:inline-block;padding:3px 12px;border-radius:999px;"
-    "background:#fff1f0;border:1px solid #ffccc7;color:#cf1322;"
-    "font-size:20px;font-weight:700;letter-spacing:1px;line-height:1.3}" \
-    ".zt{flex:1;font-size:30px;font-weight:600;color:#0071e3}" \
-    ".zt.hot{color:#ff2d55}" \
-    /* 环境温湿度（SHT4x）：贴在实时数据卡片底部，跟着实时数据页签一起显隐 */
-    ".env{display:flex;border-top:1px solid #f0f0f0;padding:14px 16px}" \
-    ".env>div{flex:1;text-align:center}" \
-    ".env b{display:block;font-size:24px;font-weight:700;color:#0071e3}" \
-    ".env span{display:block;font-size:12px;color:#86868b;margin-top:4px}" \
-    ".cfg{padding:24px 18px;text-align:center}"
-    ".cst{font-size:26px;font-weight:800;color:#1d1d1f}"
-    ".cbig{font-size:78px;font-weight:800;color:#0071e3;line-height:1.05;"
-    "margin-top:4px;letter-spacing:-2px}"
-    ".cbig i{font-style:normal;font-size:26px;font-weight:700;color:#8e8e93;"
-    "margin-left:4px;letter-spacing:0}"
-    ".clab{font-size:14px;color:#86868b;margin-top:2px}"
-    ".ctime{font-size:12px;color:#c7c7cc;margin-top:10px}"
-    ".cinfo{display:flex;border:1px solid #e5e5ea;border-radius:14px;"
-    "margin-top:18px;padding:14px 0}"
-    ".cinfo>div{flex:1}"
-    ".cinfo b{display:block;font-size:17px;color:#1d1d1f}"
-    ".cinfo span{display:block;font-size:12px;color:#86868b;margin-top:4px}"
-    ".cbtns{display:flex;gap:12px;margin-top:18px;align-items:stretch}"
-    ".cbtns>button{flex:1;width:auto;border-radius:16px;font-size:16px;"
-    "padding:14px 8px;background:#f2f2f7;color:#1d1d1f}"
-    ".cbtns>button.pw{background:#fff;border:1px solid #e2e2e7}"
-    ".cbtns>button.pw.on{background:#ff9f0a;border-color:#ff9f0a;color:#fff}"
-    ".ctmp{flex:1;display:flex;align-items:center;justify-content:space-between;"
-    "background:#f2f2f7;border-radius:16px;padding:2px 6px}"
-    ".ctmp button{width:auto;background:none;color:#1d1d1f;font-size:26px;"
-    "line-height:1;padding:8px 16px;border-radius:12px}"
-    ".ctmp button[disabled]{color:#c7c7cc}"
-    ".ctmp span{font-size:15px;color:#86868b}"
-    ".cmodes{display:flex;justify-content:space-around;margin-top:22px}"
-    ".cm{text-align:center;font-size:13px;color:#86868b;cursor:pointer}"
-    ".cm .ci{width:54px;height:54px;border-radius:50%;background:#f2f2f7;"
-    "color:#8e8e93;display:flex;align-items:center;justify-content:center;"
-    "font-size:22px;margin:0 auto 6px}"
-    ".cm.on{color:#0071e3;font-weight:600}"
-    ".cm.on .ci{background:#a9c0e6;color:#fff}" \
-    /* 定时设置入口：与设置页「最高温度」那一行同款（.mrow） */
-    ".mrow{display:flex;align-items:center;gap:12px;padding:16px}" \
-    ".mrow .lb{flex:1;min-width:0}" \
-    ".mrow .lb b{display:block;font-size:16px;font-weight:600}" \
-    ".mrow .lb span{display:block;font-size:13px;color:#86868b;margin-top:3px}" \
-    ".mrow .ar{color:#c7c7cc;font-size:20px}" \
-    ".tlink{text-decoration:none;color:inherit}" \
-    ".tlink:active{background:#f2f2f7}" \
-    ".tlink .ti{width:36px;height:36px;border-radius:11px;flex:none;display:flex;"
-    "align-items:center;justify-content:center;font-size:18px;"
-    "background:linear-gradient(135deg,#eaf3ff,#d3e6ff);"
-    "box-shadow:0 2px 5px rgba(0,113,227,.20)}" \
-    ".meta{padding:14px 16px;font-size:13px;color:#86868b;line-height:1.9}" \
-    /* 一路温室都没启用时占住实时数据卡片的位置，引导用户去设置里勾选 */
-    ".empty{padding:36px 18px;text-align:center;font-size:14px;color:#86868b;line-height:2.1}" \
-    ".empty a{color:#0071e3;text-decoration:none}" \
-    ".dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:#c7c7cc}" \
-    ".dot.g{background:#34c759}" \
-    ".head{display:flex;align-items:center;justify-content:space-between;gap:12px}" \
-    ".headl{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}" \
-    ".head h1{margin-bottom:0}" \
-    /* 还在用初始口令时的提醒条 */
-    ".pwarn{margin-bottom:14px;padding:11px 14px;border-radius:10px;"
-    "background:#fff8e1;color:#8a6d00;font-size:13px;line-height:1.6}" \
-    ".pwarn a{color:#8a6d00}" \
-    ".gear{flex:none;width:40px;height:40px;padding:0;border-radius:50%;" \
-    "background:#e8e8ed;color:#1d1d1f;font-size:19px;line-height:40px;"
-    "font-variant-emoji:text;text-align:center}"
-    "</style></head><body><div class=\"wrap\">"
-    "<div class=\"head\"><div class=\"headl\"><h1>多温区温控</h1>"
-    "<span class=\"tg\" id=\"tg\">目标温度 <b>--</b> <em>℃</em></span>"
-    "</div>"
-    "<button id=\"sw\" class=\"gear\" title=\"切换 WiFi\" aria-label=\"切换 WiFi\">⚙︎</button></div>"
-    "<p class=\"sub\">multi_zone_thermo</p>"
-    "<div class=\"pwarn\" id=\"pw\" style=\"display:none\">"
+    "<title>multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_DASH
+    "</style></head><body>"
+    /* 黑色 global nav：44px，右侧设置与退出 */
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "<div class=\"a-right\">"
+    "<a id=\"sw\" href=\"/settings\" aria-label=\"设置\">" SVG_GEAR "</a>"
+    "</div></div></nav>"
+    /* 磨砂 sub-nav：页面名 + 页签分段控件 */
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<span class=\"a-title\">多温区温控</span>"
+    "<div class=\"a-right\"><div class=\"a-tabs\">"
+    "<button class=\"a-tab on\" id=\"t1\" onclick=\"tab('d')\">实时数据</button>"
+    "<button class=\"a-tab\" id=\"t2\" onclick=\"tab('c')\">温室配置</button>"
+    "</div></div></div></div>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<div class=\"a-warn\" id=\"pw\" style=\"display:none\">"
     "还在使用初始密码 123456，<a href=\"/password\">点这里改掉</a></div>"
     /* 本地模式提示：设备不联网，小程序与定时都用不了，得说清楚 */
-    "<div class=\"pwarn\" id=\"lwarn\" style=\"display:none\">"
+    "<div class=\"a-warn\" id=\"lwarn\" style=\"display:none\">"
     "本地模式：设备不连接路由器，只能通过设备热点访问。"
     "小程序和定时功能需要联网，当前不可用。"
     "<a href=\"/setup\">点这里连接路由器</a></div>"
-    "<div class=\"tabs\">"
-    "<button id=\"t1\" class=\"on\" onclick=\"tab('d')\">实时数据</button>"
-    "<button id=\"t2\" onclick=\"tab('c')\">温室配置</button>"
-    "</div>"
-    "<div class=\"card\" id=\"vd\">"
+    /* 实时数据：焦点条（目标温度 + 环境温湿度）+ 温室列表 */
+    "<div class=\"a-card\" id=\"vd\">"
+    "<div class=\"a-focus\">"
+    "<span class=\"a-tg\" id=\"tg\">目标温度 <b>--</b> <i>℃</i></span>"
+    "<div class=\"a-env\">"
+    "<div><b id=\"envT\">--</b><span>环境温度</span></div>"
+    "<div><b id=\"envH\">--</b><span>环境湿度</span></div>"
+    "</div></div>"
     "<div id=\"zones\"></div>"
-    "<div class=\"env\">"
-    "<div><b id=\"envT\">--</b><span>环境温度 (℃)</span></div>"
-    "<div><b id=\"envH\">--</b><span>环境湿度 (%RH)</span></div>"
     "</div>"
-    "</div>"
-    "<div class=\"card hide\" id=\"vc\"><div class=\"cfg\">"
-    "<div class=\"cst\" id=\"cst\">--</div>"
-    "<div class=\"cbig\"><span id=\"ctg\">--</span><i>℃</i></div>"
-    "<div class=\"clab\">目标温度 (℃)</div>"
-    "<div class=\"ctime\" id=\"ctm\">--</div>"
-    "<div class=\"cinfo\">"
+    /* 温室配置：温控焦点区 */
+    "<div class=\"a-card a-hide\" id=\"vc\"><div class=\"a-hero\">"
+    "<div class=\"a-cur\" id=\"cst\">--</div>"
+    "<div class=\"a-big\"><span id=\"ctg\">--</span><i>℃</i></div>"
+    "<div class=\"a-cap\">目标温度</div>"
+    "<div class=\"a-time\" id=\"ctm\">--</div>"
+    "<div class=\"a-info\">"
     "<div><b id=\"cmo\">--</b><span>模式</span></div>"
     "<div><b id=\"cpw\">--</b><span>电源</span></div>"
     "<div><b id=\"csh\">--</b><span>状态</span></div>"
     "</div>"
-    "<div class=\"cbtns\">"
-    "<button class=\"pw\" id=\"cpow\" onclick=\"tpower()\">⏻ 开关</button>"
-    "<div class=\"ctmp\"><button onclick=\"tstep(-1)\">−</button>"
-    "<span>温度</span><button id=\"tup\" onclick=\"tstep(1)\">+</button></div>"
+    "<div class=\"a-ctrl\">"
+    "<button class=\"a-btn outline\" id=\"cpow\" onclick=\"tpower()\">"
+    "<span>" SVG_POWER "</span><span id=\"cpowt\">开关</span></button>"
+    "<div class=\"a-step\"><button onclick=\"tstep(-1)\">−</button>"
+    "<span class=\"a-lb\">温度</span><button id=\"tup\" onclick=\"tstep(1)\">+</button></div>"
     "</div>"
-    "<div class=\"cmodes\">"
-    "<div class=\"cm\" id=\"m0\" onclick=\"setmode(0)\"><div class=\"ci\">◉</div>自动</div>"
-    "<div class=\"cm\" id=\"m3\" onclick=\"setmode(3)\"><div class=\"ci\">☀</div>制热</div>"
-    "<div class=\"cm\" id=\"m5\" onclick=\"setmode(5)\"><div class=\"ci\">◐</div>节能</div>"
+    "<div class=\"a-modes\">"
+    "<button class=\"a-mode\" id=\"m0\" onclick=\"setmode(0)\">" SVG_TARGET "<span>自动</span></button>"
+    "<button class=\"a-mode\" id=\"m3\" onclick=\"setmode(3)\">" SVG_SUN "<span>制热</span></button>"
+    "<button class=\"a-mode\" id=\"m5\" onclick=\"setmode(5)\">" SVG_MOON "<span>节能</span></button>"
     "</div>"
-    "</div>"
-    "</div>"
-    /* 定时设置入口：独立成一张卡，只在「温室配置」页签里出现 */
-    "<div class=\"card hide\" id=\"vt\" style=\"margin-top:14px\">"
-    "<a class=\"mrow tlink\" href=\"/timer\">"
-    "<div class=\"ti\">⏰</div>"
-    "<div class=\"lb\"><b>定时设置</b><span>到点自动开关整机温控</span></div>"
-    "<div class=\"ar\">›</div></a></div>"
-    "<div class=\"card\" style=\"margin-top:14px\"><div class=\"meta\">"
-    "<div><span class=\"dot g\" id=\"dw\"></span>WiFi <span id=\"mw\">--</span></div>"
-    "<div><span class=\"dot\" id=\"dm\"></span>MQTT <span id=\"mm\">--</span></div>"
-    "<div>IP <span id=\"mi\">--</span></div>"
     "</div></div>"
-    "</div><script>" JS_HELPERS
+    /* 定时设置入口：只在「温室配置」页签里出现 */
+    "<div class=\"a-card a-hide\" id=\"vt\">"
+    "<a class=\"a-row\" href=\"/timer\">"
+    "<span class=\"a-ico\">" SVG_CLOCK "</span>"
+    "<span class=\"a-tx\"><b>定时设置</b><span>到点自动开关整机温控</span></span>"
+    "<span class=\"a-chev\">" SVG_CHEVRON "</span></a></div>"
+    /* 连接状态 */
+    "<div class=\"a-card\"><div class=\"a-meta\">"
+    "<span><span class=\"a-dot g\" id=\"dw\"></span>WiFi <span id=\"mw\">--</span></span>"
+    "<span><span class=\"a-dot\" id=\"dm\"></span>MQTT <span id=\"mm\">--</span></span>"
+    "<span>IP <span id=\"mi\">--</span></span>"
+    "</div></div>"
+    "</div></div><script>" JS_HELPERS
     "var cur={};"
     "var MODES={0:'自动',2:'制冷',3:'制热',4:'通风',5:'节能'};"
     "function tab(k){"
     /* 只能切 hide，不能把 card 一起抹掉：className 是整体赋值，
-       写成 '' 会把卡片的白底/圆角/阴影一并去掉，
-       温室配置和定时设置入口就变成灰底上的裸文字，看着像不可点。 */
-    "document.getElementById('vd').className=k==='d'?'card':'card hide';"
-    "document.getElementById('vc').className=k==='c'?'card':'card hide';"
-    "document.getElementById('vt').className=k==='c'?'card':'card hide';"
-    "document.getElementById('t1').className=(k==='d'?'on':'');"
-    "document.getElementById('t2').className=(k==='c'?'on':'');"
+       写成 '' 会把卡片的白底/圆角/边框一并去掉，页面看着像散架。 */
+    "document.getElementById('vd').className=k==='d'?'a-card':'a-card a-hide';"
+    "document.getElementById('vc').className=k==='c'?'a-card':'a-card a-hide';"
+    "document.getElementById('vt').className=k==='c'?'a-card':'a-card a-hide';"
+    "document.getElementById('t1').className=k==='d'?'a-tab on':'a-tab';"
+    "document.getElementById('t2').className=k==='c'?'a-tab on':'a-tab';"
     "document.getElementById('tg').style.display=(k==='c'?'none':'');}"
     "function setmode(m){post('/api/mode',{mode:m}).then(load);}"
     /* 主面板的整机开关直接生效，不弹二次确认（调试页那边有单独的确认挡板） */
@@ -728,24 +917,24 @@ static const char *PAGE_DASHBOARD_HTML =
     "function rows(list){var h='';"
     "list.forEach(function(z){if(!z.en)return;"
     "var bad=z.temp<-50;"
-    "h+='<div class=\"z\"><div class=\"zn\">'+esc(z.name)+'</div>'+"
-    "'<div style=\"flex:1\"><div class=\"zt'+(z.hot?' hot':'')+'\">'+"
-    "(bad?'--':z.temp.toFixed(1)+'℃')+'</div></div>'+"
-    "'<div style=\"margin-left:auto\">'+(bad?"
-    "'<span class=\"ze\">传感器异常</span>':(z.hot?"
-    "'<span class=\"zh\">加热中</span>':'<span class=\"zb\">已达标</span>'))+'</div></div>';});"
-    "if(!h){h='<div class=\"empty\">还没有启用任何温室<br>'+"
+    "h+='<div class=\"a-zrow\"><div class=\"a-zn\">'+esc(z.name)+'</div>'+"
+    "'<div class=\"a-zt'+(z.hot?' hot':'')+'\">'+"
+    "(bad?'--':z.temp.toFixed(1)+'℃')+'</div>'+"
+    "'<div>'+(bad?"
+    "'<span class=\"a-tag bad\">传感器异常</span>':(z.hot?"
+    "'<span class=\"a-tag warm\">加热中</span>':'<span class=\"a-tag ok\">已达标</span>'))+'</div></div>';});"
+    "if(!h){h='<div class=\"a-empty\">还没有启用任何温室<br>'+"
     "'<a href=\"/zones\">去启用要使用的温室</a></div>';}"
     "return h;}"
     "function load(){api('/api/status').then(function(d){"
     "cur=d;"
     "document.getElementById('zones').innerHTML=rows(d.zones);"
     /* 环境温湿度：读数无效时显示 --，别显示 0℃ 让人以为测到了 */
-    "document.getElementById('envT').textContent=d.envOk?d.envT.toFixed(1):'--';"
-    "document.getElementById('envH').textContent=d.envOk?d.envH.toFixed(1):'--';"
+    "document.getElementById('envT').textContent=d.envOk?d.envT.toFixed(1)+'℃':'--';"
+    "document.getElementById('envH').textContent=d.envOk?d.envH.toFixed(1)+'%':'--';"
     "var hot=d.zones.some(function(z){return z.hot;});"
     "var tg=document.getElementById('tg');"
-    "if(tg){tg.innerHTML='目标温度 <b>'+d.target.toFixed(0)+'</b> <em>℃</em>';}"
+    "if(tg){tg.innerHTML='目标温度 <b>'+d.target.toFixed(0)+'</b> <i>℃</i>';}"
     "document.getElementById('ctg').textContent=d.target.toFixed(0);"
     /* 到上限就把「+」置灰 */
     "var tup=document.getElementById('tup');"
@@ -755,20 +944,21 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('cpw').textContent=d.power?'开启':'关闭';"
     "document.getElementById('csh').textContent=!d.power?'已关闭':(hot?'加热中':'已达标');"
     "var pw=document.getElementById('cpow');"
-    "pw.className='pw'+(d.power?' on':'');"
-    "pw.textContent=d.power?'⏻ 已开启':'⏻ 已关闭';"
+    /* 开启=蓝色实心，关闭=灰色描边 */
+    "pw.className='a-btn'+(d.power?'':' outline');"
+    "document.getElementById('cpowt').textContent=d.power?'已开启':'已关闭';"
     "document.getElementById('ctm').textContent='更新于 '+new Date().toLocaleString('zh-CN');"
     "[0,3,5].forEach(function(m){"
     "var b=document.getElementById('m'+m);"
-    "if(b){b.className='cm'+(d.mode===m?' on':'');}});"
+    "if(b){b.className='a-mode'+(d.mode===m?' on':'');}});"
     "document.getElementById('mw').textContent=d.ssid||'--';"
     "document.getElementById('mm').textContent=d.mqtt?'已连接':'未连接';"
     "document.getElementById('mi').textContent=d.ip;"
     /* 本地模式的提示条：状态是设备给的，每 4 秒刷新一次 */
     "var lw=document.getElementById('lwarn');"
     "if(lw){lw.style.display=d.local?'block':'none';}"
-    "document.getElementById('dw').className='dot '+(d.connected?'g':'');"
-    "document.getElementById('dm').className='dot '+(d.mqtt?'g':'');"
+    "document.getElementById('dw').className='a-dot '+(d.connected?'g':'');"
+    "document.getElementById('dm').className='a-dot '+(d.mqtt?'g':'');"
     "if(d.state==='success'||d.state==='connecting'){location.href='/'+d.state;}"
     "});}"
     "load();setInterval(load,4000);"
@@ -777,7 +967,6 @@ static const char *PAGE_DASHBOARD_HTML =
     "if(a&&a.default_password){document.getElementById('pw').style.display='block';}});"
     /* 带 ?tab=c 进来时直接切到「温室配置」页签（定时设置页的返回链接用得上） */
     "if(/[?&]tab=c/.test(location.search)){tab('c');}"
-    "document.getElementById('sw').onclick=function(){location.href='/settings';};"
     "</script></body></html>";
 
 /* -------------------------- 设置页 -------------------------- */
@@ -786,95 +975,53 @@ static const char *PAGE_DASHBOARD_HTML =
 static const char *PAGE_SETTINGS_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>设置 - multi_zone_thermo</title><style>" CSS_COMMON CSS_PWD
-    ".ent{display:flex;align-items:center;gap:14px;padding:18px 16px;"
-    "border-bottom:1px solid #f0f0f0;text-decoration:none;color:inherit}"
-    ".ent:last-child{border-bottom:0}"
-    ".ei{width:42px;height:42px;border-radius:12px;flex:none;"
-    "display:flex;align-items:center;justify-content:center;font-size:21px;"
-    "background:#e8f2ff;color:#0071e3}"
-    ".et{flex:1;min-width:0}"
-    ".et b{display:block;font-size:16px;font-weight:600}"
-    ".et span{display:block;font-size:13px;color:#86868b;margin-top:3px}"
-    ".ar{color:#c7c7cc;font-size:20px}"
-    ".mrow{display:flex;align-items:center;gap:12px;padding:16px}"
-    ".mrow .lb{flex:1;min-width:0}"
-    ".mrow .lb b{display:block;font-size:16px;font-weight:600}"
-    ".mrow .lb span{display:block;font-size:13px;color:#86868b;margin-top:3px}"
-    ".mrow .val{font-size:20px;font-weight:600;color:#0071e3;min-width:56px;"
-    "text-align:right}"
-    ".mrow button{width:40px;height:40px;flex:none;padding:0;font-size:22px;"
-    "line-height:1;background:#f2f2f7;color:#1d1d1f}"
-    ".mrow button[disabled]{color:#c7c7cc}"
-    ".err{color:#c0392b;font-size:14px;min-height:20px;margin-top:12px;line-height:1.6}"
-    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
-    "text-decoration:none}"
-    /* 通用确认框。类名一律带 lg 前缀 —— 各页面都定义了 .warn / .sec
-       这类通用类名（登录页的 .warn 是橙色提示条，配网页的 .warn 直接
-       display:none），共用类名必被页面样式盖掉。 */
-    ".lgs{position:fixed;left:0;top:0;right:0;bottom:0;z-index:200;"
-    "background:rgba(0,0,0,.45);display:none;align-items:center;"
-    "justify-content:center;padding:24px}"
-    ".lgs.lgshow{display:flex}"
-    ".lgbox{width:100%;max-width:320px;background:#fff;border-radius:16px;"
-    "overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.18);text-align:center;"
-    "animation:lgpop .18s ease-out}"
-    "@keyframes lgpop{from{transform:scale(.92);opacity:0}"
-    "to{transform:scale(1);opacity:1}}"
-    ".lgbox h2{font-size:17px;font-weight:600;color:#1d1d1f;margin:0;"
-    "padding:22px 20px 6px}"
-    ".lgbox p{font-size:13px;color:#86868b;line-height:1.6;margin:0;"
-    "padding:0 26px 20px}"
-    ".lgbtns{display:flex;border-top:1px solid #e8e8ed}"
-    /* button 的通用样式（蓝底白字、占满宽、圆角）要在这里逐条覆盖掉 */
-    ".lgbtns button{flex:1;width:auto;border:0;border-radius:0;background:#fff;"
-    "color:#0071e3;font-family:inherit;font-size:16px;padding:14px 8px;"
-    "cursor:pointer}"
-    ".lgbtns button:active{background:#f2f2f7;opacity:1}"
-    ".lgbtns button.lgno{border-right:1px solid #e8e8ed;color:#86868b}"
-    "</style></head><body><div class=\"wrap\">"
-    "<a class=\"lk\" href=\"/\">← 返回主面板</a>"
-    "<h1>设置</h1>"
-    "<p class=\"sub\">multi_zone_thermo</p>"
-    "<div class=\"card\" style=\"margin-bottom:14px\"><div class=\"mrow\">"
-    "<div class=\"lb\"><b>最高温度</b><span>目标温度不能超过这个值（0~100℃）</span></div>"
-    "<button onclick=\"mstep(-1)\">−</button>"
-    "<span class=\"val\" id=\"mv\">--</span>"
-    "<button id=\"mup\" onclick=\"mstep(1)\">+</button>"
+    "<title>设置 - multi_zone_thermo</title><style>" CSS_APPLE
+    "</style></head><body>"
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "</div></nav>"
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<a class=\"a-back\" href=\"/\" aria-label=\"返回主面板\">" SVG_ARROWLEFT "</a>"
+    "<span class=\"a-title\">设置</span>"
     "</div></div>"
-    "<div class=\"card\">"
-    "<a class=\"ent\" href=\"/hyst\">"
-    "<div class=\"ei\">🎚</div>"
-    "<div class=\"et\"><b>模式回差</b><span>设置自动 / 制热 / 节能三个模式的回差</span></div>"
-    "<div class=\"ar\">›</div></a>"
-    "<a class=\"ent\" href=\"/wifi-setup\">"
-    "<div class=\"ei\">📶</div>"
-    "<div class=\"et\"><b>WiFi 配置</b><span>查看当前网络、切换到别的路由器</span></div>"
-    "<div class=\"ar\">›</div></a>"
-    "<a class=\"ent\" href=\"/zones\">"
-    "<div class=\"ei\">🌱</div>"
-    "<div class=\"et\"><b>启用的温室</b><span>只使用实际接线的温室，未启用的不显示、不加热</span></div>"
-    "<div class=\"ar\">›</div></a>"
-    "<a class=\"ent\" href=\"/debug\">"
-    "<div class=\"ei\">🔧</div>"
-    "<div class=\"et\"><b>继电器调试</b><span>手动开关每个温室的加热继电器</span></div>"
-    "<div class=\"ar\">›</div></a>"
-    "<a class=\"ent\" href=\"/aliyun\">"
-    "<div class=\"ei\">☁️</div>"
-    "<div class=\"et\"><b>阿里云接入</b><span>填写设备三元组，连接物联网平台</span></div>"
-    "<div class=\"ar\">›</div></a>"
-    "<a class=\"ent\" href=\"/password\">"
-    "<div class=\"ei\">🔑</div>"
-    "<div class=\"et\"><b>管理密码</b><span>修改网页登录密码</span></div>"
-    "<div class=\"ar\">›</div></a>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<div class=\"a-card\"><div class=\"a-mrow\">"
+    "<div class=\"a-tx\"><b>最高温度</b><span>目标温度不能超过这个值（0~100℃）</span></div>"
+    "<button class=\"a-stepbtn\" onclick=\"mstep(-1)\">−</button>"
+    "<span class=\"a-val\" id=\"mv\">--</span>"
+    "<button class=\"a-stepbtn\" id=\"mup\" onclick=\"mstep(1)\">+</button>"
+    "</div></div>"
+    "<div class=\"a-card\">"
+    "<a class=\"a-row\" href=\"/hyst\">"
+    "<span class=\"a-ico\">" SVG_SLIDERS "</span>"
+    "<span class=\"a-tx\"><b>模式回差</b><span>设置自动 / 制热 / 节能三个模式的回差</span></span>"
+    "<span class=\"a-chev\">" SVG_CHEVRON "</span></a>"
+    "<a class=\"a-row\" href=\"/wifi-setup\">"
+    "<span class=\"a-ico\">" SVG_WIFI "</span>"
+    "<span class=\"a-tx\"><b>WiFi 配置</b><span>查看当前网络、切换到别的路由器</span></span>"
+    "<span class=\"a-chev\">" SVG_CHEVRON "</span></a>"
+    "<a class=\"a-row\" href=\"/zones\">"
+    "<span class=\"a-ico\">" SVG_LEAF "</span>"
+    "<span class=\"a-tx\"><b>启用的温室</b><span>只使用实际接线的温室，未启用的不显示、不加热</span></span>"
+    "<span class=\"a-chev\">" SVG_CHEVRON "</span></a>"
+    "<a class=\"a-row\" href=\"/debug\">"
+    "<span class=\"a-ico\">" SVG_WRENCH "</span>"
+    "<span class=\"a-tx\"><b>继电器调试</b><span>手动开关每个温室的加热继电器</span></span>"
+    "<span class=\"a-chev\">" SVG_CHEVRON "</span></a>"
+    "<a class=\"a-row\" href=\"/aliyun\">"
+    "<span class=\"a-ico\">" SVG_CLOUD "</span>"
+    "<span class=\"a-tx\"><b>阿里云接入</b><span>填写设备三元组，连接物联网平台</span></span>"
+    "<span class=\"a-chev\">" SVG_CHEVRON "</span></a>"
+    "<a class=\"a-row\" href=\"/password\">"
+    "<span class=\"a-ico\">" SVG_KEY "</span>"
+    "<span class=\"a-tx\"><b>管理密码</b><span>修改网页登录密码</span></span>"
+    "<span class=\"a-chev\">" SVG_CHEVRON "</span></a>"
     "</div>"
     /* 退出登录放在页面最下面，单独一个按钮，不跟其它设置项混在一张卡片里 ——
        它是「离开当前身份」的动作，跟「改设置」不是一回事。
-       点下去弹自定义确认框（浏览器原生 confirm() 太丑）。 */
-    "<button class=\"sec\" style=\"margin-top:16px\" onclick=\""
-    "showConfirm('退出登录？','退出后需要重新输入管理密码才能继续设置设备。',"
-    "'退出登录',function(){location.href='/logout';});\">"
-    "退出登录</button>"
+       点下去直接跳 /logout，不再弹确认框。 */
+    "<a class=\"a-btn outline\" style=\"width:100%\" href=\"/logout\">退出登录</a>"
+    "</div></div>"
     "<script>" JS_HELPERS
     "var mx=0;"
     "function sv(v){mx=v;document.getElementById('mv').textContent=v+'℃';"
@@ -883,32 +1030,7 @@ static const char *PAGE_SETTINGS_HTML =
     "function mstep(d){post('/api/maxt',{value:(mx+d)}).then(load);}"
     "load();"
     "</script>"
-    /* 通用确认框：标题、正文、确认按钮文案与回调都由 showConfirm() 填 */
-    "<div class=\"lgs\" id=\"lgsk\"><div class=\"lgbox\">"
-    "<h2 id=\"lgTitle\">确认</h2>"
-    "<p id=\"lgText\"></p>"
-    "<div class=\"lgbtns\">"
-    "<button class=\"lgno\" id=\"lgNo\">取消</button>"
-    "<button id=\"lgYes\">确定</button>"
-    "</div></div></div>"
-    "<script>"
-    "(function(){"
-    "var sk=document.getElementById('lgsk');if(!sk)return;"
-    "var onOk=null;"
-    "function close(){sk.className='lgs';onOk=null;}"
-    /* 放在 window 上：页面按钮的 onclick 属性要按全局名找它 */
-    "window.showConfirm=function(title,text,okText,cb){"
-    "document.getElementById('lgTitle').textContent=title;"
-    "document.getElementById('lgText').textContent=text;"
-    "document.getElementById('lgYes').textContent=okText;"
-    "onOk=cb;sk.className='lgs lgshow';};"
-    "document.getElementById('lgNo').onclick=close;"
-    "document.getElementById('lgYes').onclick=function(){var f=onOk;close();if(f)f();};"
-    /* 点遮罩空白处等同取消 */
-    "sk.onclick=function(e){if(e.target===sk)close();};"
-    "})();"
-    "</script>"
-    "</div></body></html>";
+    "</body></html>";
 
 /* -------------------------- 阿里云接入页 -------------------------- */
 
@@ -917,71 +1039,58 @@ static const char *PAGE_SETTINGS_HTML =
 static const char *PAGE_ALIYUN_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>阿里云接入 - multi_zone_thermo</title><style>" CSS_COMMON
-    ".lk{display:inline-block;margin-bottom:16px;font-size:14px;color:#0071e3;"
-    "text-decoration:none}" \
-    ".apform{padding:0 16px 14px 16px}" \
-    ".apform label{margin-top:12px}" \
-    ".apform button{margin-top:14px}" \
-    ".pwbox{position:relative}" \
-    ".pwbox input{padding-right:58px}" \
-    /* 显示/隐藏按钮放在输入框内右侧。用 .apform .eye 提高优先级，
-       否则会被 .apform button 的 margin-top / width:100% 污染。 */
-    ".apform .eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);"
-    "width:48px;height:36px;padding:0;margin:0;border:0;border-radius:9px;"
-    "background:#f2f2f7;color:#0071e3;font-size:13px;line-height:36px;"
-    "text-align:center;cursor:pointer}" \
-    ".apform .eye:active{opacity:.6}" \
-    ".apform .eye.on{background:#e8f2ff;color:#0071e3}" \
-    ".curbox{padding:11px 16px;border-bottom:1px solid #f0f0f0;"
-    "font-size:14px;color:#248a3d;background:#f1fbf4;display:none}" \
-    ".curbox.warn{color:#c0392b;background:#fff2f0}" \
-    ".foot{margin-top:18px;font-size:13px;color:#86868b;line-height:1.6}" \
-    "</style></head><body><div class=\"wrap\">"
-    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
-    "<h1>阿里云接入</h1>"
-    "<p class=\"sub\">设备三元组</p>"
-    "<div class=\"card\">"
-    "<div class=\"curbox\" id=\"st\">已配置</div>"
-    "<div class=\"apform\">"
-    "<label>ProductKey（产品标识）</label>"
-    "<input id=\"pk\" placeholder=\"如 k26mfdknpS0\">"
-    "<label>DeviceName（设备名，同一产品下唯一）</label>"
-    "<input id=\"dn\" placeholder=\"如 SmartHub6\">"
-    "<label>DeviceSecret（设备密钥）</label>"
-    "<div class=\"pwbox\"><input id=\"ds\" type=\"password\""
-    " placeholder=\"已配置则留空即可；换密钥时粘贴新的\">"
-    "<button type=\"button\" id=\"eye\" class=\"eye\" onclick=\"tog()\">显示</button></div>"
-    "<button id=\"sb\" onclick=\"save()\">保存并重连</button>"
+    "<title>阿里云接入 - multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_SUB
+    "</style></head><body>"
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "</div></nav>"
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<a class=\"a-back\" href=\"/settings\" aria-label=\"返回设置\">" SVG_ARROWLEFT "</a>"
+    "<span class=\"a-title\">阿里云接入</span>"
     "</div></div>"
-    "<p class=\"foot\">三项只存在设备本地（NVS），不会上传到任何服务器。<br>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<div class=\"a-card\">"
+    "<div class=\"a-strip idle\" id=\"st\" style=\"display:none\">尚未配置</div>"
+    "<div style=\"padding:24px 20px\">"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"pk\">ProductKey（产品标识）</label>"
+    "<input class=\"a-field\" id=\"pk\" placeholder=\"如 k26mfdknpS0\"></div>"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"dn\">DeviceName（设备名，同一产品下唯一）</label>"
+    "<input class=\"a-field\" id=\"dn\" placeholder=\"如 SmartHub6\"></div>"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"ds\">DeviceSecret（设备密钥）</label>"
+    "<div class=\"a-pw\"><input class=\"a-field\" id=\"ds\" type=\"password\""
+    " placeholder=\"已配置则留空即可；换密钥时粘贴新的\">"
+    "<button class=\"a-eye\" type=\"button\" onclick=\"tog()\">显示</button></div></div>"
+    "<button class=\"a-btn\" id=\"sb\" style=\"width:100%\" onclick=\"save()\">保存并重连</button>"
+    "</div></div>"
+    "<p class=\"a-foot\">三项只存在设备本地（NVS），不会上传到任何服务器。<br>"
     "设备密钥是敏感信息，不要截图或转发。<br>"
     "密钥留空表示沿用已保存的那一份（编译期写入或上次录入的）。</p>"
+    "</div></div>"
     "<script>" JS_HELPERS
     "function load(){api('/api/aliyun').then(function(d){"
     "if(d.pk)document.getElementById('pk').value=d.pk;"
     "if(d.dn)document.getElementById('dn').value=d.dn;"
     "var st=document.getElementById('st');"
     "st.style.display='block';"
-    "st.className='curbox'+(d.configured?'':' warn');"
+    "st.className='a-strip'+(d.configured?'':' idle');"
     /* 密钥不再回显，只告诉用户「已经配过了」 */
     "st.textContent=d.configured?"
     "(d.ds_set?'设备密钥已配置，留空即不修改':'已配置，保存后将用新值重连')"
     ":'尚未配置';});}"
-    /* 明文/密文切换，同时用高亮底色告诉用户现在是哪种状态 */
+    /* 明文/密文切换 */
     "function tog(){var i=document.getElementById('ds');"
     "var e=document.getElementById('eye');"
-    "if(i.type==='password'){i.type='text';e.className='eye on';e.textContent='隐藏';}"
-    "else{i.type='password';e.className='eye';e.textContent='显示';}}"
+    "if(i.type==='password'){i.type='text';e.textContent='隐藏';}"
+    "else{i.type='password';e.textContent='显示';}}"
     "function save(){var b=document.getElementById('sb');b.disabled=true;"
-    "var st=document.getElementById('st');st.className='curbox';"
+    "var st=document.getElementById('st');st.className='a-strip';"
     "st.textContent='保存中…';"
     "post('/api/aliyun',{"
     "pk:document.getElementById('pk').value.trim(),"
     "dn:document.getElementById('dn').value.trim(),"
     "ds:document.getElementById('ds').value.trim()})"
     ".then(function(d){"
-    "st.className='curbox'+(d.ok?'':' warn');"
+    "st.className='a-strip'+(d.ok?'':' bad');"
     "st.textContent=d.ok?'已保存，正在重连':'保存失败：'+(d.msg||'');"
     "b.disabled=false;});}"
     "load();"
@@ -996,32 +1105,22 @@ static const char *PAGE_ALIYUN_HTML =
 static const char *PAGE_LOGIN_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>登录 - multi_zone_thermo</title><style>" CSS_COMMON
-    ".box{background:#fff;border-radius:14px;padding:22px 20px;"
-    "box-shadow:0 1px 3px rgba(0,0,0,.07)}"
-    ".err{color:#c0392b;font-size:14px;min-height:20px;margin-top:12px;"
-    "line-height:1.6}"
-    ".hint{font-size:12px;color:#86868b;margin-top:16px;line-height:1.8}"
-    ".warn{margin-bottom:14px;padding:11px 14px;border-radius:10px;"
-    "background:#fff8e1;color:#8a6d00;font-size:13px;line-height:1.6}"
-    CSS_PWD
-    "</style></head><body><div class=\"wrap\">"
+    "<title>登录 - multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_SUB CSS_APPLE_LOGIN
+    "</style></head><body><div class=\"a-login\"><div class=\"a-loginbox\">"
     "<h1>多温区温控</h1>"
-    "<p class=\"sub\" id=\"lsub\">请先登录</p>"
-    "<div class=\"box\">"
-    "<div class=\"warn\" id=\"w\" style=\"display:none\">"
+    "<p class=\"a-sub\" id=\"lsub\">请先登录</p>"
+    "<div class=\"a-warn\" id=\"w\" style=\"display:none;margin-bottom:24px\">"
     "当前仍在使用出厂初始密码 123456，谁都猜得到，请登录后立刻改掉。</div>"
-    "<label>用户名</label>"
-    "<input id=\"u\" value=\"admin\" readonly>"
-    "<label>密码</label>"
-    "<div class=\"pw\"><input id=\"p\" type=\"password\" placeholder=\"请输入管理密码\">"
-    "<button class=\"eye\" type=\"button\" onclick=\"togglePwd('p',this)\">显示</button></div>"
-    "<button id=\"sb\" style=\"margin-top:18px\" onclick=\"login()\">登录</button>"
-    "<div class=\"err\" id=\"e\"></div>"
-    "</div>"
-    "<p class=\"hint\">用户名是 admin，初始密码是 123456。<br>"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"u\">用户名</label>"
+    "<input class=\"a-field\" id=\"u\" value=\"admin\" readonly></div>"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"p\">密码</label>"
+    "<div class=\"a-pw\"><input class=\"a-field\" id=\"p\" type=\"password\" placeholder=\"请输入管理密码\">"
+    "<button class=\"a-eye\" type=\"button\" onclick=\"togglePwd('p',this)\">显示</button></div></div>"
+    "<button class=\"a-btn\" id=\"sb\" onclick=\"login()\">登录</button>"
+    "<div class=\"a-err\" id=\"e\"></div>"
+    "<p class=\"a-foot\">用户名是 admin，初始密码是 123456。<br>"
     "登录后请到「设置 → 管理密码」改成自己的密码。</p>"
-    "</div><script>"
+    "</div></div><script>"
     JS_PWD
     /* 从配网页的「仅本地使用」跳过来时带着 ?local=1：
        登录成功设备就切到本地模式（只开热点、不连路由器）。
@@ -1059,34 +1158,30 @@ static const char *PAGE_LOGIN_HTML =
 static const char *PAGE_PASSWORD_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>管理密码 - multi_zone_thermo</title><style>" CSS_COMMON
-    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
-    "text-decoration:none}"
-    ".card{padding:4px 20px 20px}"
-    ".err{color:#c0392b;font-size:14px;min-height:20px;margin-top:12px;"
-    "line-height:1.6}"
-    ".ok{color:#248a3d;font-size:14px;min-height:20px;margin-top:12px;"
-    "line-height:1.6}"
-    ".hint{font-size:12px;color:#86868b;margin-top:16px;line-height:1.8}"
-    CSS_PWD
-    "</style></head><body><div class=\"wrap\">"
-    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
-    "<h1>管理密码</h1>"
-    "<p class=\"sub\">网页登录用的密码</p>"
-    "<div class=\"card\">"
-    "<label>新密码（至少 4 位）</label>"
-    "<div class=\"pw\"><input id=\"n1\" type=\"password\" placeholder=\"新密码\">"
-    "<button class=\"eye\" type=\"button\" onclick=\"togglePwd('n1',this)\">显示</button></div>"
-    "<label>确认新密码</label>"
-    "<div class=\"pw\"><input id=\"n2\" type=\"password\" placeholder=\"再输一遍新密码\">"
-    "<button class=\"eye\" type=\"button\" onclick=\"togglePwd('n2',this)\">显示</button></div>"
-    "<button id=\"sb\" style=\"margin-top:18px\" onclick=\"save()\">保存新密码</button>"
-    "<div class=\"err\" id=\"e\"></div>"
-    "<div class=\"ok\" id=\"k\"></div>"
+    "<title>管理密码 - multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_SUB
+    "</style></head><body>"
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "</div></nav>"
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<a class=\"a-back\" href=\"/settings\" aria-label=\"返回设置\">" SVG_ARROWLEFT "</a>"
+    "<span class=\"a-title\">管理密码</span>"
+    "</div></div>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<div class=\"a-card\" style=\"padding:24px\">"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"n1\">新密码（至少 4 位）</label>"
+    "<div class=\"a-pw\"><input class=\"a-field\" id=\"n1\" type=\"password\" placeholder=\"新密码\">"
+    "<button class=\"a-eye\" type=\"button\" onclick=\"togglePwd('n1',this)\">显示</button></div></div>"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"n2\">确认新密码</label>"
+    "<div class=\"a-pw\"><input class=\"a-field\" id=\"n2\" type=\"password\" placeholder=\"再输一遍新密码\">"
+    "<button class=\"a-eye\" type=\"button\" onclick=\"togglePwd('n2',this)\">显示</button></div></div>"
+    "<button class=\"a-btn\" id=\"sb\" style=\"width:100%\" onclick=\"save()\">保存新密码</button>"
+    "<div class=\"a-err\" id=\"e\"></div>"
+    "<div class=\"a-suc\" id=\"k\"></div>"
     "</div>"
-    "<p class=\"hint\">用户名固定是 admin，改不了。<br>"
+    "<p class=\"a-foot\">用户名固定是 admin，改不了。<br>"
     "改完密码所有设备都要重新登录，请记住新密码 —— 忘了只能擦 flash 重来。</p>"
-    "</div><script>"
+    "</div></div><script>"
     JS_PWD
     "function save(){"
     "var b=document.getElementById('sb');"
@@ -1126,34 +1221,33 @@ static const char *PAGE_PASSWORD_HTML =
 static const char *PAGE_ZONES_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>启用的温室 - multi_zone_thermo</title><style>" CSS_COMMON
-    ".zr{display:flex;align-items:center;gap:14px;padding:16px;"
-    "border-bottom:1px solid #f0f0f0}"
-    ".zr:last-child{border-bottom:0}"
-    ".zr .zi{flex:1;font-size:16px;font-weight:600}"
-    /* 状态药丸：直接把当前状态写在按钮上，绿=在用、灰=没用。
-       比开关滑块更好认 —— 它明确是个按钮，点了会切状态。
-       width:auto 必须写：公共样式里的 button 是 width:100%，会把它撑满整行。 */
-    ".pill{flex:none;width:auto;min-width:92px;padding:10px 18px;"
-    "border-radius:999px;background:#f2f2f7;color:#86868b;"
-    "font-size:15px;font-weight:600;transition:background .2s,color .2s}"
-    ".pill.on{background:#34c759;color:#fff;box-shadow:0 3px 10px rgba(52,199,89,.35)}"
-    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
-    "text-decoration:none}"
-    ".hint{font-size:13px;color:#86868b;line-height:1.8;padding:0 4px}"
-    "</style></head><body><div class=\"wrap\">"
-    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
-    "<h1>启用的温室</h1>"
-    "<p class=\"sub\">只启用实际接了加热器的温室</p>"
-    "<div class=\"card\" id=\"list\"></div>"
-    "<p class=\"hint\">点一下按钮就生效：停用的温室会立刻断电，"
+    "<title>启用的温室 - multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_SUB
+    /* 状态药丸按钮：直接把当前状态写在按钮上，蓝=在用、灰=没用。
+       比开关滑块更好认 —— 它明确是个按钮，点了会切状态。 */
+    ".a-pill{flex:none;min-width:92px;padding:0 18px;min-height:36px;border-radius:var(--r-pill);"
+    "border:1px solid var(--hairline);background:var(--surface);color:var(--muted);font-family:inherit;"
+    "font-size:14px;font-weight:600;letter-spacing:-.224px;cursor:pointer}"
+    ".a-pill.on{border-color:var(--blue);background:var(--blue-tint);color:var(--blue)}"
+    "</style></head><body>"
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "</div></nav>"
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<a class=\"a-back\" href=\"/settings\" aria-label=\"返回设置\">" SVG_ARROWLEFT "</a>"
+    "<span class=\"a-title\">启用的温室</span>"
+    "</div></div>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<p class=\"a-intro\">只启用实际接了加热器的温室</p>"
+    "<div class=\"a-card\" id=\"list\"></div>"
+    "<p class=\"a-foot\">点一下按钮就生效：停用的温室会立刻断电，"
     "实时数据、屏幕轮播和云端上报都不再显示它。全部停用时，整机不加热。</p>"
+    "</div></div>"
     "<script>" JS_HELPERS
     "var zones=[];"
     "function render(){var h='';"
     "zones.forEach(function(z,i){"
-    "h+='<div class=\"zr\"><div class=\"zi\">'+esc(z.name)+'</div>'+"
-    "'<button class=\"pill'+(z.en?' on':'')+'\" onclick=\"tog('+i+')\">'+"
+    "h+='<div class=\"a-zrow\"><div class=\"a-zn\">'+esc(z.name)+'</div>'+"
+    "'<button class=\"a-pill'+(z.en?' on':'')+'\" onclick=\"tog('+i+')\">'+"
     "(z.en?'已启用':'未启用')+'</button></div>';});"
     "document.getElementById('list').innerHTML=h;}"
     /* 状态以用户这次点出来的为准，先本地翻转再整体提交掩码 */
@@ -1164,7 +1258,7 @@ static const char *PAGE_ZONES_HTML =
     ".catch(function(){alert('请求超时，请重试');load();});}"
     "function load(){api('/api/status').then(function(d){zones=d.zones;render();});}"
     "load();"
-    "</script></div></body></html>";
+    "</script></body></html>";
 
 /* -------------------------- 模式回差页 -------------------------- */
 
@@ -1177,47 +1271,40 @@ static const char *PAGE_ZONES_HTML =
 static const char *PAGE_HYST_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>模式回差 - multi_zone_thermo</title><style>" CSS_COMMON
-    ".mrow{display:flex;align-items:center;gap:12px;padding:16px;"
-    "border-bottom:1px solid #f0f0f0}"
-    ".mrow:last-child{border-bottom:0}"
-    ".mrow .lb{flex:1;min-width:0}"
-    ".mrow .lb b{display:block;font-size:16px;font-weight:600}"
-    ".mrow .lb span{display:block;font-size:13px;color:#86868b;margin-top:3px}"
-    ".mrow .val{font-size:20px;font-weight:600;color:#0071e3;min-width:72px;text-align:right}"
-    /* 公共样式里的 button 是 width:100%，这里必须覆盖成小方块 */
-    ".mrow button{width:40px;height:40px;flex:none;padding:0;font-size:22px;line-height:1;"
-    "background:#f2f2f7;color:#1d1d1f}"
-    ".mrow button[disabled]{color:#c7c7cc}"
-    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
-    "text-decoration:none}"
-    ".hint{font-size:13px;color:#86868b;line-height:1.8;padding:0 4px}"
-    "</style></head><body><div class=\"wrap\">"
-    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
-    "<h1>模式回差</h1>"
-    "<p class=\"sub\">各模式低于「目标 − 回差」才开始加热</p>"
-    "<div class=\"card\">"
-    "<div class=\"mrow\">"
-    "<div class=\"lb\"><b>自动模式</b><span>回差大一点更稳、更省电</span></div>"
-    "<button onclick=\"hstep(0,-0.1)\">−</button>"
-    "<span class=\"val\" id=\"h0\">--</span>"
-    "<button onclick=\"hstep(0,0.1)\">+</button>"
+    "<title>模式回差 - multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_SUB
+    "</style></head><body>"
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "</div></nav>"
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<a class=\"a-back\" href=\"/settings\" aria-label=\"返回设置\">" SVG_ARROWLEFT "</a>"
+    "<span class=\"a-title\">模式回差</span>"
+    "</div></div>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<p class=\"a-intro\">各模式低于「目标 − 回差」才开始加热</p>"
+    "<div class=\"a-card\">"
+    "<div class=\"a-mrow\">"
+    "<div class=\"a-tx\"><b>自动模式</b><span>回差大一点更稳、更省电</span></div>"
+    "<button class=\"a-stepbtn\" onclick=\"hstep(0,-0.1)\">−</button>"
+    "<span class=\"a-val\" id=\"h0\">--</span>"
+    "<button class=\"a-stepbtn\" onclick=\"hstep(0,0.1)\">+</button>"
     "</div>"
-    "<div class=\"mrow\">"
-    "<div class=\"lb\"><b>制热模式</b><span>回差小一点更贴近目标温度</span></div>"
-    "<button onclick=\"hstep(3,-0.1)\">−</button>"
-    "<span class=\"val\" id=\"h3\">--</span>"
-    "<button onclick=\"hstep(3,0.1)\">+</button>"
+    "<div class=\"a-mrow\">"
+    "<div class=\"a-tx\"><b>制热模式</b><span>回差小一点更贴近目标温度</span></div>"
+    "<button class=\"a-stepbtn\" onclick=\"hstep(3,-0.1)\">−</button>"
+    "<span class=\"a-val\" id=\"h3\">--</span>"
+    "<button class=\"a-stepbtn\" onclick=\"hstep(3,0.1)\">+</button>"
     "</div>"
-    "<div class=\"mrow\">"
-    "<div class=\"lb\"><b>节能模式</b><span>回差越大越省电</span></div>"
-    "<button onclick=\"hstep(5,-0.1)\">−</button>"
-    "<span class=\"val\" id=\"h5\">--</span>"
-    "<button onclick=\"hstep(5,0.1)\">+</button>"
+    "<div class=\"a-mrow\">"
+    "<div class=\"a-tx\"><b>节能模式</b><span>回差越大越省电</span></div>"
+    "<button class=\"a-stepbtn\" onclick=\"hstep(5,-0.1)\">−</button>"
+    "<span class=\"a-val\" id=\"h5\">--</span>"
+    "<button class=\"a-stepbtn\" onclick=\"hstep(5,0.1)\">+</button>"
     "</div>"
     "</div>"
-    "<p class=\"hint\">回差范围 0~10℃，精度 0.1℃。加热到目标温度就会停止，"
+    "<p class=\"a-foot\">回差范围 0~10℃，精度 0.1℃。加热到目标温度就会停止，"
     "掉到「目标 − 回差」才重新开始。设置立即生效并保存。</p>"
+    "</div></div>"
     "<script>" JS_HELPERS
     "var hy={0:1.0,3:0.5,5:2.0};"
     "function hsv(m,v){if(typeof v!=='number')v=hy[m];"
@@ -1228,7 +1315,7 @@ static const char *PAGE_HYST_HTML =
     "function load(){api('/api/status').then(function(d){"
     "hsv(0,d.hystAuto);hsv(3,d.hystHeat);hsv(5,d.hystEco);});}"
     "load();"
-    "</script></div></body></html>";
+    "</script></body></html>";
 
 /* -------------------------- 继电器调试页 -------------------------- */
 
@@ -1238,63 +1325,58 @@ static const char *PAGE_HYST_HTML =
 static const char *PAGE_DEBUG_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>继电器调试 - multi_zone_thermo</title><style>" CSS_COMMON
-    ".dr{padding:14px 16px;border-bottom:1px solid #f0f0f0}"
-    ".dr:last-child{border-bottom:0}"
-    ".dh{display:flex;align-items:baseline;gap:10px;margin-bottom:10px}"
-    ".dh b{font-size:16px;font-weight:600}"
-    ".dh span{font-size:13px;color:#86868b}"
-    ".st{font-size:12px;padding:2px 9px;border-radius:999px;margin-left:auto;"
-    "background:#e8e8ed;color:#6e6e73}"
-    ".st.on{background:#ffe5e5;color:#c0392b}"
-    ".bs{display:flex;gap:8px}"
-    ".bs button{flex:1;padding:12px 0;font-size:15px;background:#f2f2f7;color:#1d1d1f}"
-    ".bs button.on{background:#34c759;color:#fff}"
-    ".warn{margin-bottom:14px;padding:11px 14px;border-radius:10px;"
-    "background:#fff8e1;color:#8a6d00;font-size:13px;line-height:1.6}"
-    ".msk{position:fixed;left:0;top:0;right:0;bottom:0;z-index:99;"
+    "<title>继电器调试 - multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_SUB
+    ".a-drow{padding:16px 20px;border-bottom:1px solid var(--divider)}"
+    ".a-drow:last-child{border-bottom:0}"
+    ".a-dhead{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}"
+    ".a-dhead b{font-size:17px;font-weight:600;letter-spacing:-.374px}"
+    ".a-dhead .a-dt{font-size:14px;color:var(--muted);letter-spacing:-.224px}"
+    ".a-drow .a-tag{margin-left:auto}"
+    ".a-doff{font-size:14px;color:var(--muted);letter-spacing:-.224px;line-height:1.7}"
+    /* 进入调试前的挡板 */
+    ".a-mask{position:fixed;left:0;top:0;right:0;bottom:0;z-index:99;"
     "background:rgba(0,0,0,.45);display:flex;align-items:center;"
     "justify-content:center;padding:24px}"
-    ".msk .bx{width:100%;max-width:360px;background:#fff;border-radius:16px;"
-    "padding:22px 20px}"
-    ".msk h2{font-size:18px;margin:0 0 10px}"
-    ".msk p{margin:0 0 18px;font-size:14px;color:#3a3a3c;line-height:1.7}"
-    ".msk button[disabled]{background:#c7c7cc}"
-    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
-    "text-decoration:none}"
-    "</style></head><body><div class=\"wrap\">"
-    "<a class=\"lk\" href=\"/settings\">← 返回设置</a>"
-    "<h1>继电器调试</h1>"
-    "<p class=\"sub\">手动开关每个温室的加热继电器</p>"
-    "<div class=\"warn\">这是调试功能。手动接管期间该路不受温度判定、模式、"
+    ".a-mask .a-bx{width:100%;max-width:360px;background:var(--surface);"
+    "border:1px solid var(--hairline);border-radius:var(--r-lg);padding:24px 22px;text-align:center}"
+    ".a-mask h2{font-size:17px;font-weight:600;letter-spacing:-.374px;margin:0 0 8px}"
+    ".a-mask p{margin:0 0 20px;font-size:14px;color:var(--muted);line-height:1.6}"
+    "</style></head><body>"
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "</div></nav>"
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<a class=\"a-back\" href=\"/settings\" aria-label=\"返回设置\">" SVG_ARROWLEFT "</a>"
+    "<span class=\"a-title\">继电器调试</span>"
+    "</div></div>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<div class=\"a-warn\">这是调试功能。手动接管期间该路不受温度判定、模式、"
     "整机总开关的控制，整机关机后仍会保持吸合。设备重启后自动恢复温控控制，不会保存。</div>"
-    "<div class=\"card\"><div id=\"dbg\"></div></div>"
-    "</div>"
+    "<div class=\"a-card\"><div id=\"dbg\"></div></div>"
+    "</div></div>"
     /* 进入调试前先挡一层：调试期间不能让温控逻辑也在动继电器 */
-    "<div class=\"msk\" id=\"msk\"><div class=\"bx\">"
+    "<div class=\"a-mask\" id=\"msk\"><div class=\"a-bx\">"
     "<h2>进入继电器调试</h2>"
     "<p>接下来要手动操作继电器的通断。为避免温控逻辑同时改变继电器状态，"
     "按下确定后会关闭整机温控（若本来就是关闭的则不做处理）。</p>"
-    "<button id=\"mskok\">确定</button>"
+    "<button class=\"a-btn\" id=\"mskok\" style=\"width:100%\">确定</button>"
     "</div></div><script>" JS_HELPERS
     /* zone 从 1 开始（跟页面上的「温室N」一致），后端接口也是 1~6 */
     "function act(i,s){post('/api/relay',{zone:(i+1),state:s}).then(load);}"
     "function row(i,z){"
     /* 未启用的温室不给操作按钮：点了也会被后端拒绝，不如直接说清楚 */
-    "if(!z.en)return '<div class=\"dr\"><div class=\"dh\"><b>'+esc(z.name)+'</b>'"
-    "+'<span class=\"st\">未启用</span></div>'"
-    "+'<div style=\"font-size:13px;color:#86868b;line-height:1.7\">"
+    "if(!z.en)return '<div class=\"a-drow\"><div class=\"a-dhead\"><b>'+esc(z.name)+'</b>'"
+    "+'<span class=\"a-tag mute\">未启用</span></div>'"
+    "+'<div class=\"a-doff\">"
     "该温室未启用，不参与加热。要调试请先到「设置 → 启用的温室」启用它。</div></div>';"
     "var m=z.manual||0;"
     "var on=(m===1)||(m===0&&z.hot);"
     "var tag=m===0?'':(m===1?' · 手动开':' · 手动关');"
-    "return '<div class=\"dr\"><div class=\"dh\"><b>'+esc(z.name)+'</b>'"
-    "+'<span>'+(z.temp<-50?'--':z.temp.toFixed(1)+'℃')+'</span>'"
-    "+'<span class=\"st'+(z.hot?' on':'')+'\">'+(z.hot?'继电器吸合':'继电器断开')+tag+'</span></div>'"
-    "+'<div class=\"bs\">'"
-    "+'<button class=\"'+(on?'on':'')+'\" onclick=\"act('+i+','+(on?2:1)+')\">'+"
-    "(on?'已开启 · 点此关闭':'已关闭 · 点此开启')+'</button>'"
-    "+'</div></div>';}"
+    "return '<div class=\"a-drow\"><div class=\"a-dhead\"><b>'+esc(z.name)+'</b>'"
+    "+'<span class=\"a-dt\">'+(z.temp<-50?'--':z.temp.toFixed(1)+'℃')+'</span>'"
+    "+'<span class=\"a-tag'+(z.hot?' warm':'')+'\">'+(z.hot?'继电器吸合':'继电器断开')+tag+'</span></div>'"
+    "+'<div class=\"a-btn '+(on?'':'outline')+'\" style=\"width:100%\" onclick=\"act('+i+','+(on?2:1)+')\">'+"
+    "(on?'已开启 · 点此关闭':'已关闭 · 点此开启')+'</div></div>';}"
     "function load(){api('/api/status').then(function(d){"
     "var h='';d.zones.forEach(function(z,i){h+=row(i,z);});"
     "document.getElementById('dbg').innerHTML=h;});}"
@@ -1316,96 +1398,93 @@ static const char *PAGE_DEBUG_HTML =
 static const char *PAGE_TIMER_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>定时设置 - multi_zone_thermo</title><style>" CSS_COMMON
-    ".lk{display:inline-block;margin-bottom:14px;font-size:14px;color:#0071e3;"
-    "text-decoration:none}"
-    ".ti{padding:16px;border-bottom:1px solid #f0f0f0;display:flex;"
-    "align-items:center;gap:10px}"
-    ".ti:last-child{border-bottom:0}"
-    ".ti .info{flex:1;min-width:0}"
-    ".ti .info b{display:block;font-size:16px;font-weight:600}"
-    ".ti .info span{display:block;font-size:13px;color:#86868b;margin-top:3px}"
-    ".ti.off .info b{color:#c7c7cc}"
-    ".sw{width:auto;padding:7px 15px;font-size:14px;flex:none;background:#e8e8ed;"
-    "color:#1d1d1f}"
-    ".sw.on{background:#34c759;color:#fff}"
-    ".del{width:auto;padding:7px 13px;font-size:14px;flex:none;background:#ffe5e5;"
-    "color:#c0392b}"
-    ".empty{padding:26px 16px;text-align:center;font-size:14px;color:#86868b;"
-    "line-height:1.8}"
-    ".sec{padding:16px;border-bottom:1px solid #f0f0f0}"
-    ".sec:last-child{border-bottom:0}"
-    ".sct{font-size:14px;font-weight:600;margin-bottom:10px}"
-    ".seg{display:flex;gap:8px}"
-    ".seg button{flex:1;padding:11px 0;font-size:15px;background:#f2f2f7;"
-    "color:#1d1d1f}"
-    ".seg button.on{background:#0071e3;color:#fff}"
-    ".days{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}"
-    ".days button{width:auto;flex:none;padding:8px 14px;font-size:14px;"
-    "background:#f2f2f7;color:#1d1d1f}"
-    ".days button.on{background:#0071e3;color:#fff}"
-    ".pwheel{position:relative;display:flex;gap:6px;height:200px;background:#f2f2f7;"
-    "border-radius:12px;overflow:hidden}"
-    ".pwheel:before,.pwheel:after{content:'';position:absolute;left:0;right:0;height:70px;"
+    "<title>定时设置 - multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_SUB
+    /* 定时列表行 */
+    ".a-trow{display:flex;align-items:center;gap:10px;padding:16px 20px;"
+    "border-bottom:1px solid var(--divider)}"
+    ".a-trow:last-child{border-bottom:0}"
+    ".a-trow .a-info{flex:1;min-width:0}"
+    ".a-trow .a-info b{display:block;font-size:17px;font-weight:600;letter-spacing:-.374px}"
+    ".a-trow .a-info span{display:block;font-size:14px;color:var(--muted);margin-top:2px;"
+    "letter-spacing:-.224px}"
+    ".a-trow.off .a-info b{color:#aeaeb2}"
+    ".a-del{flex:none;background:transparent;border:0;color:var(--bad);font-family:inherit;"
+    "font-size:14px;font-weight:600;letter-spacing:-.224px;padding:8px 12px;min-height:36px;"
+    "cursor:pointer}"
+    /* 星期药丸 */
+    ".a-days{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}"
+    ".a-days button{border:1px solid var(--hairline);background:var(--surface);"
+    "border-radius:var(--r-pill);padding:0 16px;min-height:36px;font-family:inherit;"
+    "font-size:14px;font-weight:600;letter-spacing:-.224px;color:var(--ink-80);cursor:pointer}"
+    ".a-days button.on{border-color:var(--blue);background:var(--blue-tint);color:var(--blue)}"
+    /* 时间选择：底部弹出的滚轮面板 */
+    ".a-ttg{padding:14px 8px;border:1px solid var(--hairline);border-radius:var(--r-md);"
+    "background:var(--surface);text-align:center;font-size:17px;color:var(--blue);cursor:pointer}"
+    ".a-pwheel{position:relative;display:flex;gap:6px;height:200px;background:var(--pearl);"
+    "border-radius:var(--r-md);overflow:hidden}"
+    /* 上下淡出遮罩：功能性遮罩，不是装饰渐变 */
+    ".a-pwheel:before,.a-pwheel:after{content:'';position:absolute;left:0;right:0;height:70px;"
     "pointer-events:none;z-index:2}"
-    ".pwheel:before{top:0;background:linear-gradient(#f2f2f7,transparent)}"
-    ".pwheel:after{bottom:0;background:linear-gradient(transparent,#f2f2f7)}"
-    ".pcol{flex:1;overflow-y:scroll;scroll-snap-type:y mandatory;height:100%;"
+    ".a-pwheel:before{top:0;background:linear-gradient(var(--pearl),transparent)}"
+    ".a-pwheel:after{bottom:0;background:linear-gradient(transparent,var(--pearl))}"
+    ".a-col{flex:1;overflow-y:scroll;scroll-snap-type:y mandatory;height:100%;"
     "-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:80px 0}"
-    ".pcol::-webkit-scrollbar{display:none}"
-    ".pitem{height:40px;line-height:40px;text-align:center;scroll-snap-align:center;"
-    "font-size:18px;color:#86868b}"
-    ".pmid{position:absolute;top:50%;left:6px;right:6px;height:40px;"
-    "transform:translateY(-50%);border-top:1px solid #d2d2d7;border-bottom:1px solid #d2d2d7;"
-    "pointer-events:none;z-index:1}"
-    ".ttrigger{padding:14px 8px;border:1px solid #d2d2d7;border-radius:10px;background:#fff;"
-    "text-align:center;font-size:16px;color:#0071e3}"
-    ".tpmask{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;"
-    "align-items:flex-end;z-index:100}"
-    ".tpmask.show{display:flex}"
-    ".tppanel{width:100%;max-width:480px;background:#fff;border-radius:16px 16px 0 0;"
+    ".a-col::-webkit-scrollbar{display:none}"
+    ".a-item{height:40px;line-height:40px;text-align:center;scroll-snap-align:center;"
+    "font-size:17px;color:var(--muted)}"
+    ".a-mid{position:absolute;top:50%;left:6px;right:6px;height:40px;transform:translateY(-50%);"
+    "border-top:1px solid #d2d2d7;border-bottom:1px solid #d2d2d7;pointer-events:none;z-index:1}"
+    ".a-tpmask{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:flex-end;z-index:100}"
+    ".a-tpmask.show{display:flex}"
+    ".a-tppanel{width:100%;max-width:480px;background:var(--surface);border-radius:18px 18px 0 0;"
     "padding-bottom:env(safe-area-inset-bottom)}"
-    ".tpbar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;"
-    "border-bottom:1px solid #f0f0f0}"
-    ".tpbar b{font-size:15px}"
-    ".tpc,.tpo{background:none;color:#0071e3;font-size:15px;padding:6px 10px}"
-    ".hint{margin-top:10px;font-size:12px;color:#86868b;line-height:1.6}"
-    ".warn{margin-bottom:14px;padding:11px 14px;border-radius:10px;"
-    "background:#fff8e1;color:#8a6d00;font-size:13px;line-height:1.6}"
-    "</style></head><body><div class=\"wrap\">"
-    "<a class=\"lk\" href=\"/?tab=c\">← 返回主面板</a>"
-    "<h1>定时设置</h1>"
-    "<p class=\"sub\">到点自动开关整机温控</p>"
-    "<div class=\"card\" style=\"margin-bottom:14px\"><div class=\"ti\">"
-    "<div class=\"info\"><b id=\"ctime\">--</b><span id=\"cstate\">正在读取设备时间…</span></div>"
+    ".a-tpbar{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;"
+    "border-bottom:1px solid var(--divider)}"
+    ".a-tpbar b{font-size:17px;font-weight:600;letter-spacing:-.374px}"
+    ".a-tpbar button{background:none;border:0;font-family:inherit;font-size:17px;color:var(--blue);"
+    "padding:6px 10px;cursor:pointer}"
+    "</style></head><body>"
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "</div></nav>"
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<a class=\"a-back\" href=\"/?tab=c\" aria-label=\"返回主面板\">" SVG_ARROWLEFT "</a>"
+    "<span class=\"a-title\">定时设置</span>"
     "</div></div>"
-    "<div class=\"card\" style=\"margin-bottom:14px\">"
-    "<div class=\"sec\"><div class=\"sct\">已添加的定时</div>"
-    "<div id=\"tl\"><div class=\"empty\">还没有定时任务</div></div></div>"
-    "</div>"
-    "<div class=\"card\">"
-    "<div class=\"sec\"><div class=\"sct\">选择定时内容</div>"
-    "<div class=\"seg\"><button id=\"bon\" class=\"on\" onclick=\"pact(1)\">打开设备</button>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<div class=\"a-card\"><div class=\"a-trow\">"
+    "<div class=\"a-info\"><b id=\"ctime\">--</b><span id=\"cstate\">正在读取设备时间…</span></div>"
+    "</div></div>"
+    "<div class=\"a-card\">"
+    "<div class=\"a-sect\">已添加的定时</div>"
+    "<div id=\"tl\"><div class=\"a-empty\">还没有定时任务</div></div></div>"
+    "<div class=\"a-card\">"
+    "<div class=\"a-sect\">选择定时内容</div>"
+    "<div style=\"padding:0 20px 18px\"><div class=\"a-seg\">"
+    "<button id=\"bon\" class=\"on\" onclick=\"pact(1)\">打开设备</button>"
     "<button id=\"boff\" onclick=\"pact(0)\">关闭设备</button></div></div>"
-    "<div class=\"sec\"><div class=\"sct\">重复设置</div>"
-    "<div class=\"seg\"><button id=\"bdaily\" class=\"on\" onclick=\"dset(1)\">每天</button>"
+    "<div class=\"a-sect\">重复设置</div>"
+    "<div style=\"padding:0 20px 18px\"><div class=\"a-seg\">"
+    "<button id=\"bdaily\" class=\"on\" onclick=\"dset(1)\">每天</button>"
     "<button id=\"bweek\" onclick=\"dset(0)\">自定义</button></div>"
-    "<div class=\"days\" id=\"wd\"></div></div>"
-    "<div class=\"sec\"><div class=\"sct\">选择时间</div>"
-    "<div class=\"ttrigger\" id=\"ttg\" onclick=\"openTP()\">点击选择时间</div>"
-    "<div class=\"hint\">点击选择时分秒。设备时间以网络校时为准（北京时间），校时之前定时不会执行。</div></div>"
-    "<div class=\"sec\"><button onclick=\"add(this)\">添加定时</button>"
-    "</div></div>"
+    "<div class=\"a-days\" id=\"wd\"></div></div>"
+    "<div class=\"a-sect\">选择时间</div>"
+    "<div style=\"padding:0 20px 18px\">"
+    "<div class=\"a-ttg\" id=\"ttg\" onclick=\"openTP()\">点击选择时间</div>"
+    "<p class=\"a-intro\" style=\"margin:12px 0 0\">点击选择时分秒。设备时间以网络校时为准（北京时间），校时之前定时不会执行。</p></div>"
+    "<div style=\"padding:0 20px 20px\">"
+    "<button class=\"a-btn\" style=\"width:100%\" onclick=\"add(this)\">添加定时</button></div>"
     "</div>"
-    "<div class=\"tpmask\" id=\"tpmask\" onclick=\"closeTP(event)\">"
-    "<div class=\"tppanel\">"
-    "<div class=\"tpbar\"><button class=\"tpc\" onclick=\"closeTP()\">取消</button>"
+    "</div></div>"
+    "<div class=\"a-tpmask\" id=\"tpmask\" onclick=\"closeTP(event)\">"
+    "<div class=\"a-tppanel\">"
+    "<div class=\"a-tpbar\"><button onclick=\"closeTP()\">取消</button>"
     "<b>选择时间</b>"
-    "<button class=\"tpo\" onclick=\"okTP()\">确定</button></div>"
-    "<div class=\"pwheel\"><div class=\"pmid\"></div>"
-    "<div class=\"pcol\" id=\"ch\"></div>"
-    "<div class=\"pcol\" id=\"cm\"></div>"
-    "<div class=\"pcol\" id=\"cs\"></div></div>"
+    "<button onclick=\"okTP()\">确定</button></div>"
+    "<div class=\"a-pwheel\"><div class=\"a-mid\"></div>"
+    "<div class=\"a-col\" id=\"ch\"></div>"
+    "<div class=\"a-col\" id=\"cm\"></div>"
+    "<div class=\"a-col\" id=\"cs\"></div></div>"
     "</div></div>"
     "<script>" JS_HELPERS
     /* 星期位掩码：bit0=周日 … bit6=周六，与 scheduler 组件一致 */
@@ -1437,22 +1516,22 @@ static const char *PAGE_TIMER_HTML =
     "function done(d,msg,btn){unlock(btn);if(!d.ok)alert(d.msg||msg);load();}"
     /* 填一列滚轮：n 个补零项 */
     "function fillCol(id,n){var el=document.getElementById(id),i,h='';"
-    "for(i=0;i<n;i++){h+='<div class=\"pitem\">'+pad(i)+'</div>';}"
+    "for(i=0;i<n;i++){h+='<div class=\"a-item\">'+pad(i)+'</div>';}"
     "el.innerHTML=h;}"
     /* 读一列滚轮当前停在哪一项：snap 后 scrollTop 是 40 的倍数 */
     "function pval(id){var el=document.getElementById(id);return Math.round(el.scrollTop/40);}"
     /* 点时间盒：弹出滚轮，滚轮停在当前时间；没选过就一直停在当前时间 */
     "function openTP(){var t=curHMS();"
-    "document.getElementById('tpmask').className='tpmask show';"
+    "document.getElementById('tpmask').className='a-tpmask show';"
     "document.getElementById('ch').scrollTop=t[0]*40;"
     "document.getElementById('cm').scrollTop=t[1]*40;"
     "document.getElementById('cs').scrollTop=t[2]*40;}"
     /* 确定：读三列的值，更新显示并关闭 */
     "function okTP(){curH=pval('ch');curM=pval('cm');curS=pval('cs');tpChosen=1;showHMS();"
-    "document.getElementById('tpmask').className='tpmask';}"
+    "document.getElementById('tpmask').className='a-tpmask';}"
     /* 取消：关闭。点遮罩空白处才关，点面板内不关 */
     "function closeTP(e){if(e&&e.target.id!=='tpmask')return;"
-    "document.getElementById('tpmask').className='tpmask';}"
+    "document.getElementById('tpmask').className='a-tpmask';}"
     "function init(){fillCol('ch',24);fillCol('cm',60);fillCol('cs',60);showHMS();"
     "var wd=document.getElementById('wd');"
     "WD.forEach(function(w){var b=document.createElement('button');"
@@ -1471,19 +1550,19 @@ static const char *PAGE_TIMER_HTML =
     "var s='';WD.forEach(function(w){if(d&w.b)s+=w.n+' ';});return s||'（未选星期）';}"
     "function rowt(t){"
     "var on=!!t.on;"
-    "return '<div class=\"ti'+(t.en?'':' off')+'\"><div class=\"info\"><b>'+"
+    "return '<div class=\"a-trow'+(t.en?'':' off')+'\"><div class=\"a-info\"><b>'+"
     "pad(t.h)+':'+pad(t.m)+':'+pad(t.s)+'</b><span>'+"
     "(on?'打开设备':'关闭设备')+' · '+dtext(t.days)+(t.cloud?'':' · 未同步')+'</span></div>'"
-    "+'<button class=\"sw'+(t.en?' on':'')+'\" onclick=\"tog(this,'+t.i+','+(t.en?0:1)+')\">'+"
+    "+'<button class=\"a-btn sm '+(t.en?'ghost':'outline')+'\" onclick=\"tog(this,'+t.i+','+(t.en?0:1)+')\">'+"
     "(t.en?'已启用':'已停用')+'</button>'"
-    "+'<button class=\"del\" onclick=\"del(this,'+t.i+')\">删除</button></div>';}"
+    "+'<button class=\"a-del\" onclick=\"del(this,'+t.i+')\">删除</button></div>';}"
     "function load(){if(busy)return;api('/api/timer').then(function(d){"
     "dev=d;"
     "document.getElementById('ctime').textContent=d.valid?d.time:'尚未校时';"
     "document.getElementById('cstate').textContent=d.valid?"
     "'设备时间（北京时间），已联网校时':'设备还没有网络时间，联网后自动校时，定时暂不执行';"
     "var h='';(d.tasks||[]).forEach(function(t){h+=rowt(t);});"
-    "if(!h)h='<div class=\"empty\">还没有定时任务</div>';"
+    "if(!h)h='<div class=\"a-empty\">还没有定时任务</div>';"
     "document.getElementById('tl').innerHTML=h;});}"
     /* 添加一条定时 */
     "function add(b){"
