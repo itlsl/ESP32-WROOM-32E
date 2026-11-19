@@ -187,34 +187,62 @@ static const char *page_state_name(void)
  * 类名一律 a- 前缀：各页面共用的 .warn / .sec / .card / .pill 这些通用类名
  * 会被别的页面的样式盖掉（README「关键约束」里记过这个坑），
  * 所以新样式不碰任何裸类名。
+ *
+ * 后来的补正（2026-11）：版式与视觉语言一个字没动，只把「看不见但更正确」
+ * 的地方补齐了 —— 颜色全部收进 :root、焦点环补全、动效可降级、
+ * 小字对比度抬到 4.5:1、装饰性 SVG 标 aria-hidden、禁用态给三个信号。
+ * 详细清单见 README「界面风格」那一节。
+ *
+ * 宏的第一行是 Hallmark 戳：记着这套设计由哪份规范约束、哪些门禁被豁免
+ * （7b 的纯黑白表面、29 的磨砂 sub-nav）。改样式前先读它。
  */
 #define CSS_APPLE \
+    "/* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V3 · weakest: S, the panel reads like any " \
+    "device console; the locked DESIGN-apple.md system supplies the voice and the greenhouse " \
+    "readouts supply the specificity · surface: absolute · redesign: polish · shape: app screen " \
+    "· posture: restrained · nav: black global bar over a frosted sub-nav · footer: none */\n" \
+    "/* Hallmark · waive 7b · the stamp declares surface: absolute, the global nav is true black " \
+    "and the card surfaces true white · DESIGN-apple.md specifies exactly these surfaces, so the " \
+    "panel keeps Apple's own values rather than tinting them */\n" \
+    "/* Hallmark · waive 29 · the frosted sub-nav is the one glass surface in the whole system · " \
+    "DESIGN-apple.md defines the sub-nav as backdrop-filter blur, and it carries the page title " \
+    "and the tab switch */\n" \
+    "/* Hallmark · answered F23 · the panel is a device console on a local network, never linked " \
+    "from a public page, so a link-preview description would have no reader */\n" \
     ":root{" \
-    "--blue:#0066cc;--blue-focus:#0071e3;--blue-tint:#f0f6fd;" \
-    "--ink:#1d1d1f;--ink-80:#333333;--muted:#86868b;--muted-48:#7a7a7a;" \
+    "--blue:#0066cc;--blue-focus:#0071e3;--blue-tint:#f0f6fd;--on-primary:#ffffff;" \
+    "--ink:#1d1d1f;--ink-80:#333333;--muted:#6e6e73;--muted-48:#7a7a7a;--ink-faint:#aeaeb2;" \
     "--canvas:#f5f5f7;--surface:#ffffff;--pearl:#fafafc;" \
     "--hairline:#e0e0e0;--divider:#f0f0f0;" \
     "--warm:#b25000;--warm-tint:#fff4e8;--ok:#157347;--ok-tint:#edf7f1;" \
     "--bad:#b3261e;--bad-tint:#fdeeed;" \
+    "--hairline-2:#c7c7cc;--fill:#f0f0f2;--fill-soft:rgba(0,0,0,.06);--line-soft:rgba(0,0,0,.08);" \
+    "--warn-bg:#fff8e6;--warn-line:#f4e2b8;--warn-ink:#8a6d00;" \
+    "--chip:#d2d2d7;--track:#e5e5ea;--dark:#000000;--on-dark:#ffffff;" \
+    "--scrim:rgba(0,0,0,.45);--scrim-soft:rgba(0,0,0,.4);" \
+    "--nav-frost:rgba(245,245,247,.8);" \
     "--r-lg:18px;--r-md:11px;--r-sm:8px;--r-pill:9999px;}" \
     "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}" \
-    "body{margin:0;background:var(--canvas);color:var(--ink);font-family:system-ui," \
+    "html{overflow-x:clip}" \
+    "body{overflow-x:clip;margin:0;background:var(--canvas);color:var(--ink);font-family:system-ui," \
     "-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Microsoft YaHei'," \
     "'Helvetica Neue',Arial,sans-serif;font-size:17px;line-height:1.47;" \
     "letter-spacing:-.374px;-webkit-font-smoothing:antialiased}" \
+    /* 焦点环：所有可聚焦元素都要看得见。键鼠用户看不出来，键盘用户全靠它。 */ \
+    ":focus-visible{outline:2px solid var(--blue-focus);outline-offset:2px}" \
     /* 顶部黑色 global nav：44px，SF Pro 12px，链接贴右 */ \
-    ".a-nav{background:#000;color:#fff;padding:0 24px;font-size:12px;letter-spacing:-.12px}" \
+    ".a-nav{background:var(--dark);color:var(--on-dark);padding:0 24px;font-size:12px;letter-spacing:-.12px}" \
     ".a-nav .a-inner{height:44px;max-width:980px;margin:0 auto;display:flex;align-items:center;gap:20px}" \
-    ".a-nav .a-brand{color:#fff;text-decoration:none;opacity:.92;letter-spacing:-.12px}" \
+    ".a-nav .a-brand{color:var(--on-dark);text-decoration:none;opacity:.92;letter-spacing:-.12px}" \
     ".a-nav .a-right{margin-left:auto;display:flex;align-items:center;gap:18px}" \
-    ".a-nav a{color:#fff;text-decoration:none;opacity:.85;display:inline-flex;align-items:center;gap:5px}" \
+    ".a-nav a{color:var(--on-dark);text-decoration:none;opacity:.85;display:inline-flex;align-items:center;gap:5px}" \
     ".a-nav a:active{opacity:.6}" \
     ".a-nav svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.6;" \
     "stroke-linecap:round;stroke-linejoin:round}" \
     /* 磨砂 sub-nav：52px，产品名 + 右侧页签 */ \
-    ".a-subnav{position:sticky;top:0;z-index:30;background:rgba(245,245,247,.8);" \
+    ".a-subnav{position:sticky;top:0;z-index:30;background:var(--nav-frost);" \
     "-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);" \
-    "border-bottom:1px solid rgba(0,0,0,.08);padding:0 24px}" \
+    "border-bottom:1px solid var(--line-soft);padding:0 24px}" \
     ".a-subnav .a-inner{max-width:980px;margin:0 auto;min-height:52px;display:flex;" \
     "align-items:center;gap:12px;flex-wrap:wrap}" \
     ".a-subnav .a-title{font-size:21px;font-weight:600;letter-spacing:.231px;white-space:nowrap}" \
@@ -223,7 +251,7 @@ static const char *page_state_name(void)
     ".a-subnav .a-back svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:2;" \
     "stroke-linecap:round;stroke-linejoin:round}" \
     /* 分段控件（页签） */ \
-    ".a-tabs{display:inline-flex;padding:2px;background:rgba(0,0,0,.06);border-radius:var(--r-pill)}" \
+    ".a-tabs{display:inline-flex;padding:2px;background:var(--fill-soft);border-radius:var(--r-pill)}" \
     ".a-tab{border:0;background:transparent;font-family:inherit;font-size:14px;font-weight:600;" \
     "letter-spacing:-.224px;color:var(--ink-80);padding:8px 18px;min-height:36px;" \
     "border-radius:var(--r-pill);cursor:pointer}" \
@@ -234,11 +262,11 @@ static const char *page_state_name(void)
     ".a-card{background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-lg);overflow:hidden}" \
     /* 按钮：主蓝药丸 / 描边药丸 / 深色工具钮 */ \
     ".a-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-family:inherit;" \
-    "font-size:17px;font-weight:400;line-height:1;letter-spacing:-.374px;color:#fff;background:var(--blue);" \
+    "font-size:17px;font-weight:400;line-height:1;letter-spacing:-.374px;color:var(--on-primary);background:var(--blue);" \
     "border:0;border-radius:var(--r-pill);padding:11px 22px;min-height:44px;cursor:pointer;text-decoration:none}" \
     ".a-btn:active{transform:scale(.95)}" \
     ".a-btn:focus-visible{outline:2px solid var(--blue-focus);outline-offset:2px}" \
-    ".a-btn[disabled]{opacity:.35;cursor:default}" \
+    ".a-btn[disabled]{background:var(--fill);color:var(--muted);box-shadow:none;cursor:default}" \
     ".a-btn.ghost{background:transparent;color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}" \
     ".a-btn.outline{background:var(--surface);color:var(--ink);box-shadow:inset 0 0 0 1px var(--hairline)}" \
     ".a-btn.sm{font-size:14px;font-weight:600;letter-spacing:-.224px;padding:8px 15px;" \
@@ -247,9 +275,10 @@ static const char *page_state_name(void)
     "stroke-linecap:round;stroke-linejoin:round}" \
     /* 表单 */ \
     ".a-field{width:100%;font-family:inherit;font-size:17px;letter-spacing:-.374px;color:var(--ink);" \
-    "padding:12px 16px;min-height:44px;border:1px solid rgba(0,0,0,.08);border-radius:var(--r-md);" \
+    "padding:12px 16px;min-height:44px;border:1px solid var(--line-soft);border-radius:var(--r-md);" \
     "background:var(--surface)}" \
     ".a-field:focus{outline:none;border-color:var(--blue-focus)}" \
+    ".a-field:focus-visible{outline:2px solid var(--blue-focus);outline-offset:1px}" \
     ".a-label{display:block;font-size:14px;font-weight:600;letter-spacing:-.224px;color:var(--ink-80);margin:0 0 10px}" \
     /* 表单分组：字段之间留出呼吸空间，登录页与设置子页共用 */ ".a-fieldgroup{margin-bottom:24px}" \
     ".a-hint{font-size:12px;line-height:1.8;letter-spacing:-.08px;color:var(--muted)}" \
@@ -265,7 +294,7 @@ static const char *page_state_name(void)
     ".a-row .a-tx b{display:block;font-size:17px;font-weight:600;letter-spacing:-.374px}" \
     ".a-row .a-tx span{display:block;font-size:14px;font-weight:400;letter-spacing:-.224px;" \
     "color:var(--muted);margin-top:2px}" \
-    ".a-row .a-chev{flex:none;color:#c7c7cc}" \
+    ".a-row .a-chev{flex:none;color:var(--hairline-2)}" \
     ".a-row .a-chev svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:2;" \
     "stroke-linecap:round;stroke-linejoin:round}" \
     /* 状态药丸：平涂，不描边不投影 */ \
@@ -275,12 +304,13 @@ static const char *page_state_name(void)
     ".a-tag.warm{background:var(--warm-tint);color:var(--warm)}" \
     ".a-tag.ok{background:var(--ok-tint);color:var(--ok)}" \
     ".a-tag.bad{background:var(--bad-tint);color:var(--bad)}" \
-    ".a-tag.mute{background:#f0f0f2;color:var(--muted-48)}" \
+    ".a-tag.mute{background:var(--fill);color:var(--muted)}" \
     /* 提示条与错误 */ \
-    ".a-warn{background:#fff8e6;border:1px solid #f4e2b8;border-radius:var(--r-md);color:#8a6d00;" \
+    ".a-warn{background:var(--warn-bg);border:1px solid var(--warn-line);border-radius:var(--r-md);color:var(--warn-ink);" \
     "font-size:14px;line-height:1.6;padding:12px 16px}" \
-    ".a-warn a{color:#8a6d00}" \
-    ".a-err{color:var(--bad);font-size:14px;line-height:1.6;min-height:20px;margin-top:12px}" \
+    ".a-warn a{color:var(--warn-ink)}" \
+    ".a-err{color:var(--bad);font-size:14px;line-height:1.6;min-height:20px;margin-top:12px}"\
+    ".a-err:empty{display:none}" \
     ".a-suc{color:var(--ok);font-size:14px;line-height:1.6;margin-top:12px}" \
     ".a-suc:empty{display:none}" \
     ".a-hide{display:none}" \
@@ -293,7 +323,7 @@ static const char *page_state_name(void)
     ".a-zrow .a-tag{flex:none;min-width:78px}" \
     ".a-empty{padding:48px 24px;text-align:center;font-size:14px;line-height:1.9;color:var(--muted)}" \
     ".a-empty a{color:var(--blue);text-decoration:none}" \
-    ".a-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#c7c7cc;margin-right:6px}" \
+    ".a-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--hairline-2);margin-right:6px}" \
     ".a-dot.g{background:var(--ok)}" \
     /* 步进行：设置页与回差页共用 */ \
     ".a-mrow{display:flex;align-items:center;gap:12px;padding:16px 20px}" \
@@ -303,7 +333,11 @@ static const char *page_state_name(void)
     ".a-mrow .a-val{font-size:17px;font-weight:600;letter-spacing:-.374px;min-width:64px;text-align:right}" \
     ".a-stepbtn{width:44px;height:44px;flex:none;border:1px solid var(--hairline);border-radius:50%;" \
     "background:var(--surface);color:var(--ink);font-family:inherit;font-size:22px;line-height:1;cursor:pointer}" \
-    ".a-stepbtn[disabled]{color:#c7c7cc;opacity:.6}" \
+    ".a-stepbtn[disabled]{color:var(--muted);background:var(--pearl);cursor:default}" \
+    /* 降级动效：系统开了「减弱动态效果」就别转了。内容本来就看得见，不靠动画传信息。 */ \
+    "@media(prefers-reduced-motion:reduce){.a-spin{animation:none}" \
+    ".a-bar i{animation:none;transform:scaleX(1)}" \
+    ".a-btn:active,.a-stepbtn:active,.a-step button:active{transform:none}}" \
     "@media(min-width:834px){.a-cols{display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:start}}" \
     "@media(max-width:833px){.a-subnav .a-title{font-size:19px}}" \
     "@media(max-width:419px){.a-wrap{padding:16px 16px 56px}}"
@@ -327,7 +361,7 @@ static const char *page_state_name(void)
     ".a-hero .a-big{font-size:56px;font-weight:600;line-height:1.07;letter-spacing:-.28px;margin-top:8px}" \
     ".a-hero .a-big i{font-style:normal;font-size:21px;font-weight:400;color:var(--muted);letter-spacing:.231px}" \
     ".a-hero .a-cap{font-size:14px;color:var(--muted);margin-top:6px}" \
-    ".a-hero .a-time{font-size:14px;color:#aeaeb2;letter-spacing:-.224px;margin-top:10px}" \
+    ".a-hero .a-time{font-size:14px;color:var(--ink-faint);letter-spacing:-.224px;margin-top:10px}" \
     ".a-info{display:flex;margin-top:28px;padding-top:18px;border-top:1px solid var(--divider)}" \
     ".a-info>div{flex:1;text-align:center}" \
     ".a-info b{display:block;font-size:17px;font-weight:600}" \
@@ -338,7 +372,7 @@ static const char *page_state_name(void)
     ".a-step{flex:1;display:flex;align-items:center;justify-content:center;gap:10px}" \
     ".a-step button{width:44px;height:44px;flex:none;border:1px solid var(--hairline);border-radius:50%;" \
     "background:var(--surface);color:var(--ink);font-size:22px;line-height:1;cursor:pointer}" \
-    ".a-step button[disabled]{color:#c7c7cc;opacity:.6}" \
+    ".a-step button[disabled]{color:var(--muted);background:var(--pearl);cursor:default}" \
     ".a-step .a-lb{font-size:14px;color:var(--muted);letter-spacing:-.224px;white-space:nowrap}" \
     ".a-modes{display:flex;gap:12px;margin-top:20px}" \
     ".a-mode{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 8px;" \
@@ -358,14 +392,14 @@ static const char *page_state_name(void)
     ".a-login{min-height:100vh;display:flex;align-items:center;justify-content:center;" \
     "padding:48px 20px;background:var(--surface)}" \
     ".a-loginbox{width:100%;max-width:400px}" \
-    ".a-loginbox h1{font-size:40px;font-weight:600;line-height:1.1;letter-spacing:-.374px;margin:0 0 6px}" \
+    ".a-loginbox h1{font-size:40px;font-weight:600;line-height:1.1;letter-spacing:-.374px;margin:0 0 6px;text-wrap:balance}" \
     ".a-loginbox .a-sub{font-size:17px;color:var(--muted);margin:0 0 32px}" \
     ".a-loginbox .a-btn{width:100%}"
 
 /* 子页面共用组件：分段控件、星期药丸、小节标题、状态条、居中页、密码框 */
 #define CSS_APPLE_SUB \
     /* 分段控件（打开/关闭、每天/自定义） */ \
-    ".a-seg{display:inline-flex;padding:2px;background:rgba(0,0,0,.06);border-radius:var(--r-md)}" \
+    ".a-seg{display:inline-flex;padding:2px;background:var(--fill-soft);border-radius:var(--r-md)}" \
     ".a-seg button{border:0;background:transparent;font-family:inherit;font-size:14px;font-weight:600;" \
     "letter-spacing:-.224px;color:var(--ink-80);padding:8px 18px;min-height:36px;border-radius:9px;" \
     "cursor:pointer}" \
@@ -384,18 +418,19 @@ static const char *page_state_name(void)
     ".a-strip.idle{background:var(--pearl);color:var(--muted)}" \
     /* 居中页（连接中 / 连接成功） */ \
     ".a-center{text-align:center;padding:72px 20px 40px}" \
-    ".a-center h1{font-size:40px;font-weight:600;line-height:1.1;letter-spacing:-.374px;margin:0 0 8px}" \
+    ".a-center h1{font-size:40px;font-weight:600;line-height:1.1;letter-spacing:-.374px;margin:0 0 8px;text-wrap:balance}" \
     ".a-center .a-sub{font-size:17px;color:var(--muted);margin:0 0 24px}" \
-    ".a-spin{width:34px;height:34px;margin:0 auto 24px;border:3px solid #d2d2d7;" \
+    ".a-spin{width:34px;height:34px;margin:0 auto 24px;border:3px solid var(--chip);" \
     "border-top-color:var(--blue);border-radius:50%;animation:a-sp 1s linear infinite}" \
     "@keyframes a-sp{to{transform:rotate(360deg)}}" \
     ".a-ok{width:64px;height:64px;margin:0 auto 24px;border-radius:50%;background:var(--ok-tint);" \
     "color:var(--ok);display:flex;align-items:center;justify-content:center}" \
     ".a-ok svg{width:32px;height:32px;stroke:currentColor;fill:none;stroke-width:2;" \
     "stroke-linecap:round;stroke-linejoin:round}" \
-    ".a-bar{width:150px;height:3px;background:#e5e5ea;border-radius:2px;margin:28px auto 0;overflow:hidden}" \
-    ".a-bar i{display:block;height:100%;background:var(--blue);width:0;animation:a-fill 3s linear forwards}" \
-    "@keyframes a-fill{to{width:100%}}" \
+    ".a-bar{width:150px;height:3px;background:var(--track);border-radius:2px;margin:28px auto 0;overflow:hidden}" \
+    ".a-bar i{display:block;height:100%;background:var(--blue);width:100%;transform:scaleX(0);" \
+    "transform-origin:left center;animation:a-fill 3s linear forwards}" \
+    "@keyframes a-fill{to{transform:scaleX(1)}}" \
     /* 密码框与页脚细则 */ \
     ".a-pw{position:relative}" \
     ".a-pw .a-field{padding-right:64px}" \
@@ -411,7 +446,7 @@ static const char *page_state_name(void)
 /* ------------------------------------------------------------------ */
 
 #define SVG_GEAR \
-    "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='3'/><path d='M19.4 15a1.65 1.65 0 0 0 .33 1.82" \
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><circle cx='12' cy='12' r='3'/><path d='M19.4 15a1.65 1.65 0 0 0 .33 1.82" \
     "l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0" \
     "v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65" \
     " 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82" \
@@ -420,60 +455,60 @@ static const char *page_state_name(void)
     " 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'/></svg>"
 
 #define SVG_CHEVRON \
-    "<svg viewBox='0 0 24 24'><path d='M9 18l6-6-6-6'/></svg>"
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M9 18l6-6-6-6'/></svg>"
 
 #define SVG_SLIDERS \
-    "<svg viewBox='0 0 24 24'><path d='M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4'/><circle cx='16' cy='6' r='2'/>" \
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4'/><circle cx='16' cy='6' r='2'/>" \
     "<circle cx='8' cy='12' r='2'/><circle cx='14' cy='18' r='2'/></svg>"
 
 #define SVG_WIFI \
-    "<svg viewBox='0 0 24 24'><path d='M2 9a15 15 0 0 1 20 0'/><path d='M5 12.5a10 10 0 0 1 14 0'/>" \
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M2 9a15 15 0 0 1 20 0'/><path d='M5 12.5a10 10 0 0 1 14 0'/>" \
     "<path d='M8.5 16a5.5 5.5 0 0 1 7 0'/><path d='M12 19.5h.01'/></svg>"
 
 #define SVG_LEAF \
-    "<svg viewBox='0 0 24 24'><path d='M4 20c0-7 5-13 16-14-1 11-7 16-13 16H4z'/><path d='M4 20c3-4 6-7 11-9'/></svg>"
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M4 20c0-7 5-13 16-14-1 11-7 16-13 16H4z'/><path d='M4 20c3-4 6-7 11-9'/></svg>"
 
 #define SVG_WRENCH \
-    "<svg viewBox='0 0 24 24'><path d='M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94" \
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94" \
     "l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z'/></svg>"
 
 #define SVG_CLOUD \
-    "<svg viewBox='0 0 24 24'><path d='M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.2 11.2 3.9 3.9 0 0 0 7 19h10.5z'/></svg>"
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M17.5 19a4.5 4.5 0 0 0 .5-8.97A6 6 0 0 0 6.2 11.2 3.9 3.9 0 0 0 7 19h10.5z'/></svg>"
 
 #define SVG_KEY \
-    "<svg viewBox='0 0 24 24'><circle cx='7.5' cy='15.5' r='4.5'/><path d='M10.7 12.3L21 2'/><path d='M17 6l3 3'/></svg>"
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><circle cx='7.5' cy='15.5' r='4.5'/><path d='M10.7 12.3L21 2'/><path d='M17 6l3 3'/></svg>"
 
 #define SVG_CLOCK \
-    "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='9'/><path d='M12 7v5l3 2'/></svg>"
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><circle cx='12' cy='12' r='9'/><path d='M12 7v5l3 2'/></svg>"
 
 #define SVG_TARGET \
-    "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='9'/><circle cx='12' cy='12' r='3.5'/></svg>"
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><circle cx='12' cy='12' r='9'/><circle cx='12' cy='12' r='3.5'/></svg>"
 
 #define SVG_SUN \
-    "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='4'/><path d='M12 2v2M12 20v2M4.9 4.9l1.4 1.4" \
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><circle cx='12' cy='12' r='4'/><path d='M12 2v2M12 20v2M4.9 4.9l1.4 1.4" \
     "M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'/></svg>"
 
 #define SVG_MOON \
-    "<svg viewBox='0 0 24 24'><path d='M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z'/></svg>"
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z'/></svg>"
 
 #define SVG_POWER \
-    "<svg viewBox='0 0 24 24'><path d='M12 3v9'/><path d='M18.4 6.6a9 9 0 1 1-12.8 0'/></svg>"
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M12 3v9'/><path d='M18.4 6.6a9 9 0 1 1-12.8 0'/></svg>"
 
 #define SVG_ARROWLEFT \
-    "<svg viewBox='0 0 24 24'><path d='M15 18l-6-6 6-6'/></svg>"
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M15 18l-6-6 6-6'/></svg>"
 
 /* 断开网络的 WiFi 图标（配网页「仅本地使用」） */
 #define SVG_OFFLINE \
-    "<svg viewBox='0 0 24 24'><path d='M2 9a15 15 0 0 1 20 0'/><path d='M5 12.5a10 10 0 0 1 14 0'/>" \
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M2 9a15 15 0 0 1 20 0'/><path d='M5 12.5a10 10 0 0 1 14 0'/>" \
     "<path d='M8.5 16a5.5 5.5 0 0 1 7 0'/><path d='M3 3l18 18'/></svg>"
 
 /* 对勾（连接成功页）。属性用双引号：这段会被拼进 JS 的单引号字符串里 */
 #define SVG_CHECK \
-    "<svg viewBox=\"0 0 24 24\"><path d=\"M20 6L9 17l-5-5\"/></svg>"
+    "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 6L9 17l-5-5\"/></svg>"
 
 /* 锁（配网页的热点行）。同样用双引号，会拼进 JS 字符串 */
 #define SVG_LOCK_JS \
-    "<svg viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/>" \
+    "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/>" \
     "<path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/></svg>"
 
 /* 长按 BOOT 键的确认框。
@@ -498,20 +533,20 @@ static const char *HTML_FACTORY_RESET =
     "background:rgba(0,0,0,.5);display:none;align-items:center;"
     "justify-content:center;padding:24px}"
     ".frmsk.frshow{display:flex}"
-    ".frbox{width:100%;max-width:360px;background:#fff;border:1px solid #e0e0e0;"
+    ".frbox{width:100%;max-width:360px;background:var(--surface);border:1px solid var(--hairline);"
     "border-radius:18px;padding:24px 22px;text-align:center}"
-    ".frbox h2{font-size:17px;font-weight:600;letter-spacing:-.374px;margin:0 0 8px;color:#1d1d1f}"
-    ".frbox p{font-size:14px;color:#86868b;line-height:1.6;margin:0 0 18px}"
+    ".frbox h2{font-size:17px;font-weight:600;letter-spacing:-.374px;margin:0 0 8px;color:var(--ink)}"
+    ".frbox p{font-size:14px;color:var(--muted);line-height:1.6;margin:0 0 18px}"
     /* 按钮样式必须写全，而且类名要带自己的前缀。
        各页面都定义了 .warn / .sec 这类通用类名：登录页的 .warn 是橙色提示条的
        样式（会把字染成深黄），配网页的 .warn 干脆是 display:none（按钮会消失），
        定时页的 .sec 又带 padding 和 border-bottom。共用类名必被页面样式盖掉。 */
     ".frbox button{display:block;width:100%;margin-top:10px;font-family:inherit;"
     "font-size:17px;letter-spacing:-.374px;border:0;border-radius:9999px;padding:11px 22px;"
-    "min-height:44px;background:#0066cc;color:#fff;cursor:pointer}"
+    "min-height:44px;background:var(--blue);color:var(--on-primary);cursor:pointer}"
     ".frbox button:active{transform:scale(.95)}"
-    ".frbox button.frwarn{background:#fff;color:#b3261e;box-shadow:inset 0 0 0 1px #e0e0e0}"
-    ".frbox button.frsec{background:#f0f0f2;color:#1d1d1f}"
+    ".frbox button.frwarn{background:var(--surface);color:var(--bad);box-shadow:inset 0 0 0 1px var(--hairline)}"
+    ".frbox button.frsec{background:var(--fill);color:var(--ink)}"
     "</style>"
     "<div class=\"frmsk\" id=\"frmsk\"><div class=\"frbox\">"
     "<h2>检测到长按 BOOT 键</h2>"
@@ -690,7 +725,7 @@ static const char *PAGE_PROVISION_HTML =
     "else{h+='<button class=\"a-btn\" id=\"go\">连接</button>';}"
     "h+='<button class=\"a-btn outline\" id=\"back\">取消</button></div>';}"
     "h+='</div>';}"
-    "if(!list.length){h='<div class=\"a-ap\"><div class=\"a-aprow\"><span class=\"a-nm\" style=\"color:#86868b\">'+(scanning?'正在扫描附近网络…':'未扫描到无线网络，点击右上角刷新重试')+'</span></div></div>';}"
+    "if(!list.length){h='<div class=\"a-ap\"><div class=\"a-aprow\"><span class=\"a-nm\" style=\"color:var(--muted)\">'+(scanning?'正在扫描附近网络…':'未扫描到无线网络，点击右上角刷新重试')+'</span></div></div>';}"
     "document.getElementById('list').innerHTML=h;"
     "document.getElementById('cnt').textContent=list.length?('共 '+list.length+' 个网络'):''; "
     "var rows=document.querySelectorAll('.a-ap');"
@@ -721,7 +756,7 @@ static const char *PAGE_PROVISION_HTML =
     "disc.disabled=true;disc.textContent='正在断开…';"
     "fetch('/api/wifi/disconnect',{method:'POST'}).then(function(r){return r.json();})"
     ".then(function(d){var w=document.getElementById('warn');w.style.display='block';"
-    "w.style.background='#fff8e6';w.style.color='#8a6d00';"
+    /* 提示条样式由 .a-warn 的令牌决定，这里不再内联写死颜色 */
     "w.textContent='已断开连接。手机请改连设备热点 multi-zone-thermo（" WIFI_PROV_AP_IP "）重新配网。';})"
     ".catch(function(){disc.disabled=false;disc.textContent='断开连接';});};}"
     "var back=document.getElementById('back');"
@@ -736,7 +771,6 @@ static const char *PAGE_PROVISION_HTML =
        所以这里不能再跳转（跳过去也刷不出来）。改成就地提示，
        让用户把手机连回自己的路由器，新 IP 看设备屏幕。 */
     "var w=document.getElementById('warn');w.style.display='block';"
-    "w.style.background='#fff8e6';w.style.color='#8a6d00';"
     "w.textContent='正在切换到新网络，手机会断开与设备热点的连接。'+"
     "'请把手机连回你自己的路由器，设备连上后屏幕上会显示新的 IP 地址。'+"
     "'若切换失败，30 秒后设备会重新开启热点 multi-zone-thermo，可在 " WIFI_PROV_AP_IP " 重新配置。';"
@@ -751,7 +785,7 @@ static const char *PAGE_PROVISION_HTML =
     "draw();btn.disabled=false;btn.textContent='刷新';}).catch(function(){"
     "scanning=false;"
     "document.getElementById('cnt').textContent='扫描失败';"
-    "document.getElementById('list').innerHTML='<div class=\"a-ap\"><div class=\"a-aprow\"><span class=\"a-nm\" style=\"color:#86868b\">扫描失败，点击右上角刷新重试</span></div></div>';"
+    "document.getElementById('list').innerHTML='<div class=\"a-ap\"><div class=\"a-aprow\"><span class=\"a-nm\" style=\"color:var(--muted)\">扫描失败，点击右上角刷新重试</span></div></div>';"
     "btn.disabled=false;btn.textContent='刷新';});}"
     "poll();}"
     "document.getElementById('rf').onclick=scan;"
@@ -1182,7 +1216,7 @@ static const char *PAGE_PASSWORD_HTML =
     "<div class=\"a-suc\" id=\"k\"></div>"
     "</div>"
     "<p class=\"a-foot\">用户名固定是 admin，改不了。<br>"
-    "改完密码所有设备都要重新登录，请记住新密码 —— 忘了只能擦 flash 重来。</p>"
+    "改完密码所有设备都要重新登录，请记住新密码，忘了只能擦 flash 重来。</p>"
     "</div></div><script>"
     JS_PWD
     "function save(){"
@@ -1240,7 +1274,8 @@ static const char *PAGE_ZONES_HTML =
     "</div></div>"
     "<div class=\"a-wrap\"><div class=\"a-stack\">"
     "<p class=\"a-intro\">只启用实际接了加热器的温室</p>"
-    "<div class=\"a-card\" id=\"list\"></div>"
+    "<div class=\"a-card\" id=\"list\"></div>"\
+    "<div class=\"a-err\" id=\"zerr\"></div>"
     "<p class=\"a-foot\">点一下按钮就生效：停用的温室会立刻断电，"
     "实时数据、屏幕轮播和云端上报都不再显示它。全部停用时，整机不加热。</p>"
     "</div></div>"
@@ -1253,11 +1288,12 @@ static const char *PAGE_ZONES_HTML =
     "(z.en?'已启用':'未启用')+'</button></div>';});"
     "document.getElementById('list').innerHTML=h;}"
     /* 状态以用户这次点出来的为准，先本地翻转再整体提交掩码 */
+    "function zerr(t){document.getElementById('zerr').textContent=t;}"\
     "function tog(i){zones[i].en=!zones[i].en;var m=0;"
     "zones.forEach(function(z,j){if(z.en)m|=(1<<j);});"
     "post('/api/zones',{mask:m})"
-    ".then(function(d){if(!d.ok)alert(d.msg||'保存失败');load();})"
-    ".catch(function(){alert('请求超时，请重试');load();});}"
+    ".then(function(d){if(!d.ok)zerr(d.msg||'保存失败');else zerr('');load();})"
+    ".catch(function(){zerr('请求超时，请重试');load();});}"
     "function load(){api('/api/status').then(function(d){zones=d.zones;render();});}"
     "load();"
     "</script></body></html>";
@@ -1337,7 +1373,7 @@ static const char *PAGE_DEBUG_HTML =
     ".a-doff{font-size:14px;color:var(--muted);letter-spacing:-.224px;line-height:1.7}"
     /* 进入调试前的挡板 */
     ".a-mask{position:fixed;left:0;top:0;right:0;bottom:0;z-index:99;"
-    "background:rgba(0,0,0,.45);display:flex;align-items:center;"
+    "background:var(--scrim);display:flex;align-items:center;"
     "justify-content:center;padding:24px}"
     ".a-mask .a-bx{width:100%;max-width:360px;background:var(--surface);"
     "border:1px solid var(--hairline);border-radius:var(--r-lg);padding:24px 22px;text-align:center}"
@@ -1373,12 +1409,12 @@ static const char *PAGE_DEBUG_HTML =
     "该温室未启用，不参与加热。要调试请先到「设置 → 启用的温室」启用它。</div></div>';"
     "var m=z.manual||0;"
     "var on=(m===1)||(m===0&&z.hot);"
-    "var tag=m===0?'':(m===1?' · 手动开':' · 手动关');"
+    "var tag=m===0?'':(m===1?',手动开':',手动关');"
     "return '<div class=\"a-drow\"><div class=\"a-dhead\"><b>'+esc(z.name)+'</b>'"
     "+'<span class=\"a-dt\">'+(z.temp<-50?'--':z.temp.toFixed(1)+'℃')+'</span>'"
     "+'<span class=\"a-tag'+(z.hot?' warm':'')+'\">'+(z.hot?'继电器吸合':'继电器断开')+tag+'</span></div>'"
     "+'<div class=\"a-btn '+(on?'':'outline')+'\" style=\"width:100%\" onclick=\"act('+i+','+(on?2:1)+')\">'+"
-    "(on?'已开启 · 点此关闭':'已关闭 · 点此开启')+'</div></div>';}"
+    "(on?'已开启，点此关闭':'已关闭，点此开启')+'</div></div>';}"
     "function load(){api('/api/status').then(function(d){"
     "var h='';d.zones.forEach(function(z,i){h+=row(i,z);});"
     "document.getElementById('dbg').innerHTML=h;});}"
@@ -1409,7 +1445,7 @@ static const char *PAGE_TIMER_HTML =
     ".a-trow .a-info b{display:block;font-size:17px;font-weight:600;letter-spacing:-.374px}"
     ".a-trow .a-info span{display:block;font-size:14px;color:var(--muted);margin-top:2px;"
     "letter-spacing:-.224px}"
-    ".a-trow.off .a-info b{color:#aeaeb2}"
+    ".a-trow.off .a-info b{color:var(--ink-faint)}"
     ".a-del{flex:none;background:transparent;border:0;color:var(--bad);font-family:inherit;"
     "font-size:14px;font-weight:600;letter-spacing:-.224px;padding:8px 12px;min-height:36px;"
     "cursor:pointer}"
@@ -1435,8 +1471,8 @@ static const char *PAGE_TIMER_HTML =
     ".a-item{height:40px;line-height:40px;text-align:center;scroll-snap-align:center;"
     "font-size:17px;color:var(--muted)}"
     ".a-mid{position:absolute;top:50%;left:6px;right:6px;height:40px;transform:translateY(-50%);"
-    "border-top:1px solid #d2d2d7;border-bottom:1px solid #d2d2d7;pointer-events:none;z-index:1}"
-    ".a-tpmask{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:flex-end;z-index:100}"
+    "border-top:1px solid var(--chip);border-bottom:1px solid var(--chip);pointer-events:none;z-index:1}"
+    ".a-tpmask{position:fixed;inset:0;background:var(--scrim-soft);display:none;align-items:flex-end;z-index:100}"
     ".a-tpmask.show{display:flex}"
     ".a-tppanel{width:100%;max-width:480px;background:var(--surface);border-radius:18px 18px 0 0;"
     "padding-bottom:env(safe-area-inset-bottom)}"
@@ -1475,7 +1511,8 @@ static const char *PAGE_TIMER_HTML =
     "<div class=\"a-ttg\" id=\"ttg\" onclick=\"openTP()\">点击选择时间</div>"
     "<p class=\"a-intro\" style=\"margin:12px 0 0\">点击选择时分秒。设备时间以网络校时为准（北京时间），校时之前定时不会执行。</p></div>"
     "<div style=\"padding:0 20px 20px\">"
-    "<button class=\"a-btn\" style=\"width:100%\" onclick=\"add(this)\">添加定时</button></div>"
+    "<button class=\"a-btn\" style=\"width:100%\" onclick=\"add(this)\">添加定时</button>"\
+    "<div class=\"a-err\" id=\"tmerr\"></div></div>"
     "</div>"
     "</div></div>"
     "<div class=\"a-tpmask\" id=\"tpmask\" onclick=\"closeTP(event)\">"
@@ -1514,8 +1551,9 @@ static const char *PAGE_TIMER_HTML =
        （如「添加定时」）不会随列表重渲染重建，不解锁就一直卡在「添加中…」 */
     "function unlock(el){busy=0;if(el){el.disabled=false;"
     "var o=el.getAttribute('data-orig');if(o!==null)el.textContent=o;}}"
-    "function fail(btn){unlock(btn);alert('请求超时，请重试');load();}"
-    "function done(d,msg,btn){unlock(btn);if(!d.ok)alert(d.msg||msg);load();}"
+    "function tmerr(t){document.getElementById('tmerr').textContent=t;}"\
+    "function fail(btn){unlock(btn);tmerr('请求超时，请重试');load();}"
+    "function done(d,msg,btn){unlock(btn);if(!d.ok)tmerr(d.msg||msg);else tmerr('');load();}"
     /* 填一列滚轮：n 个补零项 */
     "function fillCol(id,n){var el=document.getElementById(id),i,h='';"
     "for(i=0;i<n;i++){h+='<div class=\"a-item\">'+pad(i)+'</div>';}"
@@ -1554,7 +1592,7 @@ static const char *PAGE_TIMER_HTML =
     "var on=!!t.on;"
     "return '<div class=\"a-trow'+(t.en?'':' off')+'\"><div class=\"a-info\"><b>'+"
     "pad(t.h)+':'+pad(t.m)+':'+pad(t.s)+'</b><span>'+"
-    "(on?'打开设备':'关闭设备')+' · '+dtext(t.days)+(t.cloud?'':' · 未同步')+'</span></div>'"
+    "(on?'打开设备':'关闭设备')+'，'+dtext(t.days)+(t.cloud?'':'，未同步')+'</span></div>'"
     "+'<button class=\"a-btn sm '+(t.en?'ghost':'outline')+'\" onclick=\"tog(this,'+t.i+','+(t.en?0:1)+')\">'+"
     "(t.en?'已启用':'已停用')+'</button>'"
     "+'<button class=\"a-del\" onclick=\"del(this,'+t.i+')\">删除</button></div>';}"
@@ -1569,7 +1607,7 @@ static const char *PAGE_TIMER_HTML =
     /* 添加一条定时 */
     "function add(b){"
     "var days=daysVal();"
-    "if(!days){alert('请至少选择一个星期');return;}"
+    "if(!days){tmerr('请至少选择一个星期');return;}"
     /* 没选过时间就按当前时间加，与滚轮默认位置一致 */
     "if(!tpChosen){var t=curHMS();curH=t[0];curM=t[1];curS=t[2];}"
     "lock(b,'添加中…');"

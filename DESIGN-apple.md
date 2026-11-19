@@ -13,6 +13,7 @@ colors:
   body-muted: "#cccccc"
   ink-muted-80: "#333333"
   ink-muted-48: "#7a7a7a"
+  ink-muted-64: "#6e6e73"
   divider-soft: "#f0f0f0"
   hairline: "#e0e0e0"
   canvas: "#ffffff"
@@ -551,6 +552,47 @@ The structural breakpoints that matter for agents: 1440px (content lock), 1068px
 5. Display headlines stay SF Pro Display 600 with negative letter-spacing. Body stays SF Pro Text 400 at 17px. The boundary is unbreakable.
 6. The single drop-shadow (`rgba(0, 0, 0, 0.22) 3px 5px 30px`) is reserved for product photography only.
 7. When in doubt about emphasis: alternate surface (light → dark tile) before adding chrome.
+
+## Device Console (Local Web UI)
+
+This system was read off a marketing site: photography, product tiles, one artifact per screen. The
+device console that ships on the ESP32 uses the same visual language, but it is an **app screen**,
+not a gallery. Everything below is how the system behaves once it is applied to an app screen —
+the tokens, type and surfaces above stay exactly as written; only the rules below are added.
+
+**Tokens are the only place a colour is written.** Every value that appears on screen — surfaces,
+hairlines, ink, the frosted nav, the scrim behind a modal — is declared once in the `:root` token
+block and referenced with `var(--…)` everywhere else. A literal hex in a rule is a defect, not a
+shortcut: it is how a palette drifts into forty shades of grey.
+
+**Contrast floor 4.5:1 for text.** `{colors.ink-muted-48}` (#7a7a7a) sits at about 4.0:1 on white
+and fails for 14px secondary copy. Secondary text on light surfaces uses
+`{colors.ink-muted-64}` (#6e6e73), Apple's own `secondaryLabel` value, which clears 4.5:1. A
+disabled control is exempt from the floor but must still say so three ways — fill, ink and
+cursor — never by opacity alone.
+
+**Every focusable element shows a focus ring.** `:focus-visible` with a 2px
+`{colors.primary-focus}` outline, on the element, not on a wrapper. Keyboard users have no
+hover to fall back on.
+
+**Motion is optional.** Every animation — the loading spinner, the progress bar, the press
+scale — has a `prefers-reduced-motion: reduce` fallback that stops it. Nothing in this system
+is communicated by movement alone, so stopping it loses no information.
+
+**Progress animates `transform`, never `width`.** A width animation re-runs layout on every
+frame; a `scaleX` transform does not.
+
+**Decorative SVG is `aria-hidden`.** Icons carry no meaning a screen reader should announce;
+the control that holds them carries the name.
+
+**Native dialogs are not the interface.** No `alert()`. Errors and confirmations render inside
+the page, in the surface that owns them.
+
+**Words are not separators.** Two facts joined by a middle dot read as one string. Join them
+with a comma, or put them on separate lines.
+
+**The scroll container clips.** `overflow-x: clip` on both `html` and `body`: a wide table or a
+long SSID must never produce a horizontal scrollbar on a phone.
 
 ## Known Gaps
 
