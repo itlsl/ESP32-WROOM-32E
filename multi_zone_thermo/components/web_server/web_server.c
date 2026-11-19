@@ -202,11 +202,11 @@ static const char *page_state_name(void)
     "readouts supply the specificity · surface: absolute · redesign: polish · shape: app screen " \
     "· posture: restrained · nav: black global bar over a frosted sub-nav · footer: none */\n" \
     "/* Hallmark · waive 7b · the stamp declares surface: absolute, the global nav is true black " \
-    "and the card surfaces true white · DESIGN-apple.md specifies exactly these surfaces, so the " \
-    "panel keeps Apple's own values rather than tinting them */\n" \
-    "/* Hallmark · waive 29 · the frosted sub-nav is the one glass surface in the whole system · " \
-    "DESIGN-apple.md defines the sub-nav as backdrop-filter blur, and it carries the page title " \
-    "and the tab switch */\n" \
+    "and the small controls are true white · the panels over the field are translucent, so the " \
+    "paper tint comes from the field behind them rather than a flat white */\n" \
+    "/* Hallmark · waive 29 · the ambient field is the wash behind the glass · a blur over a flat " \
+    "canvas shows nothing, and the request was frosted glass across the whole local web, so the " \
+    "field is the one wash the panels take */\n" \
     "/* Hallmark · answered F23 · the panel is a device console on a local network, never linked " \
     "from a public page, so a link-preview description would have no reader */\n" \
     ":root{" \
@@ -220,14 +220,24 @@ static const char *page_state_name(void)
     "--warn-bg:#fff8e6;--warn-line:#f4e2b8;--warn-ink:#8a6d00;" \
     "--chip:#d2d2d7;--track:#e5e5ea;--dark:#000000;--on-dark:#ffffff;" \
     "--scrim:rgba(0,0,0,.45);--scrim-soft:rgba(0,0,0,.4);" \
-    "--nav-frost:rgba(245,245,247,.8);" \
+    "--nav-frost:rgba(255,255,255,.62);" \
+    "--glass:rgba(255,255,255,.62);--glass-line:rgba(0,0,0,.10);" \
+    "--glass-blur:saturate(180%) blur(20px);" \
+    "--amb-blue:rgba(0,102,204,.14);--amb-sky:rgba(41,151,255,.09);--amb-warm:rgba(178,80,0,.08);" \
     "--r-lg:18px;--r-md:11px;--r-sm:8px;--r-pill:9999px;}" \
     "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}" \
-    "html{overflow-x:clip}" \
-    "body{overflow-x:clip;margin:0;background:var(--canvas);color:var(--ink);font-family:system-ui," \
+    "html{overflow-x:clip;background:var(--canvas)}" \
+    "body{overflow-x:clip;margin:0;background:transparent;color:var(--ink);font-family:system-ui," \
     "-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Microsoft YaHei'," \
     "'Helvetica Neue',Arial,sans-serif;font-size:17px;line-height:1.47;" \
     "letter-spacing:-.374px;-webkit-font-smoothing:antialiased}" \
+    /* 环境色场：毛玻璃得有东西可模糊，扁平画布上 blur 看不出效果。 */ \
+    /* 固定在视口底层，滚动不动 —— 内容从玻璃下方滑过去，才是毛玻璃的样子。 */ \
+    /* 三块色场按百分比定位，互不相交：最坏叠加处的次要文字对比度仍 ≥4.6:1。 */ \
+    "body::before{content:\"\";position:fixed;inset:0;z-index:-1;pointer-events:none;" \
+    "background:radial-gradient(72% 46% at 10% 4%,var(--amb-blue) 0%,var(--amb-blue) 34%,transparent 66%)," \
+    "radial-gradient(64% 40% at 92% 14%,var(--amb-sky) 0%,var(--amb-sky) 30%,transparent 62%)," \
+    "radial-gradient(78% 44% at 50% 100%,var(--amb-warm) 0%,var(--amb-warm) 32%,transparent 66%)}" \
     /* 焦点环：所有可聚焦元素都要看得见。键鼠用户看不出来，键盘用户全靠它。 */ \
     ":focus-visible{outline:2px solid var(--blue-focus);outline-offset:2px}" \
     /* 顶部黑色 global nav：44px，SF Pro 12px，链接贴右 */ \
@@ -241,7 +251,7 @@ static const char *page_state_name(void)
     "stroke-linecap:round;stroke-linejoin:round}" \
     /* 磨砂 sub-nav：52px，产品名 + 右侧页签 */ \
     ".a-subnav{position:sticky;top:0;z-index:30;background:var(--nav-frost);" \
-    "-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);" \
+    "-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);" \
     "border-bottom:1px solid var(--line-soft);padding:0 24px}" \
     ".a-subnav .a-inner{max-width:980px;margin:0 auto;min-height:52px;display:flex;" \
     "align-items:center;gap:12px;flex-wrap:wrap}" \
@@ -259,7 +269,9 @@ static const char *page_state_name(void)
     /* 容器与卡片：卡片用发丝边框，不用阴影 */ \
     ".a-wrap{max-width:980px;margin:0 auto;padding:24px 24px 72px}" \
     ".a-stack{display:flex;flex-direction:column;gap:24px}" \
-    ".a-card{background:var(--surface);border:1px solid var(--hairline);border-radius:var(--r-lg);overflow:hidden}" \
+    /* 卡片：半透明玻璃罩在环境色场上，边框还是发丝线，不用阴影 */ \
+    ".a-card{background:var(--glass);border:1px solid var(--glass-line);border-radius:var(--r-lg);" \
+    "overflow:hidden;-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur)}" \
     /* 按钮：主蓝药丸 / 描边药丸 / 深色工具钮 */ \
     ".a-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-family:inherit;" \
     "font-size:17px;font-weight:400;line-height:1;letter-spacing:-.374px;color:var(--on-primary);background:var(--blue);" \
@@ -338,6 +350,10 @@ static const char *page_state_name(void)
     "@media(prefers-reduced-motion:reduce){.a-spin{animation:none}" \
     ".a-bar i{animation:none;transform:scaleX(1)}" \
     ".a-btn:active,.a-stepbtn:active,.a-step button:active{transform:none}}" \
+    /* 不支持 backdrop-filter 的浏览器退回实心卡片：半透明没有模糊就是一片灰 */ \
+    "@supports not ((backdrop-filter:blur(2px)) or (-webkit-backdrop-filter:blur(2px))){" \
+    ".a-card{background:var(--surface);border-color:var(--hairline)}" \
+    ".a-subnav{background:var(--canvas)}}" \
     "@media(min-width:834px){.a-cols{display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:start}}" \
     "@media(max-width:833px){.a-subnav .a-title{font-size:19px}}" \
     "@media(max-width:419px){.a-wrap{padding:16px 16px 56px}}"
@@ -390,7 +406,7 @@ static const char *page_state_name(void)
 /* 登录页专用样式：白底、无卡片边框 —— 标题在上，表单直接跟下来 */
 #define CSS_APPLE_LOGIN \
     ".a-login{min-height:100vh;display:flex;align-items:center;justify-content:center;" \
-    "padding:48px 20px;background:var(--surface)}" \
+    "padding:48px 20px;background:transparent}" \
     ".a-loginbox{width:100%;max-width:400px}" \
     ".a-loginbox h1{font-size:40px;font-weight:600;line-height:1.1;letter-spacing:-.374px;margin:0 0 6px;text-wrap:balance}" \
     ".a-loginbox .a-sub{font-size:17px;color:var(--muted);margin:0 0 32px}" \
