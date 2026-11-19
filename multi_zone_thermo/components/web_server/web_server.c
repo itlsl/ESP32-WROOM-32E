@@ -250,7 +250,8 @@ static const char *page_state_name(void)
     "padding:12px 16px;min-height:44px;border:1px solid rgba(0,0,0,.08);border-radius:var(--r-md);" \
     "background:var(--surface)}" \
     ".a-field:focus{outline:none;border-color:var(--blue-focus)}" \
-    ".a-label{display:block;font-size:14px;font-weight:600;letter-spacing:-.224px;color:var(--ink-80);margin:0 0 8px}" \
+    ".a-label{display:block;font-size:14px;font-weight:600;letter-spacing:-.224px;color:var(--ink-80);margin:0 0 10px}" \
+    /* 表单分组：字段之间留出呼吸空间，登录页与设置子页共用 */ ".a-fieldgroup{margin-bottom:24px}" \
     ".a-hint{font-size:12px;line-height:1.8;letter-spacing:-.08px;color:var(--muted)}" \
     /* 列表行 */ \
     ".a-row{display:flex;align-items:center;gap:14px;padding:16px 20px;border-bottom:1px solid var(--divider);" \
@@ -280,6 +281,8 @@ static const char *page_state_name(void)
     "font-size:14px;line-height:1.6;padding:12px 16px}" \
     ".a-warn a{color:#8a6d00}" \
     ".a-err{color:var(--bad);font-size:14px;line-height:1.6;min-height:20px;margin-top:12px}" \
+    ".a-suc{color:var(--ok);font-size:14px;line-height:1.6;margin-top:12px}" \
+    ".a-suc:empty{display:none}" \
     ".a-hide{display:none}" \
     /* 列表行：温室列表与设置项共用 */ \
     ".a-zrow{display:flex;align-items:center;gap:16px;padding:16px 20px;border-bottom:1px solid var(--divider)}" \
@@ -357,7 +360,6 @@ static const char *page_state_name(void)
     ".a-loginbox{width:100%;max-width:400px}" \
     ".a-loginbox h1{font-size:40px;font-weight:600;line-height:1.1;letter-spacing:-.374px;margin:0 0 6px}" \
     ".a-loginbox .a-sub{font-size:17px;color:var(--muted);margin:0 0 32px}" \
-    ".a-fieldgroup{margin-bottom:20px}" \
     ".a-loginbox .a-btn{width:100%}"
 
 /* 子页面共用组件：分段控件、星期药丸、小节标题、状态条、居中页、密码框 */
