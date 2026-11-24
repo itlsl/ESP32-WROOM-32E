@@ -4,7 +4,7 @@
 
 | 组件 | 一句话职责 | 详细文档 |
 |------|------|------|
-| [`temp_sensors/`](temp_sensors/) | 6 路 NTC 温度采集（ADC1），逐路切换真实采样/模拟值 | [README](temp_sensors/README.md) |
+| [`temp_sensors/`](temp_sensors/) | 6 路 NTC 温度采集（ADC1），逐路切换真实采样/模拟值，自带中位数 + 低通去抖 | [README](temp_sensors/README.md) |
 | [`sht4x/`](sht4x/) | SHT4x 环境温湿度采集（I2C1），自采样并缓存最新值 | [README](sht4x/README.md) |
 | [`relay/`](relay/) | 6 路加热继电器 GPIO 输出，高/低电平触发可配 | [README](relay/README.md) |
 | [`zone_ctrl/`](zone_ctrl/) | 温控状态机：温度 / 目标 / 模式 / 开关的**唯一真源** | [README](zone_ctrl/README.md) |

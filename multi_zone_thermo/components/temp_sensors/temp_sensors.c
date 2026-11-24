@@ -4,9 +4,22 @@
  * 6 路 NTC 接在 ADC1 上（GPIO36/39/34/35/32/33，依次是温度通道 1~6，
  * 与继电器 GPIO13/14/27/17/18/19 一一对应同一个温室）。
  * 用 ADC1 而不是 ADC2 是必须的：ADC2 与 WiFi 射频共用，WiFi 工作时读不了。
+ *
+ * 单次 ADC 读数会抖（19℃ 跳到 17℃ 再跳回来），软件分两层压：
+ *   ① 中位数去尖峰 —— 一轮里连采 8 次（批次间隔 20ms），6 路轮流采，
+ *      每路取 8 个值的中位数。中位数比均值抗单点尖峰：某个样本被
+ *      WiFi 发射的电流尖峰打飞时，均值被拖走一大截，中位数只丢掉那一个点。
+ *      20ms 的批次间隔还能把撞上尖峰和没撞上的样本摊开。
+ *   ② 一阶低通（EMA）—— y += (x - y) * α，采样周期 1 秒、α=0.15，
+ *      时间常数约 6.7 秒，稳态抖动压到 ±0.2℃ 以内。
+ *
+ * 采样放在独立任务里按固定周期跑，对外只给最近一轮的滤波结果：
+ * 读数与调用频率无关（网页、上报、温控判定共用同一份滤波结果，
+ * 各自去采样会互相偷样本），调用方也不用等采样。
  */
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -14,6 +27,7 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
@@ -27,8 +41,25 @@
    若某一路又断开，把对应的位清 0，改走模拟值。 */
 #define SENSOR_REAL_MASK   0x3F
 
-/* 无效读数的告警限流：采样周期 2 秒，不限流会刷屏 */
+/* 无效读数的告警限流：按「轮」计（一轮 1 秒），不限流会刷屏 */
 #define INVALID_LOG_EVERY   30
+
+/* 采样节奏 */
+#define SAMPLE_PERIOD_MS    1000  /* 一轮采样的周期 */
+#define MEDIAN_COUNT        8     /* 每路一轮取几个样本算中位数 */
+#define SAMPLE_GAP_MS       20    /* 批次间隔，把撞上 WiFi 尖峰和没撞上的样本摊开 */
+
+/* 一阶低通系数：y += (x - y) * ALPHA。时间常数 ≈ 采样周期 / ALPHA ≈ 6.7 秒 */
+#define FILTER_ALPHA        0.15f
+
+/* 连续几轮读数无效才判为掉线 —— 偶发一次坏值不该让页面闪「--」 */
+#define INVALID_STREAK      3
+
+/* 启动时等第一轮采样完成的上限：初始化返回后第一读就必须是真实温度 */
+#define FIRST_ROUND_WAIT_MS 1000
+
+/* 采样任务栈 */
+#define SENSOR_TASK_STACK   3072
 
 /* NTC B395010K 参数 */
 #define NTC_R25_OHMS      10000.0f
@@ -66,8 +97,20 @@ static const int s_gpios[TEMP_SENSOR_COUNT] = { 36, 39, 34, 35, 32, 33 };
 static adc_oneshot_unit_handle_t s_unit;
 static adc_cali_handle_t s_cali;
 
-/* 各路无效读数的累计次数，用于告警限流 */
+/* 每路独立的滤波状态：滤波值、滤波值是否已建立 */
+static float s_filtered[TEMP_SENSOR_COUNT];
+static bool s_filtered_valid[TEMP_SENSOR_COUNT];
+
+/* 对外缓存：最近一轮的滤波结果 */
+static volatile float s_latest[TEMP_SENSOR_COUNT];
+static volatile bool s_latest_valid[TEMP_SENSOR_COUNT];
+
+/* 各路连续无效轮数与告警限流计数 */
+static int s_invalid_streak[TEMP_SENSOR_COUNT];
 static int s_invalid_log_count[TEMP_SENSOR_COUNT];
+
+/* 第一轮采样是否已完成（初始化时用来等首读） */
+static volatile bool s_first_round_done;
 
 /**
  * 生成一路假温度：基准值 + 分钟级缓慢漂移 + 小抖动。
@@ -125,6 +168,147 @@ static float ntc_mv_to_temp(float mv)
 }
 
 /**
+ * 读一路温度（℃）。
+ *
+ * 走真实采样还是模拟值，由 SENSOR_REAL_MASK 逐位决定。
+ *
+ * @param out_celsius  读到的温度（℃）
+ * @param out_mv       读到的 ADC 电压（mV），采样失败时为 0
+ * @return ESP_OK 成功；ESP_ERR_NOT_FOUND 读数无效（开路、短路、越界）
+ */
+static esp_err_t read_channel(int idx, float *out_celsius, int *out_mv)
+{
+    if (!(SENSOR_REAL_MASK & (1u << idx))) {
+        /* 未开启真实采样的通道：引脚悬空，真实读数是噪声，用模拟值顶替 */
+        *out_celsius = simulate_temp(idx);
+        *out_mv = 0;
+        return ESP_OK;
+    }
+
+    int mv = 0;
+    esp_err_t err;
+    if (s_cali) {
+        err = adc_oneshot_get_calibrated_result(s_unit, s_cali, s_channels[idx], &mv);
+    } else {
+        int raw = 0;
+        err = adc_oneshot_read(s_unit, s_channels[idx], &raw);
+        mv = raw * MV_FULL_SCALE / RAW_FULL_SCALE;
+    }
+    *out_mv = mv;
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "GPIO%d 采样失败: %s", s_gpios[idx], esp_err_to_name(err));
+        return err;
+    }
+
+    float t = ntc_mv_to_temp((float)mv);
+    if (t == TEMP_SENSOR_INVALID) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    *out_celsius = t;
+    return ESP_OK;
+}
+
+/**
+ * 取中位数（插入排序，样本只有几个，够用）。
+ *
+ * 用中位数而不是平均值：单个样本被 WiFi 尖峰打飞时，
+ * 平均值会被拖走一大截，中位数只丢掉那一个点。
+ */
+static float median_of(float *samples, int n)
+{
+    for (int i = 1; i < n; i++) {
+        float key = samples[i];
+        int j = i - 1;
+        while (j >= 0 && samples[j] > key) {
+            samples[j + 1] = samples[j];
+            j--;
+        }
+        samples[j + 1] = key;
+    }
+    return samples[n / 2];
+}
+
+/**
+ * 跑一轮采样：6 路各采 MEDIAN_COUNT 个样本 → 取中位数 → 低通滤波 → 写缓存。
+ *
+ * 一轮 8 个批次，每批次把 6 路依次采一遍，批次之间隔 20ms。
+ * 任何一路整轮都没读到有效值时，这一轮就当它无效（连续 INVALID_STREAK 轮才判掉线）。
+ */
+static void sampling_round(void)
+{
+    float samples[TEMP_SENSOR_COUNT][MEDIAN_COUNT];
+    int got[TEMP_SENSOR_COUNT] = { 0 };
+    int last_mv[TEMP_SENSOR_COUNT] = { 0 };
+
+    for (int round = 0; round < MEDIAN_COUNT; round++) {
+        for (int i = 0; i < TEMP_SENSOR_COUNT; i++) {
+            float v;
+            int mv = 0;
+            if (read_channel(i, &v, &mv) == ESP_OK) {
+                samples[i][got[i]++] = v;
+            }
+            last_mv[i] = mv;
+        }
+        /* 批次之间留间隔：撞上 WiFi 发射尖峰和没撞上的样本被摊开 */
+        if (round + 1 < MEDIAN_COUNT) {
+            vTaskDelay(pdMS_TO_TICKS(SAMPLE_GAP_MS));
+        }
+    }
+
+    for (int i = 0; i < TEMP_SENSOR_COUNT; i++) {
+        if (got[i] == 0) {
+            /* 这一路整轮都没读到有效值：连续几轮才判掉线，
+               偶发一次坏值不该让页面闪「--」 */
+            if (++s_invalid_streak[i] >= INVALID_STREAK) {
+                s_latest_valid[i] = false;
+            }
+            /* 限流告警：电压越界多半是接线没接好或上拉电阻不符。
+               带出 mV：接近电源轨 = 开路（没插传感器），接近 0 = 短路。 */
+            if (++s_invalid_log_count[i] % INVALID_LOG_EVERY == 1) {
+                ESP_LOGW(TAG, "GPIO%d 读数无效（%d mV），该路不参与加热判定",
+                         s_gpios[i], last_mv[i]);
+            }
+            continue;
+        }
+
+        if (s_invalid_streak[i] >= INVALID_STREAK) {
+            ESP_LOGI(TAG, "GPIO%d 温度恢复正常", s_gpios[i]);
+        }
+        s_invalid_streak[i] = 0;
+        s_invalid_log_count[i] = 0;
+
+        float m = median_of(samples[i], got[i]);
+        if (!s_filtered_valid[i]) {
+            s_filtered[i] = m;
+            s_filtered_valid[i] = true;
+        } else {
+            s_filtered[i] += (m - s_filtered[i]) * FILTER_ALPHA;
+        }
+        s_latest[i] = s_filtered[i];
+        s_latest_valid[i] = true;
+    }
+}
+
+/**
+ * 采样任务：固定周期采样 → 中位数 → 低通滤波 → 写缓存。
+ */
+static void temp_sensor_task(void *arg)
+{
+    for (;;) {
+        int64_t start = esp_timer_get_time();
+
+        sampling_round();
+        s_first_round_done = true;
+
+        /* 扣掉采样耗时，保证周期就是 SAMPLE_PERIOD_MS */
+        int wait_ms = SAMPLE_PERIOD_MS - (int)((esp_timer_get_time() - start) / 1000);
+        if (wait_ms > 0) {
+            vTaskDelay(pdMS_TO_TICKS(wait_ms));
+        }
+    }
+}
+
+/**
  * 配置 ADC1 与 6 个采集通道。
  *
  * eFuse 校准不可用时不报错，改用未校准的粗略换算继续工作。
@@ -178,19 +362,38 @@ esp_err_t temp_sensors_init(void)
         }
     }
 
-    ESP_LOGI(TAG, "温度采集就绪：%d 路 ADC1，真实采样 %d 路%s%s%s，%d 路走模拟",
+    /* 采样任务：固定周期采样 → 中位数 → 低通滤波 → 写缓存。
+       对外只给缓存结果：调用方不阻塞，也不会互相偷样本。 */
+    if (xTaskCreate(temp_sensor_task, "temp_sensor", SENSOR_TASK_STACK, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "采样任务创建失败");
+        return ESP_FAIL;
+    }
+
+    /* 等第一轮采样完成：初始化返回后主循环的第一读就要是真实温度，
+       否则开机头几秒屏幕上是「--」 */
+    for (int waited = 0; waited < FIRST_ROUND_WAIT_MS && !s_first_round_done; waited += 10) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!s_first_round_done) {
+        ESP_LOGW(TAG, "首轮采样超时，温度将稍后更新");
+    }
+
+    ESP_LOGI(TAG, "温度采集就绪：%d 路 ADC1，真实采样 %d 路%s%s%s，%d 路走模拟；"
+                  "%d 毫秒一轮，中位数 + 低通滤波（时间常数约 6.7 秒）",
              TEMP_SENSOR_COUNT, real_cnt,
              real_cnt ? "（温室 " : "",
              real_cnt ? real_list : "",
              real_cnt ? "）" : "",
-             TEMP_SENSOR_COUNT - real_cnt);
+             TEMP_SENSOR_COUNT - real_cnt,
+             SAMPLE_PERIOD_MS);
     return ESP_OK;
 }
 
 /**
  * 读出各路温度（℃）。
  *
- * 单路采样失败不影响其它路，失败的那路填 -99 表示无效。
+ * 读的是采样任务最近一轮算好的滤波结果，不阻塞、不触发采样。
+ * 某路当前无效时填 -99（无效的那一路不参与加热判定）。
  *
  * @param out  接收数组，长度至少为 max
  * @param max  最多读几路（实际路数上限为 TEMP_SENSOR_COUNT）
@@ -204,35 +407,7 @@ int temp_sensors_read(float *out, int max)
 
     int n = (max < TEMP_SENSOR_COUNT) ? max : TEMP_SENSOR_COUNT;
     for (int i = 0; i < n; i++) {
-        if (!(SENSOR_REAL_MASK & (1u << i))) {
-            /* 未开启真实采样的通道：引脚悬空，真实读数是噪声，用模拟值顶替 */
-            out[i] = simulate_temp(i);
-            continue;
-        }
-
-        int mv = 0;
-        esp_err_t err;
-        if (s_cali) {
-            err = adc_oneshot_get_calibrated_result(s_unit, s_cali, s_channels[i], &mv);
-        } else {
-            int raw = 0;
-            err = adc_oneshot_read(s_unit, s_channels[i], &raw);
-            mv = raw * MV_FULL_SCALE / RAW_FULL_SCALE;
-        }
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "GPIO%d 采样失败: %s", s_gpios[i], esp_err_to_name(err));
-            out[i] = TEMP_SENSOR_INVALID;
-            continue;
-        }
-
-        out[i] = ntc_mv_to_temp((float)mv);
-        if (out[i] == TEMP_SENSOR_INVALID) {
-            /* 限流告警：电压越界多半是接线没接好或上拉电阻不符 */
-            if (++s_invalid_log_count[i] % INVALID_LOG_EVERY == 1) {
-                ESP_LOGW(TAG, "GPIO%d 读数无效（%d mV），该路不参与加热判定",
-                         s_gpios[i], mv);
-            }
-        }
+        out[i] = s_latest_valid[i] ? s_latest[i] : TEMP_SENSOR_INVALID;
     }
     return n;
 }
