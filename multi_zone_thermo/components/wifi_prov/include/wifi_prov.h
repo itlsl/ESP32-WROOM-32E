@@ -1,9 +1,11 @@
 /*
  * wifi_prov —— WiFi 连接与配网
  *
- * 提供两条并行的配网路径，最终都收敛到同一份凭据：
- *   1. BLE   —— 官方 protocomm（network_provisioning 组件），手机用 Espressif App
- *   2. SoftAP —— 自建 HTTP 配网页面（web_server 组件），手机浏览器直接填写
+ * 配网只有一条路径：SoftAP —— 自建 HTTP 配网页面（web_server 组件），
+ * 手机连热点 multi-zone-thermo 后浏览器打开 10.10.10.10 填写。
+ *
+ * 蓝牙协议栈已关闭（CONFIG_BT_ENABLED=n），原先的 BLE 配网（官方 protocomm）已移除：
+ * 蓝牙栈占 24KB IRAM + 19.5KB DRAM，关掉后 IRAM 占用从 91% 降到 73%。
  *
  * 凭据优先读本组件自管的 NVS，读不到再回退到 esp_wifi 自身保存的配置。
  * 新凭据「先试后存」：真的连上才写 NVS，切换失败 20 秒自动回滚到原网络。
@@ -38,8 +40,8 @@ typedef void (*wifi_prov_state_cb_t)(bool connected, void *ctx);
  * 行为：
  *   - NVS 里有「本地模式」标志 → 只开 SoftAP，不连任何路由器（见 wifi_prov_is_local_mode）
  *   - NVS 里有凭据 → 直接以 STA 模式连接
- *   - 没有凭据 → 同时开启 SoftAP 配网页面与 BLE 配网服务，等待配网
- *   - 连接失败会自动重连；连上后关闭 SoftAP，停止 BLE 配网服务
+ *   - 没有凭据 → 开启 SoftAP 配网页面，等待配网
+ *   - 连接失败会自动重连；连上后关闭 SoftAP
  *   - 连续断网超过 30 秒会自动开「备用热点」供重新填凭据，期间仍在后台重连原网络
  *
  * @param cb   连接状态变化回调，可为 NULL

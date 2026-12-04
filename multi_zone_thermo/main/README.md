@@ -146,6 +146,6 @@ WiFi 拿到 IP
 |------|------|
 | `multi_zone_thermo.c` | 本目录的全部实现 |
 | `Kconfig.projbuild` | 菜单配置（阿里云 broker/端口/直连模式、继电器引脚与有效电平） |
-| `idf_component.yml` | 组件依赖（u8g2 走 git 源，network_provisioning / mqtt 走 registry） |
+| `idf_component.yml` | 组件依赖（u8g2 走 git 源，mqtt / cjson 走 registry） |
 | `aliyun_key.h` | 编译期三元组，**不入库** |
 | `aliyun_key.h.template` | 三元组模板，入库 |

@@ -30,9 +30,6 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 
-#include "network_provisioning/manager.h"
-#include "network_provisioning/scheme_ble.h"
-
 #include "wifi_prov.h"
 #include "captive_dns.h"
 
@@ -79,11 +76,6 @@
 /* 找已保存网络信道时一次扫多少个 AP 记录 */
 #define SCAN_CHAN_LOOKUP_MAX   16
 
-/* ---- BLE 配网服务标识 ---- */
-/* 服务名与密钥必须与手机端 Espressif App 里的配置一致，否则 BLE 配不上 */
-#define PROV_SERVICE_NAME    "mzt_thermo"
-#define PROV_SERVICE_KEY     "mzt-thermo-key"
-
 static wifi_prov_state_cb_t s_on_state;
 static void *s_on_state_ctx;
 
@@ -101,7 +93,6 @@ static bool s_local_mode;            /* 本地模式：只开热点，不连路�
    NVS 里原来的凭据保持可用，设备能回滚回原网络。 */
 static char s_pending_ssid[33];
 static char s_pending_password[64];
-static bool s_ble_prov_running;
 static char s_ip[16] = "0.0.0.0";
 
 /** 取当前时刻（毫秒），基于 FreeRTOS tick 单调递增，可直接相减算时间差。 */
@@ -490,39 +481,9 @@ static void sta_apply(const char *ssid, const char *password)
 /* BLE 配网（官方 protocomm）                                            */
 /* ------------------------------------------------------------------ */
 
-/**
- * 启动官方 protocomm BLE 配网服务。
- *
- * 这里用 ESP_ERROR_CHECK：启动失败属于初始化级错误，设备带着半个功能继续跑更难定位，
- * 不如直接复位重来。备用热点那条路径不经过这里，正是因为风险不值当。
- */
-static void ble_prov_start(void)
-{
-    network_prov_mgr_config_t cfg = {
-        .scheme = network_prov_scheme_ble,
-        .scheme_event_handler = NETWORK_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM,
-    };
-    ESP_ERROR_CHECK(network_prov_mgr_init(cfg));
-    ESP_ERROR_CHECK(network_prov_mgr_start_provisioning(
-        NETWORK_PROV_SECURITY_1, NULL, PROV_SERVICE_NAME, PROV_SERVICE_KEY));
-    s_ble_prov_running = true;
-    ESP_LOGI(TAG, "BLE 配网服务已启动（Espressif App / ESP BLE Provisioning）");
-}
-
-/**
- * 停止并反初始化 BLE 配网服务。
- *
- * 配网成功后调用，顺便把蓝牙资源释放掉。
- */
-static void ble_prov_stop(void)
-{
-    if (!s_ble_prov_running) {
-        return;
-    }
-    network_prov_mgr_deinit();
-    s_ble_prov_running = false;
-    ESP_LOGI(TAG, "BLE 配网服务已停止");
-}
+/* 蓝牙协议栈已关闭（CONFIG_BT_ENABLED=n，省 24KB IRAM + 19.5KB DRAM），
+   配网只走 SoftAP 网页。要恢复 BLE 配网：sdkconfig 里把 CONFIG_BT_ENABLED 改回 y，
+   并从 git 历史取回 ble_prov_start() / ble_prov_stop() 及相关调用。 */
 
 /* 配网成功后延迟关闭 SoftAP 的延时：让手机还能看到"连接成功"页面 */
 #define AP_CLOSE_DELAY_MS  8000
@@ -562,7 +523,6 @@ static void prov_stop_ap(void)
     }
     if (s_provisioning) {
         s_provisioning = false;
-        ble_prov_stop();
         captive_dns_stop();
         ap_stop();
         ESP_LOGI(TAG, "配网热点已关闭，射频让给 STA");
@@ -582,12 +542,6 @@ static void enter_provisioning_mode(void)
     s_provisioning = true;
     s_retry_count = 0;
 
-    /* 顺序很关键：官方 BLE scheme 的 wifi_mode 硬编码为 WIFI_MODE_STA，
-     * 启动它会把 WiFi 模式改成 STA 从而关掉 AP。所以先起 BLE，再开 AP 改回 APSTA。
-     * 本地模式不启 BLE：用户根本没打算联网，这条路走不通。 */
-    if (!s_local_mode) {
-        ble_prov_start();
-    }
     if (!ap_start(PROV_AP_CHANNEL)) {
         ESP_LOGE(TAG, "配网热点开启失败");
     }
@@ -598,7 +552,7 @@ static void enter_provisioning_mode(void)
     esp_wifi_get_mode(&mode);
     ESP_LOGI(TAG, "配网模式已就绪，当前 WiFi 模式 = %s",
              mode == WIFI_MODE_APSTA ? "APSTA" : mode == WIFI_MODE_AP ? "AP" : "其它");
-    ESP_LOGI(TAG, "手机可选择：① 连热点 %s 后浏览器打开 %s；② 用 Espressif App 走 BLE",
+    ESP_LOGI(TAG, "手机请连热点 %s，浏览器打开 %s 填写 WiFi 密码",
              PROV_AP_SSID, WIFI_PROV_AP_IP);
 }
 
@@ -792,7 +746,6 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         /* 配网完成：收摊。SoftAP 延迟关闭，让手机有机会看到成功页。 */
         if (s_provisioning) {
             s_provisioning = false;
-            ble_prov_stop();
             captive_dns_stop();
             xTaskCreate(ap_close_task, "ap_close", 3072, NULL, 5, NULL);
         }

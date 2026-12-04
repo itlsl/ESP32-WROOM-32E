@@ -106,13 +106,13 @@ multi_zone_thermo/
 │   ├── relay/                6 路继电器 GPIO 输出（高/低电平触发可配）
 │   ├── zone_ctrl/            温控状态机：温度、目标、模式、开关的唯一真源
 │   ├── scheduler/            定时任务（到点开关整机）+ SNTP 网络对时
-│   ├── wifi_prov/            WiFi 连接与配网（BLE + SoftAP 网页 + 断网兜底热点）
+│   ├── wifi_prov/            WiFi 连接与配网（SoftAP 网页 + 断网兜底热点）
 │   │   └── captive_dns.c     captive portal 的 DNS 劫持
 │   ├── web_server/           HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal
 │   ├── factory_reset/        长按 BOOT 键恢复出厂（忘了密码的物理兜底）
 │   ├── aliyun_mqtt/          阿里云 MQTT 接入：签名、连接、凭据 NVS 存取
 │   └── aliyun_thing/         物模型映射：zone_ctrl / scheduler ⇄ ALINK JSON
-├── partitions.csv            分区表（app 3MB，BLE 协议栈装不进 1MB）
+├── partitions.csv            分区表（app 3MB + spiffs 13.25MB，16MB flash）
 ├── sdkconfig                 实际生效的配置（团队共享，入库）
 ├── sdkconfig.defaults        可复现的基线配置
 └── dependencies.lock         第三方组件版本锁定

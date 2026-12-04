@@ -677,7 +677,7 @@ static const char *PAGE_PROVISION_HTML =
     "<span class=\"a-nm\">正在扫描附近网络…</span></div></div></div>"
     "<a class=\"a-backlink\" id=\"backmode\" style=\"display:none\" href=\"#\" "
     "onclick=\"backToMode();return false;\">‹ 返回使用方式选择</a></div>"
-    "<p class=\"a-foot\">也可使用 Espressif App 通过蓝牙 (BLE) 配网。<br>"
+    "<p class=\"a-foot\">"
     "配网热点：multi-zone-thermo &nbsp; 地址：" WIFI_PROV_AP_IP "</p>"
     "</div></div><script>" JS_PWD
     /* 从设置页进来的「WiFi 配置」（/wifi-setup）只负责换网络，
