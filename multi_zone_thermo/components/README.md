@@ -14,6 +14,7 @@
 | [`factory_reset/`](factory_reset/) | 长按 BOOT 键恢复出厂（忘了密码的物理兜底） | [README](factory_reset/README.md) |
 | [`aliyun_mqtt/`](aliyun_mqtt/) | 阿里云 MQTT 接入：签名、连接、凭据 NVS 存取 | [README](aliyun_mqtt/README.md) |
 | [`aliyun_thing/`](aliyun_thing/) | 物模型映射：`zone_ctrl` / `scheduler` ⇄ ALINK JSON | [README](aliyun_thing/README.md) |
+| [`device_id/`](device_id/) | 设备编号（产线烧录进 NVS，固件只读），决定配网热点名后缀 | [README](device_id/README.md) |
 
 ## 依赖关系
 

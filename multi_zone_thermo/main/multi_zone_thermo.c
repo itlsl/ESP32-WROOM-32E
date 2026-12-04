@@ -37,6 +37,7 @@
 #include "sdkconfig.h"
 
 #include "wifi_prov.h"
+#include "device_id.h"
 #include "web_server.h"
 #include "aliyun_mqtt.h"
 #include "aliyun_thing.h"
@@ -180,6 +181,8 @@ static uint8_t u8x8_gpio_delay_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, vo
 #define OLED_ROW1_TEXT_Y   9    /* 行1 文字基线（5x7） */
 #define OLED_ROW1_IP_Y     11   /* 行1 文字基线（6x10） */
 #define OLED_ROW5_TEXT_Y   59   /* 行5 文字基线 */
+#define OLED_ID_X          74   /* 设备编号可用区左沿：加热圆点右侧（x 67..73）之后 */
+#define OLED_ID_Y          21   /* 设备编号基线：行1 横线(y=12) 与实测温度大字顶沿(y≈23) 之间 */
 
 /* 区域 3 预设温度：数字号字体，从大到小挑放得下的 */
 static const uint8_t *const s_temp_fonts[] = {
@@ -391,6 +394,18 @@ static void oled_draw(void)
                     s_big_fonts, (int)(sizeof(s_big_fonts) / sizeof(s_big_fonts[0])),
                     u8g2_font_ncenB14_tf, true);
 
+    /* ---- 设备编号：区域 4 右上角那条空带（加热圆点右侧、实测温度大字上方）----
+       未烧录编号时显示 "--"，产线漏写能当场看出来，而不是靠猜。 */
+    snprintf(line, sizeof(line), "#%s", device_id_is_set() ? device_id_get() : "--");
+    u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
+    int id_w = u8g2_GetStrWidth(&s_u8g2, line);
+    if (id_w > 127 - OLED_ID_X) {
+        /* 8 位编号配 5x7 字体刚好超出一格，退到 4x6 */
+        u8g2_SetFont(&s_u8g2, u8g2_font_4x6_tf);
+        id_w = u8g2_GetStrWidth(&s_u8g2, line);
+    }
+    u8g2_DrawStr(&s_u8g2, 127 - id_w, OLED_ID_Y, line);
+
     /* ---- 区域 5 / 6：MQTT / HTTP（没就绪就留空） ---- */
     u8g2_SetFont(&s_u8g2, u8g2_font_4x6_tf);
     if (aliyun_mqtt_is_connected()) {
@@ -518,6 +533,8 @@ void app_main(void)
     ESP_ERROR_CHECK(aliyun_thing_init());
 
     /* --- WiFi 与配网 --- */
+    /* 设备编号必须在开热点之前读出来：热点名带编号后缀 */
+    ESP_ERROR_CHECK(device_id_init());
     ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL));
 
     /* HTTP 服务必须现在就起：配网模式下手机正是通过热点地址打开配网页面的，

@@ -29,7 +29,9 @@ ESP32 是单射频，SoftAP 与 STA 共用一颗天线，这一条决定了断�
 
 ## 配网路径
 
-**SoftAP 网页**（唯一）：手机连热点 `multi-zone-thermo`（开放无密码），浏览器开 `10.10.10.10` 填 WiFi 密码。
+**SoftAP 网页**（唯一）：手机连热点 `multi-zone-thermo-<设备编号>`（开放无密码），
+浏览器开 `10.10.10.10` 填 WiFi 密码。编号由 `device_id` 组件提供，产线烧录进 NVS；
+未烧录时热点名只有前缀 `multi-zone-thermo`。
 
 凭据落在 NVS 命名空间 `mzt_wifi`，键 `cred`。
 
@@ -85,7 +87,7 @@ esp_err_t wifi_prov_disconnect(void);
 |------|--------|
 | `wifi_prov_get_credentials()` | 取已保存的 SSID 与密码（**明文**，设备自己存的）。配网页用它显示「连的是哪个、密码是什么」 |
 | `wifi_prov_clear_credentials()` | 擦掉 `mzt_wifi/cred` 与 `mzt_wifi/local`（本地模式标志），并调 `esp_wifi_restore()` 清掉 ESP-WiFi 自己那份 STA 配置 |
-| `wifi_prov_disconnect()` | 延时 1.5 秒后：清凭据 → 断开 STA → 进配网模式（开热点 `multi-zone-thermo`） |
+| `wifi_prov_disconnect()` | 延时 1.5 秒后：清凭据 → 断开 STA → 进配网模式（开热点 `multi-zone-thermo-<设备编号>`） |
 
 两条要记住的：
 

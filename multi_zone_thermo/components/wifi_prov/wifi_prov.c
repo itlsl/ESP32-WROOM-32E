@@ -32,12 +32,12 @@
 
 #include "wifi_prov.h"
 #include "captive_dns.h"
+#include "device_id.h"
 
 #define TAG "wifi_prov"
 
 /* ---- 配网热点参数 ---- */
-/* 固定名字：用户重连热点时靠 SSID 认出是哪台设备，不随每次启动变化 */
-#define PROV_AP_SSID         "multi-zone-thermo"
+/* 热点名 = 前缀 + '-' + 设备编号，由 device_id 组件拼；见 prov_ap_ssid() */
 #define PROV_AP_PASSWORD     ""        /* 空 = 开放热点，方便手机直接连 */
 #define PROV_AP_MAX_CONN     4         /* 手机 + 电脑 + 调试工具够用，再多没有意义 */
 /* 信道 6：实测周围热点里 ch1 有 3 个、ch11 有 3 个，ch6 只有 1 个。
@@ -248,6 +248,21 @@ static esp_err_t ap_set_static_ip(void)
     return ESP_OK;
 }
 
+/**
+ * 取这台设备的配网热点名：前缀 + '-' + 设备编号，编号未烧录时只有前缀。
+ *
+ * 结果缓存在静态缓冲里（编号启动后就不会变），返回的是内部缓冲，不要释放。
+ * 长度上限由 device_id 保证：18 + 1 + 8 = 27 字节，不会超出 SSID 的 32 字节上限。
+ */
+static const char *prov_ap_ssid(void)
+{
+    static char ssid[32] = "";
+    if (ssid[0] == '\0') {
+        device_id_build_ssid(ssid, sizeof(ssid));
+    }
+    return ssid;
+}
+
 /** 开启 SoftAP 热点，成功返回 true。
  *
  * 模式切到 APSTA，STA 那一侧不受影响，路由器随时可能连回来。
@@ -260,16 +275,16 @@ static esp_err_t ap_set_static_ip(void)
  * @return 热点已开返回 true，失败返回 false（保持原状态） */
 static bool ap_start(uint8_t channel)
 {
-    wifi_config_t ap_cfg = {
-        .ap = {
-            .ssid = PROV_AP_SSID,
-            .ssid_len = strlen(PROV_AP_SSID),
-            .channel = channel,
-            .max_connection = PROV_AP_MAX_CONN,
-            .authmode = WIFI_AUTH_OPEN,
-            .ssid_hidden = 0,
-        },
-    };
+    /* SSID 是运行时拼出来的（带设备编号），不能放进下面的指定初始化器，
+       只能先清零再拷进去。prov_ap_ssid() 已保证不超过 32 字节。 */
+    const char *ssid = prov_ap_ssid();
+    wifi_config_t ap_cfg = { 0 };
+    memcpy(ap_cfg.ap.ssid, ssid, strlen(ssid));
+    ap_cfg.ap.ssid_len = strlen(ssid);
+    ap_cfg.ap.channel = channel;
+    ap_cfg.ap.max_connection = PROV_AP_MAX_CONN;
+    ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
+    ap_cfg.ap.ssid_hidden = 0;
 
     esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
     if (err != ESP_OK) {
@@ -292,7 +307,7 @@ static bool ap_start(uint8_t channel)
                  (char *)readback.ap.ssid, readback.ap.ssid_len,
                  readback.ap.channel, readback.ap.authmode, readback.ap.ssid_hidden);
     } else {
-        ESP_LOGI(TAG, "SoftAP 配网热点已开启: %s  (IP %s)", PROV_AP_SSID, WIFI_PROV_AP_IP);
+        ESP_LOGI(TAG, "SoftAP 配网热点已开启: %s  (IP %s)", prov_ap_ssid(), WIFI_PROV_AP_IP);
     }
     return true;
 }
@@ -410,7 +425,7 @@ static void fallback_ap_start(void)
     captive_dns_start();
     dhcp_set_dns_to_ap();
     s_fallback_ap = true;
-    ESP_LOGW(TAG, "已开启备用热点 %s（%s），后台仍在重连原网络", PROV_AP_SSID, WIFI_PROV_AP_IP);
+    ESP_LOGW(TAG, "已开启备用热点 %s（%s），后台仍在重连原网络", prov_ap_ssid(), WIFI_PROV_AP_IP);
 }
 
 /** 关闭备用热点（路由器回来了就没必要再开着）。
@@ -553,7 +568,7 @@ static void enter_provisioning_mode(void)
     ESP_LOGI(TAG, "配网模式已就绪，当前 WiFi 模式 = %s",
              mode == WIFI_MODE_APSTA ? "APSTA" : mode == WIFI_MODE_AP ? "AP" : "其它");
     ESP_LOGI(TAG, "手机请连热点 %s，浏览器打开 %s 填写 WiFi 密码",
-             PROV_AP_SSID, WIFI_PROV_AP_IP);
+             prov_ap_ssid(), WIFI_PROV_AP_IP);
 }
 
 /* ------------------------------------------------------------------ */
@@ -933,7 +948,7 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
            esp_wifi_scan_start 会失败（纯 AP 模式没有 STA 接口，扫描无从发起）。
            STA 侧不连接靠 s_local_mode 拦住 sta_start_connect 与 retry_task。 */
         ESP_LOGI(TAG, "本地模式：只开热点 %s（%s），不连接任何路由器",
-                 PROV_AP_SSID, WIFI_PROV_AP_IP);
+                 prov_ap_ssid(), WIFI_PROV_AP_IP);
         s_provisioning = true;
         if (!ap_start(PROV_AP_CHANNEL)) {
             ESP_LOGE(TAG, "本地模式的热点开启失败");

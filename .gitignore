@@ -21,6 +21,10 @@ __pycache__/
 # 阿里云设备三元组（含设备密钥，不入库）
 multi_zone_thermo/main/aliyun_key.h
 
+# 产线设备台账（每行一台设备的三元组，含密钥，不入库）；模板是占位符，放行
+multi_zone_thermo/tools/production/*.csv
+!multi_zone_thermo/tools/production/device_template.csv
+
 # 微信小程序的本地密钥与开发者工具私有配置（不入库）
 app/multi_zone_thermo/config/secret.js
 app/multi_zone_thermo/project.private.config.json
