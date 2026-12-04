@@ -574,12 +574,14 @@ void app_main(void)
             }
         }
 
-        /* 云端接入等 SNTP 对上时间再启动：签名里的时间戳取的是系统时间，
-           没对上时是 1970 年，阿里云会判定设备时间异常直接拒连接。
+        /* 云端接入等本次开机 SNTP 对上时间再启动：签名里的时间戳取的是系统时间，
+           掉电后首次上电时是 1970 年，阿里云会判定设备时间异常直接拒连接。
+           这里用严格判据 scheduler_time_synced() 而不是 scheduler_time_valid()：
+           网络恢复瞬间，若拿 RTC 里漂移过的时间抢先连上去，同样会被云端拒绝。
            三元组的来源：NVS（web 设置页录入）优先；
            NVS 没有时回退到编译期常量（main/aliyun_key.h，不入 git），
            并把这份编译期值灌进 NVS，之后 web 改了就覆盖 NVS。 */
-        if (!s_aliyun_started && !wifi_prov_is_local_mode() && scheduler_time_valid()) {
+        if (!s_aliyun_started && !wifi_prov_is_local_mode() && scheduler_time_synced()) {
             s_aliyun_started = true;
 
             aliyun_credentials_t cred;

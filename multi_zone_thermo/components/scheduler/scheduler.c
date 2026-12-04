@@ -9,9 +9,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/time.h>
 
 #include "esp_log.h"
 #include "esp_netif_sntp.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -27,8 +29,16 @@
 #define SCHED_NVS_NAMESPACE "mzt_sched"
 #define SCHED_NVS_KEY       "tasks"
 
+/* 时间快照的 NVS 位置：与定时表分开，存的是 epoch 秒 */
+#define TIME_NVS_NAMESPACE  "mzt_time"
+#define TIME_NVS_KEY        "epoch"
+
 /* 检查周期：1 秒。定时精度就是秒级（与云端 App 一致） */
 #define SCHED_CHECK_INTERVAL_MS 1000
+
+/* 多久把时间存一次 NVS。存得越勤，按 EN 重启后时间越准，但 NVS 磨损越快：
+   10 万次擦写上限下，10 分钟一次约能用 2 年。 */
+#define TIME_SAVE_INTERVAL_MS (10 * 60 * 1000)
 
 /* SNTP 服务器：国内可达，做一台挂掉还有另一台 */
 static const char *s_sntp_servers[] = {
@@ -71,6 +81,25 @@ static time_t s_last_run[SCHED_MAX_TASKS];
 static volatile bool s_time_synced;
 
 static bool s_sntp_started;
+
+/* 上次把时间存进 NVS 的时刻（微秒），用于控制存盘间隔 */
+static int64_t s_last_time_save_us;
+
+/* 时间快照存/取（定义在下面，SNTP 回调里要用） */
+static void time_save_to_nvs(void);
+
+/**
+ * 把时区设成北京时间。
+ *
+ * 必须在起检查任务之前调用：断网重启时定时任务靠芯片 RTC 里的时间运行，
+ * 那时 scheduler_time_start() 还没被调用过，不提前设就会按 UTC 触发（差 8 小时）。
+ */
+static void apply_timezone(void)
+{
+    /* 时区固定北京时间（UTC+8）：TZ 的格式是「_std offset」，CST-8 表示快 8 小时 */
+    setenv("TZ", "CST-8", 1);
+    tzset();
+}
 
 /**
  * 存进 NVS 的定时任务表
@@ -138,19 +167,26 @@ static bool store_load(sched_store_t *out)
 /**
  * SNTP 同步完成的回调。
  *
+ * 对时成功后立刻存一次快照：之后哪怕按 EN 重启又没网，也能从这个准确时刻起步。
+ *
  * @param tv 同步时刻
  */
 static void on_time_sync(struct timeval *tv)
 {
     s_time_synced = true;
     ESP_LOGI(TAG, "SNTP 对时完成");
+    time_save_to_nvs();
+    s_last_time_save_us = esp_timer_get_time();
     (void)tv;
 }
 
 /**
  * 判断时间是否可信。
  *
- * 1970 年说明还没对过时（ESP32 上电后系统时间从 1970 起算）。
+ * 系统时间 = 芯片 RTC 里的基准时刻 + RTC 计数器走过的秒数。RTC 域只在芯片电源级复位
+ * （按 EN 键、重新上电）时归零，软件重启不动它。所以 SNTP 对过时之后只要不断电、
+ * 不按 EN，时间一直可用；按 EN 重启后靠 time_load_from_nvs() 从 NVS 恢复。
+ * 从没对过时、也没存过快照时时间是 1970 年，此时判为不可信。
  *
  * @return true 表示时间可用
  */
@@ -162,6 +198,67 @@ static bool time_is_valid(void)
         return false;
     }
     return tm.tm_year > 100;   /* 1970 ~ 2069 年视为没对过时 */
+}
+
+/**
+ * 把当前时间存进 NVS。
+ *
+ * 只在时间可信时才存：否则会把 1970 写进去，把上一次的好快照覆盖掉。
+ */
+static void time_save_to_nvs(void)
+{
+    if (!time_is_valid()) {
+        return;
+    }
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(TIME_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "打开时间 NVS 失败: %s", esp_err_to_name(err));
+        return;
+    }
+
+    uint64_t epoch = (uint64_t)time(NULL);
+    err = nvs_set_u64(h, TIME_NVS_KEY, epoch);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "存时间快照失败: %s", esp_err_to_name(err));
+    }
+}
+
+/**
+ * 从 NVS 读出上次存的时间快照，用它初始化系统时间。
+ *
+ * 芯片 RTC 在按 EN 重启时被清零，设备不知道自己停了多久，所以恢复出来的时间
+ * 必然偏慢，误差 = 停机时长 + 上次存盘到停机的间隔。定时任务用这个时间照常执行。
+ *
+ * @return true 表示成功恢复出时间
+ */
+static bool time_load_from_nvs(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(TIME_NVS_NAMESPACE, NVS_READONLY, &h);
+    if (err != ESP_OK) {
+        return false;   /* 第一次开机，还没有快照 */
+    }
+
+    uint64_t epoch = 0;
+    err = nvs_get_u64(h, TIME_NVS_KEY, &epoch);
+    nvs_close(h);
+    if (err != ESP_OK || epoch == 0) {
+        return false;
+    }
+
+    struct timeval tv = { .tv_sec = (time_t)epoch, .tv_usec = 0 };
+    if (settimeofday(&tv, NULL) != 0) {
+        ESP_LOGE(TAG, "用 NVS 快照设置系统时间失败");
+        return false;
+    }
+    return time_is_valid();
 }
 
 /**
@@ -218,7 +315,7 @@ static void check_tasks(time_t now)
 }
 
 /**
- * 定时检查任务：每秒检查一次。
+ * 定时检查任务：每秒检查一次，顺带每隔一段时间把时间存进 NVS。
  *
  * @param arg 未用
  */
@@ -229,6 +326,13 @@ static void sched_task(void *arg)
         time_t now = time(NULL);
         if (time_is_valid()) {
             check_tasks(now);
+
+            /* 定时存时间快照：按 EN 重启后靠它恢复时间。
+               写 NVS 会阻塞几十毫秒，但不在任务表锁里，不影响网页与云端。 */
+            if (esp_timer_get_time() - s_last_time_save_us >= (int64_t)TIME_SAVE_INTERVAL_MS * 1000) {
+                s_last_time_save_us = esp_timer_get_time();
+                time_save_to_nvs();
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(SCHED_CHECK_INTERVAL_MS));
     }
@@ -248,12 +352,32 @@ esp_err_t scheduler_init(void)
     memset(s_last_run, 0, sizeof(s_last_run));
     s_task_count = 0;
     s_time_synced = false;
+    s_last_time_save_us = esp_timer_get_time();
 
-    /* NVS 可能还没初始化过（scheduler 比 wifi_prov 晚，但顺序不保证） */
+    /* NVS 可能还没初始化过（scheduler 比 wifi_prov 晚，但顺序不保证）。
+       必须先于时间快照的读取：快照就存在 NVS 里。 */
     esp_err_t nvs_err = nvs_flash_init();
     if (nvs_err != ESP_OK && nvs_err != ESP_ERR_NVS_NO_FREE_PAGES &&
         nvs_err != ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_LOGE(TAG, "NVS 初始化失败: %s", esp_err_to_name(nvs_err));
+    }
+
+    /* 时区必须在起检查任务前设好，见 apply_timezone() 的说明 */
+    apply_timezone();
+
+    /* 芯片 RTC 在按 EN 重启时已被清零，这里先看能不能从 NVS 快照救回时间 */
+    if (time_load_from_nvs()) {
+        struct tm tm;
+        time_t now = time(NULL);
+        localtime_r(&now, &tm);
+        ESP_LOGI(TAG, "已从 NVS 快照恢复时间：%04d-%02d-%02d %02d:%02d:%02d"
+                      "（停机期间不计时，可能偏慢；联网后自动校正）",
+                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                 tm.tm_hour, tm.tm_min, tm.tm_sec);
+    } else if (time_is_valid()) {
+        ESP_LOGI(TAG, "芯片 RTC 时间可用（软件重启，未按 EN）");
+    } else {
+        ESP_LOGI(TAG, "无有效时间（首次上电或按 EN 重启后无快照），联网对时前定时任务不执行");
     }
 
     sched_store_t st;
@@ -280,9 +404,7 @@ void scheduler_time_start(void)
     }
     s_sntp_started = true;
 
-    /* 时区固定北京时间（UTC+8）：TZ 的格式是「_std offset」，CST-8 表示快 8 小时 */
-    setenv("TZ", "CST-8", 1);
-    tzset();
+    apply_timezone();
 
     esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(
         sizeof(s_sntp_servers) / sizeof(s_sntp_servers[0]),
@@ -301,6 +423,11 @@ void scheduler_time_start(void)
 }
 
 bool scheduler_time_valid(void)
+{
+    return time_is_valid();
+}
+
+bool scheduler_time_synced(void)
 {
     return s_time_synced && time_is_valid();
 }
