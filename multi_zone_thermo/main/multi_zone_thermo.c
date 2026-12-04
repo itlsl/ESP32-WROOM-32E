@@ -30,6 +30,7 @@
 #include "freertos/task.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
@@ -492,6 +493,11 @@ static void on_wifi_state(bool connected, void *ctx)
 void app_main(void)
 {
     ESP_LOGI(TAG, "启动 multi_zone_thermo");
+
+    /* 网页 OTA 开了回滚保护：新固件必须自己确认「我起来了」，否则 bootloader
+       下次启动会退回上一个固件。放在最前面 —— 能跑到这里就说明新固件能启动，
+       后面某个外设初始化失败不该让它被反复回滚。 */
+    esp_ota_mark_app_valid_cancel_rollback();
 
     /* --- OLED --- */
     i2c_master_bus_config_t bus_config = {

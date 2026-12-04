@@ -1,8 +1,21 @@
 # ESP-IDF Partition Table
 # Name,   Type, SubType, Offset,   Size,     Flags
 #
-# app 分区给到 3MB —— 开启 BLE(Bluedroid) 协议栈后固件约 1.5MB，1MB 装不下。
+# 两个 4MB 的 app 分区（ota_0 / ota_1）是本地网页 OTA 的前提：
+# 升级时一个分区跑当前固件，另一个分区写新固件，写完再切启动分区。
+# otadata 记录「当前该启动哪个分区」，8KB 足够。
+#
+# 没有 factory 分区：bootloader 在 otadata 无效时会自动回退到 ota_0
+# （bootloader_utility.c 的「No factory image, trying OTA 0」）。
+#
+# app 分区给到 4MB：当前固件实测 1.33MB，余量 2.75MB。
+# 这个大小**一旦量产就不能再改** —— OTA 只能换 app 分区，换不了分区表，
+# 老设备要改分区表只能拆回来串口重烧。所以趁现在把余量留够。
+#
+# storage 是 spiffs，代码里目前没有挂载，纯粹是给以后留的空间（7.875MB）。
 nvs,      data, nvs,     0x9000,   0x6000,
 phy_init, data, phy,     0xf000,   0x1000,
-factory,  app,  factory, 0x10000,  0x300000,
-storage,  data, spiffs,  0x310000, 0xCF0000,
+otadata,  data, ota,     0x10000,  0x2000,
+ota_0,    app,  ota_0,   0x20000,  0x400000,
+ota_1,    app,  ota_1,   0x420000, 0x400000,
+storage,  data, spiffs,  0x820000, 0x7E0000,
