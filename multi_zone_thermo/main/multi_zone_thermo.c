@@ -30,6 +30,7 @@
 #include "freertos/task.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "u8g2.h"
@@ -539,7 +540,13 @@ void app_main(void)
     s_disp_temp = (s_disp_zone >= 0) ? zone_ctrl_get(s_disp_zone)->current : ZONE_TEMP_INVALID;
     last_sample = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
+    /* 主循环任务登记进任务看门狗，并在每轮开头喂狗。
+       不登记的话只有空闲任务被监控：主循环若卡在某个阻塞调用上（I2C 超时、
+       驱动等信号量），CPU 其实是空的，空闲任务照常运行，看门狗永远不会触发。 */
+    ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
+
     while (1) {
+        esp_task_wdt_reset();
         uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
         /* 采样 + 温控判定（无回差：低于目标就加热） */
