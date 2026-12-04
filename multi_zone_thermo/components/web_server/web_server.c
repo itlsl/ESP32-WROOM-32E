@@ -28,6 +28,7 @@
 #include "esp_timer.h"
 
 #include "wifi_prov.h"
+#include "device_id.h"
 #include "web_server.h"
 #include "web_auth.h"
 #include "aliyun_mqtt.h"
@@ -1707,20 +1708,97 @@ static void log_req(httpd_req_t *req)
 }
 
 /**
+ * 把页面里的两处字面量换成运行时值，一次扫描完成：
+ *
+ *   "multi_zone_thermo" → 品牌名 + "_" + 设备编号（左上角 a-brand 与 <title>）
+ *   "multi-zone-thermo" → 实际配网热点名（配网页里写死的旧名字会让用户连错）
+ *
+ * 页面是编译期常量，设备编号是运行时才有的，所以只能在这里替换。
+ * 两个来源串在页面里都没有别的用途（只出现在 a-brand / <title> 与配网页文案里），
+ * 全量替换是安全的。
+ *
+ * @return 新缓冲（malloc，调用方 free）；内存不足返回 NULL
+ */
+static char *expand_page(const char *page)
+{
+    char brand[48];
+    char ssid[32];
+    snprintf(brand, sizeof(brand), "multi_zone_thermo%s%s",
+             device_id_is_set() ? "_" : "", device_id_get());
+    device_id_build_ssid(ssid, sizeof(ssid));
+
+    const char *from[2] = { "multi_zone_thermo", "multi-zone-thermo" };
+    const char *to[2]   = { brand, ssid };
+    const size_t from_len[2] = { strlen(from[0]), strlen(from[1]) };
+
+    /* 第一遍只量长度，第二遍才写：省掉反复 realloc */
+    size_t out_len = 0;
+    for (const char *p = page; *p != '\0'; ) {
+        int hit = -1;
+        for (int i = 0; i < 2; i++) {
+            if (strncmp(p, from[i], from_len[i]) == 0) {
+                hit = i;
+                break;
+            }
+        }
+        if (hit >= 0) {
+            out_len += strlen(to[hit]);
+            p += from_len[hit];
+        } else {
+            out_len++;
+            p++;
+        }
+    }
+
+    char *out = malloc(out_len + 1);
+    if (out == NULL) {
+        return NULL;
+    }
+
+    char *w = out;
+    for (const char *p = page; *p != '\0'; ) {
+        int hit = -1;
+        for (int i = 0; i < 2; i++) {
+            if (strncmp(p, from[i], from_len[i]) == 0) {
+                hit = i;
+                break;
+            }
+        }
+        if (hit >= 0) {
+            size_t n = strlen(to[hit]);
+            memcpy(w, to[hit], n);
+            w += n;
+            p += from_len[hit];
+        } else {
+            *w++ = *p++;
+        }
+    }
+    *w = '\0';
+    return out;
+}
+
+/**
  * 发送一个 HTML 页面。
  *
  * 必须带 no-store：固件一更新，浏览器手里还留着旧 HTML，
  * 点按钮时执行的还是旧脚本（表现为「点了没反应」「跳到旧页面」）。
  * 这类问题极难从代码上查出来 —— 页面是浏览器缓存的，服务端根本不知道。
  *
- * 页面末尾会注入长按 BOOT 键的确认框，这样任何页面都能弹出来，
+ * 先把页面里的品牌名与热点名换成带设备编号的实际值（见 expand_page），
+ * 再在末尾注入长按 BOOT 键的确认框，这样任何页面都能弹出来，
  * 包括忘了密码时正停着的登录页。注入失败就发原页面 —— 总比不响应强。
  */
 static esp_err_t send_page(httpd_req_t *req, const char *page)
 {
+    char *expanded = expand_page(page);
+    if (expanded == NULL) {
+        ESP_LOGW(TAG, "替换设备编号时内存不足，页面里显示的是不带编号的名字");
+    }
+    const char *src = expanded ? expanded : page;
+
     const char *body_end = "</body>";
-    const char *at = strstr(page, body_end);
-    size_t head_len = at ? (size_t)(at - page) : strlen(page);
+    const char *at = strstr(src, body_end);
+    size_t head_len = at ? (size_t)(at - src) : strlen(src);
     size_t tail_len = at ? strlen(body_end) : 0;
     size_t inject_len = strlen(HTML_FACTORY_RESET);
 
@@ -1729,14 +1807,16 @@ static esp_err_t send_page(httpd_req_t *req, const char *page)
         ESP_LOGW(TAG, "注入确认框时内存不足，发原页面");
         httpd_resp_set_type(req, "text/html; charset=utf-8");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
-        httpd_resp_sendstr(req, page);
+        httpd_resp_sendstr(req, src);
+        free(expanded);
         return ESP_OK;
     }
 
-    memcpy(html, page, head_len);
+    memcpy(html, src, head_len);
     memcpy(html + head_len, HTML_FACTORY_RESET, inject_len);
-    memcpy(html + head_len + inject_len, page + head_len, tail_len);
+    memcpy(html + head_len + inject_len, src + head_len, tail_len);
     html[head_len + inject_len + tail_len] = '\0';
+    free(expanded);
 
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
