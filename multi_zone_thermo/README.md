@@ -137,6 +137,7 @@ multi_zone_thermo/
 | [`components/aliyun_thing/README.md`](components/aliyun_thing/README.md) | 物模型属性表、下发处理、上报打包 |
 | [`components/device_id/README.md`](components/device_id/README.md) | 设备编号的写入与读取 |
 | [`components/llm/README.md`](components/llm/README.md) | 模型协议、TLS 信任锚、配置存储、踩过的坑 |
+| [`components/agent/README.md`](components/agent/README.md) | 会话编排、工具白名单、一轮问答的流程 |
 | [`main/README.md`](main/README.md) | 初始化顺序、周期任务、OLED 版面、协议解析 |
 
 **数据流**：`temp_sensors` 读数 → `zone_ctrl` 判定并驱动 `relay` → `web_server` 与 `aliyun_thing` 只读 `zone_ctrl` 的状态。
@@ -319,6 +320,27 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 | POST | `/api/llm/clear` | 清掉 API Key 与厂商选择 |
 | POST | `/api/llm/test` | 发起连通性测试（异步）；上一次还在跑时回 409 |
 | GET | `/api/llm/test` | 取测试结果：`done` / `ok` / `reply` / `error` |
+
+### 模型会话
+
+主面板顶部的第三个页签「**模型会话**」（在「实时数据」「温室配置」后面），点一下就在当前页面里对话，
+不用跳进另一个页面再退出来。
+
+- **模型只能读，不能改**：阶段③只给它一个 `read_status` 工具 ——
+  目标温度、模式、电源、继电器、定时、启用哪些温室都改不了。
+  用户要你改时，模型会让他去网页操作。
+- **一次只允许一个提问**：上一条没答完时再发会提示「等它答完」。
+- **回复是流式的**：网页每 250ms 轮一次，设备分块发（恒定 512 字节一块）。
+- **会话记录只在内存**：设备重启就清空。历史保留最近 4 轮。
+- **没配 API Key 时**：页面会提示去「设置 → 模型配置」，发送按钮置灰。
+
+接口：
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/api/chat` | 提交提问，**JSON body** `{"text":"…"}`；上一条没答完回 409 |
+| GET | `/api/chat/poll` | 取当前回复：`text` / `done` / `error` / `active` |
+| POST | `/api/chat/clear` | 清空会话历史与当前回复 |
 
 ---
 

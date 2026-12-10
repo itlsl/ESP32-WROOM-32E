@@ -50,6 +50,7 @@
 #include "zone_ctrl.h"
 #include "scheduler.h"
 #include "llm.h"
+#include "agent.h"
 
 #define TAG "mzt"
 
@@ -567,8 +568,9 @@ void app_main(void)
     s_web_started = true;
     ESP_LOGI(TAG, "HTTP 服务已启动（配网模式下访问 http://%s/）", WIFI_PROV_AP_IP);
 
-    /* --- 模型客户端：只做本地准备（读 NVS、装信任锚），不联网 --- */
+    /* --- 模型客户端与会话：只做本地准备（读 NVS、装信任锚、建任务），不联网 --- */
     ESP_ERROR_CHECK(llm_init());
+    ESP_ERROR_CHECK(agent_init());
     mem_report("启动完成");
 
     /* --- 主循环：刷新屏幕 + 周期采样 + 温区轮播 + 周期上报 --- */

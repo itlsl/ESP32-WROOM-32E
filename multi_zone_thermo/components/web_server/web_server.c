@@ -43,6 +43,8 @@
 #include "aliyun_thing.h"
 #include "factory_reset.h"
 #include "llm.h"
+#include "agent.h"
+#include "cJSON.h"
 #include "scheduler.h"
 #include "sht4x.h"
 #include "zone_ctrl.h"
@@ -274,8 +276,11 @@ static const char *page_state_name(void)
     ".a-tabs{display:inline-flex;padding:2px;background:var(--fill-soft);border-radius:var(--r-pill)}" \
     ".a-tab{border:0;background:transparent;font-family:inherit;font-size:14px;font-weight:600;" \
     "letter-spacing:-.224px;color:var(--ink-80);padding:8px 18px;min-height:36px;" \
-    "border-radius:var(--r-pill);cursor:pointer}" \
+    "border-radius:var(--r-pill);cursor:pointer;text-decoration:none;display:inline-flex;" \
+    "align-items:center}" \
     ".a-tab.on{background:var(--surface);color:var(--ink)}" \
+    /* 窄屏（手机竖屏）上四个页签会挤：缩小左右留白，标题与页签都还放得下 */ \
+    "@media (max-width:430px){.a-tab{padding:8px 11px;font-size:13px}}" \
     /* 容器与卡片：卡片用发丝边框，不用阴影 */ \
     ".a-wrap{max-width:980px;margin:0 auto;padding:24px 24px 72px}" \
     ".a-stack{display:flex;flex-direction:column;gap:24px}" \
@@ -468,6 +473,24 @@ static const char *page_state_name(void)
     ".a-intro{font-size:14px;color:var(--muted);letter-spacing:-.224px;margin:0 0 16px;line-height:1.6}"
 
 /* ------------------------------------------------------------------ */
+/* 会话页专用（只有 /chat 一页引用，不塞进 CSS_APPLE —— 那个宏被 11 个页面内联，
+   加 1KB 就是 11KB flash） */
+#define CSS_APPLE_CHAT \
+    /* 气泡流：用户靠右（蓝底白字），模型靠左（浅灰底） */ \
+    ".a-chat{max-height:52vh;overflow-y:auto;padding:16px 20px;display:flex;" \
+    "flex-direction:column;gap:10px}" \
+    ".a-bubble{max-width:82%;padding:10px 14px;border-radius:16px;font-size:15px;line-height:1.5;" \
+    "letter-spacing:-.224px;white-space:pre-wrap;word-break:break-word}" \
+    ".a-bubble.me{align-self:flex-end;background:var(--blue);color:var(--on-primary);" \
+    "border-bottom-right-radius:4px}" \
+    ".a-bubble.ai{align-self:flex-start;background:var(--fill);color:var(--ink);" \
+    "border-bottom-left-radius:4px}" \
+    /* 输入条：输入框自己长高，按钮固定宽 */ \
+    ".a-composer{display:flex;gap:10px;padding:12px 20px 16px;align-items:flex-end;" \
+    "border-top:1px solid var(--divider)}" \
+    ".a-composer .a-field{flex:1;resize:none;min-height:44px}" \
+    ".a-composer .a-btn{flex:none;min-width:72px}"
+
 /* 内联线性图标（stroke=currentColor，跟随所在容器的文字颜色）            */
 /* ------------------------------------------------------------------ */
 
@@ -895,7 +918,7 @@ static const char *PAGE_SUCCESS_HTML =
 static const char *PAGE_DASHBOARD_HTML =
     "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_DASH
+    "<title>multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_DASH CSS_APPLE_CHAT
     "</style></head><body>"
     /* 黑色 global nav：44px，右侧设置与退出 */
     "<nav class=\"a-nav\"><div class=\"a-inner\">"
@@ -909,6 +932,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "<div class=\"a-right\"><div class=\"a-tabs\">"
     "<button class=\"a-tab on\" id=\"t1\" onclick=\"tab('d')\">实时数据</button>"
     "<button class=\"a-tab\" id=\"t2\" onclick=\"tab('c')\">温室配置</button>"
+    "<button class=\"a-tab\" id=\"t3\" onclick=\"tab('k')\">模型会话</button>"
     "</div></div></div></div>"
     "<div class=\"a-wrap\"><div class=\"a-stack\">"
     "<div class=\"a-warn\" id=\"pw\" style=\"display:none\">"
@@ -957,6 +981,18 @@ static const char *PAGE_DASHBOARD_HTML =
     "<span class=\"a-ico\">" SVG_CLOCK "</span>"
     "<span class=\"a-tx\"><b>定时设置</b><span>到点自动开关整机温控</span></span>"
     "<span class=\"a-chev\">" SVG_CHEVRON "</span></a></div>"
+    /* 模型会话：第三个页签，卡片里直接是对话区 —— 不做成独立页面，
+       免得用户点进去还要退出来 */
+    "<div class=\"a-card a-hide\" id=\"vk\">"
+    "<div class=\"a-strip idle\" id=\"st\">读取中…</div>"
+    "<div class=\"a-chat\" id=\"log\">"
+    "<div class=\"a-empty\">问点什么，比如「现在多少度」</div>"
+    "</div>"
+    "<div class=\"a-composer\">"
+    "<textarea class=\"a-field\" id=\"q\" rows=\"2\""
+    " placeholder=\"Enter 发送，Shift+Enter 换行\"></textarea>"
+    "<button class=\"a-btn\" id=\"sb\" onclick=\"send()\">发送</button>"
+    "</div></div>"
     /* 连接状态 */
     "<div class=\"a-card\"><div class=\"a-meta\">"
     "<span><span class=\"a-dot g\" id=\"dw\"></span>WiFi <span id=\"mw\">--</span></span>"
@@ -972,8 +1008,10 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('vd').className=k==='d'?'a-card':'a-card a-hide';"
     "document.getElementById('vc').className=k==='c'?'a-card':'a-card a-hide';"
     "document.getElementById('vt').className=k==='c'?'a-card':'a-card a-hide';"
+    "document.getElementById('vk').className=k==='k'?'a-card':'a-card a-hide';"
     "document.getElementById('t1').className=k==='d'?'a-tab on':'a-tab';"
     "document.getElementById('t2').className=k==='c'?'a-tab on':'a-tab';"
+    "document.getElementById('t3').className=k==='k'?'a-tab on':'a-tab';"
     "document.getElementById('tg').style.display=(k==='c'?'none':'');}"
     "function setmode(m){post('/api/mode',{mode:m}).then(load);}"
     /* 主面板的整机开关直接生效，不弹二次确认（调试页那边有单独的确认挡板） */
@@ -1034,11 +1072,61 @@ static const char *PAGE_DASHBOARD_HTML =
     "if(d.state==='success'||d.state==='connecting'){location.href='/'+d.state;}"
     "});}"
     "load();setInterval(load,4000);"
+    /* ---------------- 模型会话（第三个页签） ---------------- */
+    "var busy=false,shown='';"
+    "function st(t,c){var e=document.getElementById('st');"
+    "e.className='a-strip'+(c||'');e.textContent=t;}"
+    "function bubble(who,text){"
+    "var log=document.getElementById('log');"
+    "var empty=log.querySelector('.a-empty');if(empty)empty.remove();"
+    "var d=document.createElement('div');"
+    "d.className='a-bubble '+(who==='me'?'me':'ai');"
+    "d.textContent=text;"
+    "log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}"
+    "function send(){"
+    "if(busy)return;"
+    "var q=document.getElementById('q');var t=q.value.trim();"
+    "if(!t){st('先写点什么','');return;}"
+    "bubble('me',t);q.value='';busy=true;shown='';"
+    "document.getElementById('sb').disabled=true;st('模型正在回答…','');"
+    "var ai=bubble('ai','…');"
+    /* 提问走 JSON：表单编码会把一个汉字变成 9 字节，512 字节上限根本不够 */
+    "api('/api/chat',{method:'POST',"
+    "headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})})"
+    ".then(function(d){"
+    "if(d.ok){poll(ai);return;}"
+    "ai.textContent=d.msg||'发不出去';"
+    "st(d.msg||'发不出去',' bad');"
+    "busy=false;document.getElementById('sb').disabled=false;});}"
+    "function poll(ai){"
+    "api('/api/chat/poll').then(function(d){"
+    "if(d.text&&d.text!==shown){shown=d.text;ai.textContent=d.text;"
+    "var log=document.getElementById('log');log.scrollTop=log.scrollHeight;}"
+    "if(!d.done){setTimeout(function(){poll(ai);},250);return;}"
+    "busy=false;document.getElementById('sb').disabled=false;"
+    "st(d.error?('出错了：'+d.text):'回答完了',d.error?' bad':'');"
+    "if(!d.text)ai.textContent='（模型没有回话）';});}"
+    "function clearAll(){"
+    "if(busy){st('正在回答，等它答完再清','');return;}"
+    "post('/api/chat/clear',{}).then(function(d){"
+    "if(!d.ok)return;"
+    "document.getElementById('log').innerHTML="
+    "'<div class=\"a-empty\">问点什么，比如「现在多少度」</div>';"
+    "st('已清空','');});}"
+    /* Enter 发送、Shift+Enter 换行 */
+    "document.getElementById('q').addEventListener('keydown',function(e){"
+    "if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}});"
+    "api('/api/llm').then(function(d){"
+    "if(!d.configured){"
+    "st('还没配置模型，去「设置 → 模型配置」填一个 API Key','');"
+    "document.getElementById('sb').disabled=true;}"
+    "else{st('已连接 '+d.model+' · 模型只能读状态，不能改设置','');}});"
     /* 口令还是初始值时提醒一次 */
     "api('/api/auth').then(function(a){"
     "if(a&&a.default_password){document.getElementById('pw').style.display='block';}});"
     /* 带 ?tab=c 进来时直接切到「温室配置」页签（定时设置页的返回链接用得上） */
     "if(/[?&]tab=c/.test(location.search)){tab('c');}"
+    "if(/[?&]tab=k/.test(location.search)){tab('k');}"
     "</script></body></html>";
 
 /* -------------------------- 设置页 -------------------------- */
@@ -2108,13 +2196,14 @@ static bool require_login(httpd_req_t *req)
  *
  * 缓冲从堆上分配：httpd 每个连接一个任务，静态缓冲会被并发写坏。
  *
- * @param req 请求
+ * @param req     请求
+ * @param max_len 字节上限；请求体不小于它就拒绝
  * @return malloc 出来的请求体串（调用者负责 free）；失败返回 NULL
  */
-static char *body_read(httpd_req_t *req)
+static char *body_read_n(httpd_req_t *req, size_t max_len)
 {
     int len = req->content_len;
-    if (len <= 0 || len >= HTTP_MAX_REQ_LEN) {
+    if (len <= 0 || (size_t)len >= max_len) {
         return NULL;
     }
 
@@ -2123,13 +2212,31 @@ static char *body_read(httpd_req_t *req)
         return NULL;
     }
 
-    int ret = httpd_req_recv(req, buf, len);
-    if (ret <= 0) {
-        free(buf);
-        return NULL;
+    /* 循环读满：body 比一次 recv 的量长时，只读一次会拿到半截 */
+    int got = 0;
+    while (got < len) {
+        int ret = httpd_req_recv(req, buf + got, (size_t)(len - got));
+        if (ret <= 0) {
+            free(buf);
+            return NULL;
+        }
+        got += ret;
     }
-    buf[ret] = '\0';
+    buf[got] = '\0';
     return buf;
+}
+
+/**
+ * 读一次 POST 请求体（表单用，上限 HTTP_MAX_REQ_LEN）。
+ *
+ * 缓冲从堆上分配：httpd 每个连接一个任务，静态缓冲会被并发写坏。
+ *
+ * @param req 请求
+ * @return malloc 出来的请求体串（调用者负责 free）；失败返回 NULL
+ */
+static char *body_read(httpd_req_t *req)
+{
+    return body_read_n(req, HTTP_MAX_REQ_LEN);
 }
 
 /**
@@ -3926,6 +4033,160 @@ static esp_err_t llm_test_get_handler(httpd_req_t *req)
 }
 
 /* ------------------------------------------------------------------ */
+/* 模型会话                                                            */
+/* ------------------------------------------------------------------ */
+
+/** 一次提问的请求体上限。JSON body，UTF-8 原样传：一个汉字 3 字节，500 字够用。 */
+#define CHAT_BODY_MAX  2048
+
+/** 分块发送的每块字节数：恒定 512，内存不随回复长度涨。 */
+#define POLL_CHUNK  512
+
+/* 快照放静态区：agent_reply_t 有 3KB，httpd 的栈只有 6KB。 */
+static agent_reply_t s_poll_rep;
+static SemaphoreHandle_t s_poll_lock;
+
+/* -------------------------- 会话页 -------------------------- */
+
+;
+
+/** GET /chat —— 会话页 */
+/**
+ * POST /api/chat —— 投递一次提问。
+ *
+ * 请求体是 JSON `{"text":"…"}`，不是表单：表单编码会把一个汉字变成 9 字节
+ * （`%XX%XX%XX`），512 字节的表单上限连一句话都装不下。
+ */
+static esp_err_t chat_post_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    char *body = body_read_n(req, CHAT_BODY_MAX);
+    if (body == NULL) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"提问太长或读不到\"}");
+        return ESP_OK;
+    }
+
+    cJSON *root = cJSON_Parse(body);
+    free(body);
+    if (root == NULL) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"请求格式不对\"}");
+        return ESP_OK;
+    }
+    const cJSON *text = cJSON_GetObjectItem(root, "text");
+    char question[AGENT_QUESTION_MAX] = "";
+    if (cJSON_IsString(text) && text->valuestring != NULL) {
+        snprintf(question, sizeof(question), "%s", text->valuestring);
+    }
+    cJSON_Delete(root);
+
+    if (question[0] == '\0') {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"提问是空的\"}");
+        return ESP_OK;
+    }
+
+    esp_err_t err = agent_ask(question);
+    if (err == ESP_ERR_INVALID_STATE) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"上一条还在回答，等它答完\"}");
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"提问太长（最多 500 字左右）\"}");
+        return ESP_OK;
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+    return ESP_OK;
+}
+
+/**
+ * GET /api/chat/poll —— 取当前回复。
+ *
+ * 分块发送：回复可能有 3KB，一次性 malloc 一个大 JSON 再发，
+ * 既吃堆又容易把堆切碎（网页每 250ms 轮一次，是头号碎片源）。
+ * 这里恒定用 512 字节的块，切块落在 UTF-8 字符边界上。
+ */
+static esp_err_t chat_poll_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    xSemaphoreTake(s_poll_lock, portMAX_DELAY);
+    agent_poll(&s_poll_rep);
+    xSemaphoreGive(s_poll_lock);
+
+    httpd_resp_set_type(req, "application/json");
+    if (httpd_resp_sendstr_chunk(req, "{\"text\":\"") != ESP_OK) {
+        return ESP_FAIL;
+    }
+
+    const char *p = s_poll_rep.text;
+    size_t len = strlen(p);
+    size_t off = 0;
+    char part[POLL_CHUNK / 6 + 1];
+    char chunk[POLL_CHUNK];
+
+    while (off < len) {
+        size_t n = len - off;
+        /* 一块最多 512/6 字节：最坏情况下每个字节都要转义成 \uXXXX（6 字节） */
+        if (n > POLL_CHUNK / 6) {
+            n = POLL_CHUNK / 6;
+        }
+        /* 回退到字符边界：p[off+n] 是 UTF-8 续字节说明这个字还没切完 */
+        while (n > 0 && ((unsigned char)p[off + n] & 0xC0) == 0x80) {
+            n--;
+        }
+        memcpy(part, p + off, n);
+        part[n] = '\0';
+        json_escape(chunk, sizeof(chunk), part);
+        if (httpd_resp_sendstr_chunk(req, chunk) != ESP_OK) {
+            return ESP_FAIL;
+        }
+        off += n;
+    }
+
+    char tail[96];
+    snprintf(tail, sizeof(tail), "\",\"done\":%s,\"error\":%s,\"active\":%s}",
+             s_poll_rep.done ? "true" : "false",
+             s_poll_rep.error ? "true" : "false",
+             s_poll_rep.active ? "true" : "false");
+    if (httpd_resp_sendstr_chunk(req, tail) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    return httpd_resp_sendstr_chunk(req, NULL);   /* NULL 结束分块 */
+}
+
+/** POST /api/chat/clear —— 清空会话历史与当前回复。 */
+static esp_err_t chat_clear_post_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    agent_clear();
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+    return ESP_OK;
+}
+
+/* ------------------------------------------------------------------ */
 
 /**
  * 启动 HTTP 服务并注册全部路由。
@@ -3952,6 +4213,15 @@ esp_err_t web_server_start(void)
         s_llm_test_lock = xSemaphoreCreateMutex();
         if (s_llm_test_lock == NULL) {
             ESP_LOGE(TAG, "创建模型测试互斥锁失败（内存不够）");
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    /* 会话轮询的互斥：两个标签页同时轮询会互相踩同一个快照缓冲 */
+    if (s_poll_lock == NULL) {
+        s_poll_lock = xSemaphoreCreateMutex();
+        if (s_poll_lock == NULL) {
+            ESP_LOGE(TAG, "创建会话轮询互斥锁失败（内存不够）");
             return ESP_ERR_NO_MEM;
         }
     }
@@ -4026,6 +4296,9 @@ esp_err_t web_server_start(void)
         { .uri = "/api/llm/clear", .method = HTTP_POST, .handler = llm_api_clear_handler },
         { .uri = "/api/llm/test",  .method = HTTP_POST, .handler = llm_test_post_handler },
         { .uri = "/api/llm/test",  .method = HTTP_GET,  .handler = llm_test_get_handler },
+        { .uri = "/api/chat",      .method = HTTP_POST, .handler = chat_post_handler },
+        { .uri = "/api/chat/poll", .method = HTTP_GET,  .handler = chat_poll_get_handler },
+        { .uri = "/api/chat/clear", .method = HTTP_POST, .handler = chat_clear_post_handler },
         { .uri = "/*",           .method = HTTP_GET,  .handler = captive_portal_handler },
         { .uri = "/*",           .method = HTTP_HEAD, .handler = captive_portal_handler },
     };

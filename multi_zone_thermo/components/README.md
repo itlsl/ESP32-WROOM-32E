@@ -16,6 +16,7 @@
 | [`aliyun_thing/`](aliyun_thing/) | 物模型映射：`zone_ctrl` / `scheduler` ⇄ ALINK JSON | [README](aliyun_thing/README.md) |
 | [`device_id/`](device_id/) | 设备编号（产线烧录进 NVS，固件只读），决定配网热点名后缀 | [README](device_id/README.md) |
 | [`llm/`](llm/) | 模型协议层：HTTPS + SSE 流式对话、工具调用、连通性测试（OpenAI 兼容接口） | [README](llm/README.md) |
+| [`agent/`](agent/) | 会话编排：system 提示、历史、工具白名单（模型能干什么由它说了算） | [README](agent/README.md) |
 
 ## 依赖关系
 
@@ -50,6 +51,10 @@
                                    ┌──► llm
                                    │    （模型协议：HTTPS + SSE，不懂业务）
                                    │    由 main 初始化，web_server 读写它的配置
+                                   │
+                                   └──► agent ──► llm
+                                        （会话编排 + 工具白名单）
+                                        只读 zone_ctrl / scheduler / sht4x 的状态
 ```
 
 - **依赖方向单一**：外层依赖内层，核心逻辑（`zone_ctrl`）不依赖任何框架组件。
@@ -74,6 +79,9 @@
   显式调 `llm_factory_reset()` 清掉。
 - **`llm` 不依赖任何业务组件**：它只管协议，不知道什么是温室、什么是继电器。
   问什么、拿到工具调用后干什么，都由上层决定。
+- **`agent` 是模型的安全边界**：模型能做什么由 `agent/tools.c` 的白名单决定，
+  不在表里的调用连参数都不看就拒绝。阶段③只有只读工具，模型改不了任何设置。
+  写操作（改温度、切模式、开关继电器、建任务）在阶段④才加。
 
 ## 约定
 

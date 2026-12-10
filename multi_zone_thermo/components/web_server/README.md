@@ -204,6 +204,9 @@
 | POST | `/api/llm/clear` | 清掉 API Key 与厂商选择（端点与模型名留着） |
 | POST | `/api/llm/test` | 发起连通性测试（**异步**：起一个 14KB 栈的任务发 HTTPS，不在 handler 里阻塞）。上一次还在跑时回 `409` |
 | GET | `/api/llm/test` | JSON：`done` / `ok` / `reply` / `error`。没跑完只回 `{"done":false}` |
+| POST | `/api/chat` | 提交提问，**JSON body** `{"text":"…"}`（不是表单：表单编码把一个汉字变成 9 字节，512 字节上限装不下）。上一条没答完回 `409`。会话界面是主面板的第三个页签，没有独立页面 |
+| GET | `/api/chat/poll` | JSON：`text` / `done` / `error` / `active`。**分块发送**（恒定 512 字节一块，切在 UTF-8 字符边界） |
+| POST | `/api/chat/clear` | 清空会话历史与当前回复 |
 | GET/HEAD | `/*` | captive portal 兜底：未注册路径 302 到 `10.10.10.10` |
 
 未登录访问页面 → `302` 跳 `/login`；未登录访问 `/api/*` → `401 {"ok":false,"error":"unauthorized"}`，
@@ -235,10 +238,14 @@ float     web_server_get_target(void);
 
 - **路由条数受 `max_uri_handlers` 限制**：超了注册返回 `ESP_ERR_HTTPD_HANDLERS_FULL`，
   而启动流程用的是 `ESP_ERROR_CHECK` → `abort()` → 复位 → 再注册失败 → **重启循环**。
-  现在注册 47 条、上限 60，**加路由时必须同步调大**。
+  现在注册 51 条、上限 60，**加路由时必须同步调大**。
 - **不能在 handler 里发 HTTPS**：模型连通性测试是阻塞调用（最长 10 秒）且吃约 11KB 栈，
   放在 handler 里会把整个 Web 服务卡住、栈也会爆。做法是 handler 只起一个一次性任务
   （`llm_test_task`，栈 14336，钉 APP_CPU），结果写回静态区，网页轮询取。
+  会话同理：`POST /api/chat` 只是往 `agent` 的队列里投一个标记。
+- **`/api/chat/poll` 必须分块发送**：回复最多 3KB，一次性 malloc 一个大 JSON 再发，
+  网页每 250ms 轮一次，是头号堆碎片来源。快照放静态区（`agent_reply_t` 3KB，
+  httpd 的栈只有 6KB），每次拷出来按 512 字节一块转义后发。
 - **加新页面必须挂上 `require_login()`**：这是唯一的门禁入口，漏一个就等于开后门。
   新写的写接口一律用 POST。
 - **注入到页面的样式必须带自己的类名前缀**：`send_page()` 往每个页面注入的确认框，

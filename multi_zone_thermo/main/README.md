@@ -20,7 +20,7 @@
 ## 初始化顺序（不能乱）
 
 ```
-OLED → temp_sensors → sht4x → zone_ctrl(含 relay) → scheduler → aliyun_thing → device_id → WiFi → HTTP 服务 → llm
+OLED → temp_sensors → sht4x → zone_ctrl(含 relay) → scheduler → aliyun_thing → device_id → WiFi → HTTP 服务 → llm → agent
 ```
 
 **`device_id_init()` 必须在 WiFi 之前**：配网热点名带设备编号后缀，编号要先读出来。
@@ -31,6 +31,7 @@ OLED → temp_sensors → sht4x → zone_ctrl(含 relay) → scheduler → aliyu
 **`llm_init()` 在 HTTP 之后**：它只做本地准备（读 NVS、装 TLS 信任锚并自检），不联网，
 放最后是为了让「信任锚解析」发生在堆最空的时候 —— mbedTLS 的 PSA 密钥库是
 第一次导入证书时一次性申请一整块连续内存，之后不释放。
+`agent_init()` 紧跟其后（建会话任务，栈 14336，钉 APP_CPU）。
 启动完成时会打一行 `[内存 启动完成] 堆 / 最大连续块 / 历史最小堆` 作为基线。
 
 **阿里云接入不在初始化阶段启动**：签名里的时间戳取系统时间，没校过时是 1970 年，
@@ -159,7 +160,7 @@ WiFi 拿到 IP
 ## 依赖
 
 `esp_driver_i2c` / `u8g2` / `esp_http_client` / `wifi_prov` / `web_server` /
-`aliyun_mqtt` / `aliyun_thing` / `temp_sensors` / `zone_ctrl` / `scheduler` / `llm`。
+`aliyun_mqtt` / `aliyun_thing` / `temp_sensors` / `zone_ctrl` / `scheduler` / `llm` / `agent`。
 
 ## 关键约束
 
