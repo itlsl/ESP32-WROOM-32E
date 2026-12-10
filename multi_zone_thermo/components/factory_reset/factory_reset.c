@@ -46,7 +46,8 @@
  *
  *  mzt_auth（管理口令）不在表里：那个命名空间归 web_auth 管，
  *  由调用方先调 web_auth_reset_to_default()，免得重启前还用着旧口令。
- *  mzt_aliyun（设备三元组）有意保留：它是设备身份，不是用户设置。 */
+ *  mzt_aliyun（设备三元组）有意保留：它是设备身份，不是用户设置。
+ *  mzt_dev（设备编号）同样保留，理由一样 —— 恢复出厂后热点名与屏幕编号不能变。 */
 typedef struct {
     const char *ns;
     const char *key;

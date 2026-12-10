@@ -26,8 +26,16 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
+#include "esp_ota_ops.h"
+#include "esp_app_format.h"
+#include "esp_partition.h"
+#include "esp_system.h"
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "wifi_prov.h"
+#include "device_id.h"
 #include "web_server.h"
 #include "web_auth.h"
 #include "aliyun_mqtt.h"
@@ -513,6 +521,11 @@ static const char *page_state_name(void)
 #define SVG_ARROWLEFT \
     "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M15 18l-6-6 6-6'/></svg>"
 
+/* 固件升级用的上传箭头（设置页入口与升级页） */
+#define SVG_UPLOAD \
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M12 16V4'/><path d='M7 9l5-5 5 5'/>" \
+    "<path d='M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2'/></svg>"
+
 /* 断开网络的 WiFi 图标（配网页「仅本地使用」） */
 #define SVG_OFFLINE \
     "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M2 9a15 15 0 0 1 20 0'/><path d='M5 12.5a10 10 0 0 1 14 0'/>" \
@@ -677,7 +690,7 @@ static const char *PAGE_PROVISION_HTML =
     "<span class=\"a-nm\">正在扫描附近网络…</span></div></div></div>"
     "<a class=\"a-backlink\" id=\"backmode\" style=\"display:none\" href=\"#\" "
     "onclick=\"backToMode();return false;\">‹ 返回使用方式选择</a></div>"
-    "<p class=\"a-foot\">也可使用 Espressif App 通过蓝牙 (BLE) 配网。<br>"
+    "<p class=\"a-foot\">"
     "配网热点：multi-zone-thermo &nbsp; 地址：" WIFI_PROV_AP_IP "</p>"
     "</div></div><script>" JS_PWD
     /* 从设置页进来的「WiFi 配置」（/wifi-setup）只负责换网络，
@@ -1064,6 +1077,10 @@ static const char *PAGE_SETTINGS_HTML =
     "<span class=\"a-ico\">" SVG_CLOUD "</span>"
     "<span class=\"a-tx\"><b>阿里云接入</b><span>填写设备三元组，连接物联网平台</span></span>"
     "<span class=\"a-chev\">" SVG_CHEVRON "</span></a>"
+    "<a class=\"a-row\" href=\"/ota\">"
+    "<span class=\"a-ico\">" SVG_UPLOAD "</span>"
+    "<span class=\"a-tx\"><b>固件升级</b><span>上传新的 app 固件，设备自己重启切换</span></span>"
+    "<span class=\"a-chev\">" SVG_CHEVRON "</span></a>"
     "<a class=\"a-row\" href=\"/password\">"
     "<span class=\"a-ico\">" SVG_KEY "</span>"
     "<span class=\"a-tx\"><b>管理密码</b><span>修改网页登录密码</span></span>"
@@ -1263,6 +1280,77 @@ static const char *PAGE_PASSWORD_HTML =
     /* 分号不能出现在 .catch 前面（理由同登录页） */
     "else{e.textContent=d.msg||'修改失败';}})"
     ".catch(function(){b.disabled=false;e.textContent='请求失败，请重试';});}"
+    "</script></body></html>";
+
+/* -------------------------- 固件升级页 -------------------------- */
+
+/* 本地 OTA：选一个 app 固件（.bin）上传，设备写进另一个 app 分区后重启。
+   上传期间不能断电 —— 写一半断电不会变砖（当前分区还在，启动分区也没改），
+   但这次升级就白做了，得重传。 */
+static const char *PAGE_OTA_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>固件升级 - multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_SUB
+    "</style></head><body>"
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "</div></nav>"
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<a class=\"a-back\" href=\"/settings\" aria-label=\"返回设置\">" SVG_ARROWLEFT "</a>"
+    "<span class=\"a-title\">固件升级</span>"
+    "</div></div>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<div class=\"a-card\" style=\"padding:24px\">"
+    "<div class=\"a-fieldgroup\"><span class=\"a-label\">当前版本</span>"
+    "<div class=\"a-field\" id=\"v\">--</div></div>"
+    "<div class=\"a-fieldgroup\"><span class=\"a-label\">正在运行的分区</span>"
+    "<div class=\"a-field\" id=\"p\">--</div></div>"
+    "<div class=\"a-fieldgroup\"><span class=\"a-label\">升级写入的分区</span>"
+    "<div class=\"a-field\" id=\"n\">--</div></div>"
+    "</div>"
+    "<div class=\"a-card\" style=\"padding:24px\">"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"f\">固件文件（.bin）</label>"
+    "<input class=\"a-field\" id=\"f\" type=\"file\" accept=\".bin\"></div>"
+    "<button class=\"a-btn\" id=\"sb\" style=\"width:100%\" onclick=\"up()\">开始升级</button>"
+    "<div class=\"a-err\" id=\"e\"></div>"
+    "<div class=\"a-suc\" id=\"k\"></div>"
+    "</div>"
+    "<p class=\"a-foot\">只上传 app 固件（build/multi_zone_thermo.bin），"
+    "不要上传 bootloader 或分区表。<br>"
+    "升级期间不能断电；新固件起不来时设备会自动退回现在这个版本。</p>"
+    "</div></div><script>"
+    "function load(){"
+    "fetch('/api/ota')"
+    ".then(function(r){"
+    "if(r.status===401){location.href='/login';return null;}"
+    "return r.json();})"
+    ".then(function(d){"
+    "if(!d)return;"
+    "document.getElementById('v').textContent=d.version;"
+    "document.getElementById('p').textContent=d.running;"
+    "document.getElementById('n').textContent=d.next?d.next+'（'+(d.next_size/1048576).toFixed(1)+' MB）':'无';})"
+    ".catch(function(){});}"
+    "function up(){"
+    "var f=document.getElementById('f').files[0];"
+    "var b=document.getElementById('sb');"
+    "var e=document.getElementById('e');"
+    "var k=document.getElementById('k');"
+    "e.textContent='';k.textContent='';"
+    "if(!f){e.textContent='请先选择固件文件';return;}"
+    "if(!/\\.bin$/i.test(f.name)){e.textContent='只能上传 .bin 固件';return;}"
+    "if(!confirm('升级期间不能断电，确定开始？'))return;"
+    "b.disabled=true;k.textContent='上传中，请勿断电…';"
+    "fetch('/api/ota',{method:'POST',"
+    "headers:{'Content-Type':'application/octet-stream'},body:f})"
+    ".then(function(r){"
+    "if(r.status===401){location.href='/login';return null;}"
+    "return r.json();})"
+    ".then(function(d){"
+    "if(!d)return;"
+    "if(d.ok){k.textContent='升级成功，设备正在重启，请稍后刷新页面';}"
+    "else{b.disabled=false;e.textContent=d.msg||'升级失败';}})"
+    ".catch(function(){b.disabled=false;e.textContent='请求中断或设备已重启';});}"
+    "load();"
     "</script></body></html>";
 
 /* -------------------------- 启用的温室页 -------------------------- */
@@ -1707,20 +1795,97 @@ static void log_req(httpd_req_t *req)
 }
 
 /**
+ * 把页面里的两处字面量换成运行时值，一次扫描完成：
+ *
+ *   "multi_zone_thermo" → 品牌名 + "_" + 设备编号（左上角 a-brand 与 <title>）
+ *   "multi-zone-thermo" → 实际配网热点名（配网页里写死的旧名字会让用户连错）
+ *
+ * 页面是编译期常量，设备编号是运行时才有的，所以只能在这里替换。
+ * 两个来源串在页面里都没有别的用途（只出现在 a-brand / <title> 与配网页文案里），
+ * 全量替换是安全的。
+ *
+ * @return 新缓冲（malloc，调用方 free）；内存不足返回 NULL
+ */
+static char *expand_page(const char *page)
+{
+    char brand[48];
+    char ssid[32];
+    snprintf(brand, sizeof(brand), "multi_zone_thermo%s%s",
+             device_id_is_set() ? "_" : "", device_id_get());
+    device_id_build_ssid(ssid, sizeof(ssid));
+
+    const char *from[2] = { "multi_zone_thermo", "multi-zone-thermo" };
+    const char *to[2]   = { brand, ssid };
+    const size_t from_len[2] = { strlen(from[0]), strlen(from[1]) };
+
+    /* 第一遍只量长度，第二遍才写：省掉反复 realloc */
+    size_t out_len = 0;
+    for (const char *p = page; *p != '\0'; ) {
+        int hit = -1;
+        for (int i = 0; i < 2; i++) {
+            if (strncmp(p, from[i], from_len[i]) == 0) {
+                hit = i;
+                break;
+            }
+        }
+        if (hit >= 0) {
+            out_len += strlen(to[hit]);
+            p += from_len[hit];
+        } else {
+            out_len++;
+            p++;
+        }
+    }
+
+    char *out = malloc(out_len + 1);
+    if (out == NULL) {
+        return NULL;
+    }
+
+    char *w = out;
+    for (const char *p = page; *p != '\0'; ) {
+        int hit = -1;
+        for (int i = 0; i < 2; i++) {
+            if (strncmp(p, from[i], from_len[i]) == 0) {
+                hit = i;
+                break;
+            }
+        }
+        if (hit >= 0) {
+            size_t n = strlen(to[hit]);
+            memcpy(w, to[hit], n);
+            w += n;
+            p += from_len[hit];
+        } else {
+            *w++ = *p++;
+        }
+    }
+    *w = '\0';
+    return out;
+}
+
+/**
  * 发送一个 HTML 页面。
  *
  * 必须带 no-store：固件一更新，浏览器手里还留着旧 HTML，
  * 点按钮时执行的还是旧脚本（表现为「点了没反应」「跳到旧页面」）。
  * 这类问题极难从代码上查出来 —— 页面是浏览器缓存的，服务端根本不知道。
  *
- * 页面末尾会注入长按 BOOT 键的确认框，这样任何页面都能弹出来，
+ * 先把页面里的品牌名与热点名换成带设备编号的实际值（见 expand_page），
+ * 再在末尾注入长按 BOOT 键的确认框，这样任何页面都能弹出来，
  * 包括忘了密码时正停着的登录页。注入失败就发原页面 —— 总比不响应强。
  */
 static esp_err_t send_page(httpd_req_t *req, const char *page)
 {
+    char *expanded = expand_page(page);
+    if (expanded == NULL) {
+        ESP_LOGW(TAG, "替换设备编号时内存不足，页面里显示的是不带编号的名字");
+    }
+    const char *src = expanded ? expanded : page;
+
     const char *body_end = "</body>";
-    const char *at = strstr(page, body_end);
-    size_t head_len = at ? (size_t)(at - page) : strlen(page);
+    const char *at = strstr(src, body_end);
+    size_t head_len = at ? (size_t)(at - src) : strlen(src);
     size_t tail_len = at ? strlen(body_end) : 0;
     size_t inject_len = strlen(HTML_FACTORY_RESET);
 
@@ -1729,14 +1894,16 @@ static esp_err_t send_page(httpd_req_t *req, const char *page)
         ESP_LOGW(TAG, "注入确认框时内存不足，发原页面");
         httpd_resp_set_type(req, "text/html; charset=utf-8");
         httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
-        httpd_resp_sendstr(req, page);
+        httpd_resp_sendstr(req, src);
+        free(expanded);
         return ESP_OK;
     }
 
-    memcpy(html, page, head_len);
+    memcpy(html, src, head_len);
     memcpy(html + head_len, HTML_FACTORY_RESET, inject_len);
-    memcpy(html + head_len + inject_len, page + head_len, tail_len);
+    memcpy(html + head_len + inject_len, src + head_len, tail_len);
     html[head_len + inject_len + tail_len] = '\0';
+    free(expanded);
 
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
@@ -2050,6 +2217,190 @@ static esp_err_t aliyun_api_get_handler(httpd_req_t *req)
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* 本地 OTA（固件升级）                                                */
+/* ------------------------------------------------------------------ */
+
+/** 一次从 socket 读多少字节。缓冲放堆上而不是栈上：httpd 任务栈只有 6KB */
+#define OTA_CHUNK_SIZE        4096
+
+/** 升级成功后等这么久再重启，让浏览器把响应收完 */
+#define OTA_RESTART_DELAY_MS  1500
+
+/**
+ * 升级成功后延时重启。
+ *
+ * 不能在 handler 里直接 esp_restart()：响应还没发出去，浏览器会以为上传失败，
+ * 而固件其实已经切好了 —— 用户会以为升级没成，再传一次。
+ */
+static void ota_restart_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(OTA_RESTART_DELAY_MS));
+    ESP_LOGI(TAG, "新固件已就绪，重启");
+    esp_restart();
+}
+
+/** 回一个 500 + JSON 错误，前端直接显示 msg */
+static void ota_reply_error(httpd_req_t *req, const char *msg)
+{
+    char json[128];
+    snprintf(json, sizeof(json), "{\"ok\":false,\"msg\":\"%s\"}", msg);
+    httpd_resp_set_status(req, "500 Internal Server Error");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+}
+
+/**
+ * GET /ota ——「固件升级」页。
+ */
+static esp_err_t ota_page_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    return send_page(req, PAGE_OTA_HTML);
+}
+
+/**
+ * GET /api/ota —— 当前版本、正在跑哪个分区、下次升级写哪个分区。
+ */
+static esp_err_t ota_api_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    const esp_app_desc_t *app = esp_app_get_description();
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
+
+    char json[320];
+    snprintf(json, sizeof(json),
+             "{\"version\":\"%s\",\"project\":\"%s\",\"idf\":\"%s\","
+             "\"running\":\"%s\",\"next\":\"%s\",\"next_size\":%u}",
+             app->version, app->project_name, app->idf_ver,
+             running ? running->label : "?",
+             next ? next->label : "",
+             next ? (unsigned)next->size : 0u);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * POST /api/ota —— 接收一个 app 固件（.bin）并写进另一个 app 分区。
+ *
+ * 请求体就是固件本身（application/octet-stream），边收边写 flash，
+ * 不整块读进内存 —— 固件 1.3MB，整块读进来会把内存吃光。
+ *
+ * 流程：esp_ota_begin（擦目标分区）→ 循环 recv + esp_ota_write →
+ * esp_ota_end（校验镜像）→ esp_ota_set_boot_partition → 延时重启。
+ *
+ * 任何一步失败都**不改启动分区**，设备继续跑现在的固件：
+ * 写一半断电、传错文件、校验不过，都只是这次升级作废，不会变砖。
+ */
+static esp_err_t ota_api_post_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    int total = req->content_len;
+    if (total <= 0) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "空请求体");
+        return ESP_OK;
+    }
+
+    const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
+    if (target == NULL) {
+        ESP_LOGE(TAG, "没有可用的升级分区（分区表里缺 ota_1？）");
+        ota_reply_error(req, "没有可用的升级分区");
+        return ESP_OK;
+    }
+    if ((size_t)total > target->size) {
+        ESP_LOGE(TAG, "固件 %d 字节，超过升级分区 %u 字节", total, (unsigned)target->size);
+        ota_reply_error(req, "固件比升级分区还大");
+        return ESP_OK;
+    }
+
+    ESP_LOGI(TAG, "开始 OTA：%d 字节 → 分区 %s（容量 %u 字节）",
+             total, target->label, (unsigned)target->size);
+
+    char *buf = malloc(OTA_CHUNK_SIZE);
+    if (buf == NULL) {
+        ota_reply_error(req, "内存不足");
+        return ESP_OK;
+    }
+
+    esp_ota_handle_t handle = 0;
+    esp_err_t err = esp_ota_begin(target, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_ota_begin 失败: %s", esp_err_to_name(err));
+        free(buf);
+        ota_reply_error(req, "升级分区擦除失败");
+        return ESP_OK;
+    }
+
+    /* 擦 3MB 分区要几秒，这期间 flash 缓存被挂起、别的任务跑不动。
+       任务看门狗是 10 秒，正常情况下够用；万一超时被重启，启动分区还没改，
+       设备会继续跑旧固件 —— 升级作废但不变砖。 */
+    int received = 0;
+    while (received < total) {
+        int want = total - received;
+        if (want > OTA_CHUNK_SIZE) {
+            want = OTA_CHUNK_SIZE;
+        }
+
+        int n = httpd_req_recv(req, buf, want);
+        if (n <= 0) {
+            if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+                continue;   /* 客户端只是慢，接着等 */
+            }
+            ESP_LOGE(TAG, "接收中断（已收 %d/%d 字节）", received, total);
+            esp_ota_abort(handle);
+            free(buf);
+            ota_reply_error(req, "接收中断");
+            return ESP_OK;
+        }
+
+        err = esp_ota_write(handle, buf, n);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "esp_ota_write 失败: %s", esp_err_to_name(err));
+            esp_ota_abort(handle);
+            free(buf);
+            ota_reply_error(req, "写入 flash 失败");
+            return ESP_OK;
+        }
+        received += n;
+    }
+    free(buf);
+
+    err = esp_ota_end(handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_ota_end 失败: %s", esp_err_to_name(err));
+        ota_reply_error(req, "固件校验失败，不是有效的 app 固件");
+        return ESP_OK;
+    }
+
+    err = esp_ota_set_boot_partition(target);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_ota_set_boot_partition 失败: %s", esp_err_to_name(err));
+        ota_reply_error(req, "切换启动分区失败");
+        return ESP_OK;
+    }
+
+    ESP_LOGI(TAG, "OTA 完成：已写入 %d 字节，下次启动分区 = %s", total, target->label);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+
+    xTaskCreate(ota_restart_task, "ota_restart", 2048, NULL, 5, NULL);
     return ESP_OK;
 }
 
@@ -3201,7 +3552,7 @@ esp_err_t web_server_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     /* 通配匹配：captive portal 靠它接住所有没注册的路径 */
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 40;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
+    cfg.max_uri_handlers = 44;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
     cfg.stack_size = 6144;   /* handler 里要拼 1KB 以上的 JSON 缓冲，比默认栈大 */
     /* 并发连接数：浏览器开着好几个标签页时（每个标签页一条 keep-alive 连接），
        4 个连接会被占满 —— 新连接直接连不上，表现为「网页打不开」。
@@ -3259,6 +3610,9 @@ esp_err_t web_server_start(void)
         { .uri = "/api/timer/toggle", .method = HTTP_POST, .handler = timer_toggle_handler },
         { .uri = "/api/aliyun",   .method = HTTP_POST, .handler = aliyun_api_post_handler },
         { .uri = "/api/password", .method = HTTP_POST, .handler = api_password_handler },
+        { .uri = "/ota",        .method = HTTP_GET,  .handler = ota_page_handler },
+        { .uri = "/api/ota",    .method = HTTP_GET,  .handler = ota_api_get_handler },
+        { .uri = "/api/ota",    .method = HTTP_POST, .handler = ota_api_post_handler },
         { .uri = "/*",           .method = HTTP_GET,  .handler = captive_portal_handler },
         { .uri = "/*",           .method = HTTP_HEAD, .handler = captive_portal_handler },
     };

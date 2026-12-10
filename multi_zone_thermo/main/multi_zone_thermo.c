@@ -8,7 +8,7 @@
  *   - 加热继电器：GPIO13 / 14 / 27 / 17 / 18 / 19，顺序与温度通道一致，高电平触发
  *
  * 网络：
- *   - 配网：BLE（官方 protocomm）+ SoftAP 网页，两条路径并存
+ *   - 配网：SoftAP 网页（连热点 multi-zone-thermo 后浏览器开 10.10.10.10）；蓝牙已关闭
  *   - 远程：HTTP 服务（局域网）+ MQTT（阿里云）
  *
  * 温度采集：6 路 NTC 全部接好，默认走真实采样
@@ -30,12 +30,15 @@
 #include "freertos/task.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_task_wdt.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "u8g2.h"
 #include "sdkconfig.h"
 
 #include "wifi_prov.h"
+#include "device_id.h"
 #include "web_server.h"
 #include "aliyun_mqtt.h"
 #include "aliyun_thing.h"
@@ -179,6 +182,8 @@ static uint8_t u8x8_gpio_delay_cb(u8x8_t *u8x8, uint8_t msg, uint8_t arg_int, vo
 #define OLED_ROW1_TEXT_Y   9    /* 行1 文字基线（5x7） */
 #define OLED_ROW1_IP_Y     11   /* 行1 文字基线（6x10） */
 #define OLED_ROW5_TEXT_Y   59   /* 行5 文字基线 */
+#define OLED_ID_X          74   /* 设备编号可用区左沿：加热圆点右侧（x 67..73）之后 */
+#define OLED_ID_Y          21   /* 设备编号基线：行1 横线(y=12) 与实测温度大字顶沿(y≈23) 之间 */
 
 /* 区域 3 预设温度：数字号字体，从大到小挑放得下的 */
 static const uint8_t *const s_temp_fonts[] = {
@@ -390,6 +395,18 @@ static void oled_draw(void)
                     s_big_fonts, (int)(sizeof(s_big_fonts) / sizeof(s_big_fonts[0])),
                     u8g2_font_ncenB14_tf, true);
 
+    /* ---- 设备编号：区域 4 右上角那条空带（加热圆点右侧、实测温度大字上方）----
+       未烧录编号时显示 "--"，产线漏写能当场看出来，而不是靠猜。 */
+    snprintf(line, sizeof(line), "#%s", device_id_is_set() ? device_id_get() : "--");
+    u8g2_SetFont(&s_u8g2, u8g2_font_5x7_tf);
+    int id_w = u8g2_GetStrWidth(&s_u8g2, line);
+    if (id_w > 127 - OLED_ID_X) {
+        /* 8 位编号配 5x7 字体刚好超出一格，退到 4x6 */
+        u8g2_SetFont(&s_u8g2, u8g2_font_4x6_tf);
+        id_w = u8g2_GetStrWidth(&s_u8g2, line);
+    }
+    u8g2_DrawStr(&s_u8g2, 127 - id_w, OLED_ID_Y, line);
+
     /* ---- 区域 5 / 6：MQTT / HTTP（没就绪就留空） ---- */
     u8g2_SetFont(&s_u8g2, u8g2_font_4x6_tf);
     if (aliyun_mqtt_is_connected()) {
@@ -477,6 +494,11 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "启动 multi_zone_thermo");
 
+    /* 网页 OTA 开了回滚保护：新固件必须自己确认「我起来了」，否则 bootloader
+       下次启动会退回上一个固件。放在最前面 —— 能跑到这里就说明新固件能启动，
+       后面某个外设初始化失败不该让它被反复回滚。 */
+    esp_ota_mark_app_valid_cancel_rollback();
+
     /* --- OLED --- */
     i2c_master_bus_config_t bus_config = {
         .i2c_port = I2C_BUS_PORT,
@@ -517,6 +539,8 @@ void app_main(void)
     ESP_ERROR_CHECK(aliyun_thing_init());
 
     /* --- WiFi 与配网 --- */
+    /* 设备编号必须在开热点之前读出来：热点名带编号后缀 */
+    ESP_ERROR_CHECK(device_id_init());
     ESP_ERROR_CHECK(wifi_prov_start(on_wifi_state, NULL));
 
     /* HTTP 服务必须现在就起：配网模式下手机正是通过热点地址打开配网页面的，
@@ -539,7 +563,13 @@ void app_main(void)
     s_disp_temp = (s_disp_zone >= 0) ? zone_ctrl_get(s_disp_zone)->current : ZONE_TEMP_INVALID;
     last_sample = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
+    /* 主循环任务登记进任务看门狗，并在每轮开头喂狗。
+       不登记的话只有空闲任务被监控：主循环若卡在某个阻塞调用上（I2C 超时、
+       驱动等信号量），CPU 其实是空的，空闲任务照常运行，看门狗永远不会触发。 */
+    ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
+
     while (1) {
+        esp_task_wdt_reset();
         uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
 
         /* 采样 + 温控判定（无回差：低于目标就加热） */
@@ -574,12 +604,14 @@ void app_main(void)
             }
         }
 
-        /* 云端接入等 SNTP 对上时间再启动：签名里的时间戳取的是系统时间，
-           没对上时是 1970 年，阿里云会判定设备时间异常直接拒连接。
+        /* 云端接入等本次开机 SNTP 对上时间再启动：签名里的时间戳取的是系统时间，
+           掉电后首次上电时是 1970 年，阿里云会判定设备时间异常直接拒连接。
+           这里用严格判据 scheduler_time_synced() 而不是 scheduler_time_valid()：
+           网络恢复瞬间，若拿 RTC 里漂移过的时间抢先连上去，同样会被云端拒绝。
            三元组的来源：NVS（web 设置页录入）优先；
            NVS 没有时回退到编译期常量（main/aliyun_key.h，不入 git），
            并把这份编译期值灌进 NVS，之后 web 改了就覆盖 NVS。 */
-        if (!s_aliyun_started && !wifi_prov_is_local_mode() && scheduler_time_valid()) {
+        if (!s_aliyun_started && !wifi_prov_is_local_mode() && scheduler_time_synced()) {
             s_aliyun_started = true;
 
             aliyun_credentials_t cred;

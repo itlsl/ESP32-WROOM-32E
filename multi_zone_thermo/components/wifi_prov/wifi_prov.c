@@ -30,17 +30,14 @@
 #include "nvs_flash.h"
 #include "nvs.h"
 
-#include "network_provisioning/manager.h"
-#include "network_provisioning/scheme_ble.h"
-
 #include "wifi_prov.h"
 #include "captive_dns.h"
+#include "device_id.h"
 
 #define TAG "wifi_prov"
 
 /* ---- 配网热点参数 ---- */
-/* 固定名字：用户重连热点时靠 SSID 认出是哪台设备，不随每次启动变化 */
-#define PROV_AP_SSID         "multi-zone-thermo"
+/* 热点名 = 前缀 + '-' + 设备编号，由 device_id 组件拼；见 prov_ap_ssid() */
 #define PROV_AP_PASSWORD     ""        /* 空 = 开放热点，方便手机直接连 */
 #define PROV_AP_MAX_CONN     4         /* 手机 + 电脑 + 调试工具够用，再多没有意义 */
 /* 信道 6：实测周围热点里 ch1 有 3 个、ch11 有 3 个，ch6 只有 1 个。
@@ -79,11 +76,6 @@
 /* 找已保存网络信道时一次扫多少个 AP 记录 */
 #define SCAN_CHAN_LOOKUP_MAX   16
 
-/* ---- BLE 配网服务标识 ---- */
-/* 服务名与密钥必须与手机端 Espressif App 里的配置一致，否则 BLE 配不上 */
-#define PROV_SERVICE_NAME    "mzt_thermo"
-#define PROV_SERVICE_KEY     "mzt-thermo-key"
-
 static wifi_prov_state_cb_t s_on_state;
 static void *s_on_state_ctx;
 
@@ -101,7 +93,6 @@ static bool s_local_mode;            /* 本地模式：只开热点，不连路�
    NVS 里原来的凭据保持可用，设备能回滚回原网络。 */
 static char s_pending_ssid[33];
 static char s_pending_password[64];
-static bool s_ble_prov_running;
 static char s_ip[16] = "0.0.0.0";
 
 /** 取当前时刻（毫秒），基于 FreeRTOS tick 单调递增，可直接相减算时间差。 */
@@ -257,6 +248,21 @@ static esp_err_t ap_set_static_ip(void)
     return ESP_OK;
 }
 
+/**
+ * 取这台设备的配网热点名：前缀 + '-' + 设备编号，编号未烧录时只有前缀。
+ *
+ * 结果缓存在静态缓冲里（编号启动后就不会变），返回的是内部缓冲，不要释放。
+ * 长度上限由 device_id 保证：18 + 1 + 8 = 27 字节，不会超出 SSID 的 32 字节上限。
+ */
+static const char *prov_ap_ssid(void)
+{
+    static char ssid[32] = "";
+    if (ssid[0] == '\0') {
+        device_id_build_ssid(ssid, sizeof(ssid));
+    }
+    return ssid;
+}
+
 /** 开启 SoftAP 热点，成功返回 true。
  *
  * 模式切到 APSTA，STA 那一侧不受影响，路由器随时可能连回来。
@@ -269,16 +275,16 @@ static esp_err_t ap_set_static_ip(void)
  * @return 热点已开返回 true，失败返回 false（保持原状态） */
 static bool ap_start(uint8_t channel)
 {
-    wifi_config_t ap_cfg = {
-        .ap = {
-            .ssid = PROV_AP_SSID,
-            .ssid_len = strlen(PROV_AP_SSID),
-            .channel = channel,
-            .max_connection = PROV_AP_MAX_CONN,
-            .authmode = WIFI_AUTH_OPEN,
-            .ssid_hidden = 0,
-        },
-    };
+    /* SSID 是运行时拼出来的（带设备编号），不能放进下面的指定初始化器，
+       只能先清零再拷进去。prov_ap_ssid() 已保证不超过 32 字节。 */
+    const char *ssid = prov_ap_ssid();
+    wifi_config_t ap_cfg = { 0 };
+    memcpy(ap_cfg.ap.ssid, ssid, strlen(ssid));
+    ap_cfg.ap.ssid_len = strlen(ssid);
+    ap_cfg.ap.channel = channel;
+    ap_cfg.ap.max_connection = PROV_AP_MAX_CONN;
+    ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
+    ap_cfg.ap.ssid_hidden = 0;
 
     esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
     if (err != ESP_OK) {
@@ -301,7 +307,7 @@ static bool ap_start(uint8_t channel)
                  (char *)readback.ap.ssid, readback.ap.ssid_len,
                  readback.ap.channel, readback.ap.authmode, readback.ap.ssid_hidden);
     } else {
-        ESP_LOGI(TAG, "SoftAP 配网热点已开启: %s  (IP %s)", PROV_AP_SSID, WIFI_PROV_AP_IP);
+        ESP_LOGI(TAG, "SoftAP 配网热点已开启: %s  (IP %s)", prov_ap_ssid(), WIFI_PROV_AP_IP);
     }
     return true;
 }
@@ -419,7 +425,7 @@ static void fallback_ap_start(void)
     captive_dns_start();
     dhcp_set_dns_to_ap();
     s_fallback_ap = true;
-    ESP_LOGW(TAG, "已开启备用热点 %s（%s），后台仍在重连原网络", PROV_AP_SSID, WIFI_PROV_AP_IP);
+    ESP_LOGW(TAG, "已开启备用热点 %s（%s），后台仍在重连原网络", prov_ap_ssid(), WIFI_PROV_AP_IP);
 }
 
 /** 关闭备用热点（路由器回来了就没必要再开着）。
@@ -490,39 +496,9 @@ static void sta_apply(const char *ssid, const char *password)
 /* BLE 配网（官方 protocomm）                                            */
 /* ------------------------------------------------------------------ */
 
-/**
- * 启动官方 protocomm BLE 配网服务。
- *
- * 这里用 ESP_ERROR_CHECK：启动失败属于初始化级错误，设备带着半个功能继续跑更难定位，
- * 不如直接复位重来。备用热点那条路径不经过这里，正是因为风险不值当。
- */
-static void ble_prov_start(void)
-{
-    network_prov_mgr_config_t cfg = {
-        .scheme = network_prov_scheme_ble,
-        .scheme_event_handler = NETWORK_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM,
-    };
-    ESP_ERROR_CHECK(network_prov_mgr_init(cfg));
-    ESP_ERROR_CHECK(network_prov_mgr_start_provisioning(
-        NETWORK_PROV_SECURITY_1, NULL, PROV_SERVICE_NAME, PROV_SERVICE_KEY));
-    s_ble_prov_running = true;
-    ESP_LOGI(TAG, "BLE 配网服务已启动（Espressif App / ESP BLE Provisioning）");
-}
-
-/**
- * 停止并反初始化 BLE 配网服务。
- *
- * 配网成功后调用，顺便把蓝牙资源释放掉。
- */
-static void ble_prov_stop(void)
-{
-    if (!s_ble_prov_running) {
-        return;
-    }
-    network_prov_mgr_deinit();
-    s_ble_prov_running = false;
-    ESP_LOGI(TAG, "BLE 配网服务已停止");
-}
+/* 蓝牙协议栈已关闭（CONFIG_BT_ENABLED=n，省 24KB IRAM + 19.5KB DRAM），
+   配网只走 SoftAP 网页。要恢复 BLE 配网：sdkconfig 里把 CONFIG_BT_ENABLED 改回 y，
+   并从 git 历史取回 ble_prov_start() / ble_prov_stop() 及相关调用。 */
 
 /* 配网成功后延迟关闭 SoftAP 的延时：让手机还能看到"连接成功"页面 */
 #define AP_CLOSE_DELAY_MS  8000
@@ -562,7 +538,6 @@ static void prov_stop_ap(void)
     }
     if (s_provisioning) {
         s_provisioning = false;
-        ble_prov_stop();
         captive_dns_stop();
         ap_stop();
         ESP_LOGI(TAG, "配网热点已关闭，射频让给 STA");
@@ -582,12 +557,6 @@ static void enter_provisioning_mode(void)
     s_provisioning = true;
     s_retry_count = 0;
 
-    /* 顺序很关键：官方 BLE scheme 的 wifi_mode 硬编码为 WIFI_MODE_STA，
-     * 启动它会把 WiFi 模式改成 STA 从而关掉 AP。所以先起 BLE，再开 AP 改回 APSTA。
-     * 本地模式不启 BLE：用户根本没打算联网，这条路走不通。 */
-    if (!s_local_mode) {
-        ble_prov_start();
-    }
     if (!ap_start(PROV_AP_CHANNEL)) {
         ESP_LOGE(TAG, "配网热点开启失败");
     }
@@ -598,8 +567,8 @@ static void enter_provisioning_mode(void)
     esp_wifi_get_mode(&mode);
     ESP_LOGI(TAG, "配网模式已就绪，当前 WiFi 模式 = %s",
              mode == WIFI_MODE_APSTA ? "APSTA" : mode == WIFI_MODE_AP ? "AP" : "其它");
-    ESP_LOGI(TAG, "手机可选择：① 连热点 %s 后浏览器打开 %s；② 用 Espressif App 走 BLE",
-             PROV_AP_SSID, WIFI_PROV_AP_IP);
+    ESP_LOGI(TAG, "手机请连热点 %s，浏览器打开 %s 填写 WiFi 密码",
+             prov_ap_ssid(), WIFI_PROV_AP_IP);
 }
 
 /* ------------------------------------------------------------------ */
@@ -792,7 +761,6 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         /* 配网完成：收摊。SoftAP 延迟关闭，让手机有机会看到成功页。 */
         if (s_provisioning) {
             s_provisioning = false;
-            ble_prov_stop();
             captive_dns_stop();
             xTaskCreate(ap_close_task, "ap_close", 3072, NULL, 5, NULL);
         }
@@ -980,7 +948,7 @@ esp_err_t wifi_prov_start(wifi_prov_state_cb_t cb, void *ctx)
            esp_wifi_scan_start 会失败（纯 AP 模式没有 STA 接口，扫描无从发起）。
            STA 侧不连接靠 s_local_mode 拦住 sta_start_connect 与 retry_task。 */
         ESP_LOGI(TAG, "本地模式：只开热点 %s（%s），不连接任何路由器",
-                 PROV_AP_SSID, WIFI_PROV_AP_IP);
+                 prov_ap_ssid(), WIFI_PROV_AP_IP);
         s_provisioning = true;
         if (!ap_start(PROV_AP_CHANNEL)) {
             ESP_LOGE(TAG, "本地模式的热点开启失败");

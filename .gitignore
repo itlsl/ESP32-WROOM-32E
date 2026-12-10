@@ -21,9 +21,15 @@ __pycache__/
 # 阿里云设备三元组（含设备密钥，不入库）
 multi_zone_thermo/main/aliyun_key.h
 
+<<<<<<< HEAD
 # 终端接入密钥是凭据。green_pod 的 GP_AUTH_KEY 配在 Kconfig 里，
 # 填了真实值后 sdkconfig 会带着它一起入库 —— 提交前请把 sdkconfig 里的
 # GP_AUTH_KEY 改回空串。
+=======
+# 产线设备台账（每行一台设备的三元组，含密钥，不入库）；模板是占位符，放行
+multi_zone_thermo/tools/production/*.csv
+!multi_zone_thermo/tools/production/device_template.csv
+>>>>>>> 4207811e22c35311a5ca6cfca97a82fecc9906db
 
 # 微信小程序的本地密钥与开发者工具私有配置（不入库）
 app/multi_zone_thermo/config/secret.js

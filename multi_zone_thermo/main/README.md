@@ -20,8 +20,10 @@
 ## 初始化顺序（不能乱）
 
 ```
-OLED → temp_sensors → sht4x → zone_ctrl(含 relay) → scheduler → aliyun_thing → WiFi → HTTP 服务
+OLED → temp_sensors → sht4x → zone_ctrl(含 relay) → scheduler → aliyun_thing → device_id → WiFi → HTTP 服务
 ```
+
+**`device_id_init()` 必须在 WiFi 之前**：配网热点名带设备编号后缀，编号要先读出来。
 
 **HTTP 必须最后起，而且不能等 WiFi**：配网模式下手机正是靠 `10.10.10.10`
 打开配网页面的，那时还连不上路由器。
@@ -45,6 +47,28 @@ broker 会直接拒。主循环检测到 `scheduler_time_valid()` 后才调 `ali
 
 主循环本身不是 FreeRTOS 任务，`app_main` 就是一个永不返回的循环 + `vTaskDelay`。
 
+## 看门狗
+
+芯片内置三层看门狗，全部启用：
+
+| 看门狗 | 超时 | 监控对象 |
+|--------|------|----------|
+| 任务看门狗（`CONFIG_ESP_TASK_WDT_TIMEOUT_S`） | 10 秒 | 主循环任务（`app_main`）+ 两个核的空闲任务 |
+| 中断看门狗（`CONFIG_INT_WDT_TIMEOUT_MS`） | 300 毫秒 | 中断处理函数 |
+| Bootloader 看门狗 | 9 秒 | 启动阶段 |
+
+主循环任务在进入 `while(1)` 前用 `esp_task_wdt_add(NULL)` 登记，每轮循环开头
+`esp_task_wdt_reset()` 喂狗。这样无论卡在死循环还是卡在阻塞调用上（后者 CPU 是空的，
+空闲任务照常运行、默认监控抓不到），超过 10 秒都会自动硬件复位。
+
+超时取 10 秒而不是 5 秒：OLED 的 I2C 单次传输超时是 1000ms，一屏重画要走多次传输，
+总线挂死时最坏情况要耗掉好几秒，5 秒有误触发风险。
+
+`CONFIG_ESP_TASK_WDT_PANIC=y`：触发时先在串口打印是哪个任务超时以及调用栈，再重启，
+方便事后定位卡在哪一行。
+
+`temp_sensors` 与 `sht4x` 自带的采样任务**没有**登记进看门狗，它们卡死不会被自动复位。
+
 ## OLED 版面
 
 128×64 分 5 行 3 列：
@@ -54,11 +78,14 @@ broker 会直接拒。主循环检测到 `scheduler_time_valid()` 后才调 `ali
 │ WiFi 名        │ IP 地址              │  行 1
 ├────────────────┼──────────────────────┤
 │  SET 目标温度  │  Z1 实测温度（大字） │  行 2~4
-│                │      ● 加热指示      │
+│                │  ● 加热指示    #01   │
 ├────────┬───────┼──────────────────────┤
 │ MQTT   │ HTTP  │  1 2 3 4 5 6 加热方块 │  行 5
 └────────┴───────┴──────────────────────┘
 ```
+
+- 右上角 `#01` 是**设备编号**（`device_id` 组件，产线烧录进 NVS），位置在加热圆点右侧、
+  实测温度大字上方那条空带，8 位编号放不下时自动退到 4x6 小字。编号未烧录时显示 `--`。
 
 - 实测温度**每 5 秒轮播到下一个启用的温室并定格**，5 秒内屏幕不变，方便看清数字。
   只在启用的路里绕圈，停用的直接跳过（`next_enabled_zone()`）。
@@ -146,6 +173,6 @@ WiFi 拿到 IP
 |------|------|
 | `multi_zone_thermo.c` | 本目录的全部实现 |
 | `Kconfig.projbuild` | 菜单配置（阿里云 broker/端口/直连模式、继电器引脚与有效电平） |
-| `idf_component.yml` | 组件依赖（u8g2 走 git 源，network_provisioning / mqtt 走 registry） |
+| `idf_component.yml` | 组件依赖（u8g2 走 git 源，mqtt / cjson 走 registry） |
 | `aliyun_key.h` | 编译期三元组，**不入库** |
 | `aliyun_key.h.template` | 三元组模板，入库 |

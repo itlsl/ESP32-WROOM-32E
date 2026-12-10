@@ -6,7 +6,7 @@
 
 | 场景 | 机制 |
 |------|------|
-| 首次使用（没有凭据） | 自动开配网热点 + BLE 配网服务，等用户填 |
+| 首次使用（没有凭据） | 自动开配网热点，等用户填 |
 | 临时断网（路由器重启、ISP 抖动） | 两段式重连：前 3 次按 1→2→4 秒快速试，之后固定 60 秒一次，路由器回来自动回网 |
 | 凭据失效（密码改了 / SSID 改名 / 路由器没了） | 连续断网 10 秒后自动开**备用热点**，用户连上去重新填凭据 |
 
@@ -27,12 +27,17 @@ ESP32 是单射频，SoftAP 与 STA 共用一颗天线，这一条决定了断�
   屏幕 IP 换回 STA 地址、云端重连。整个过程设备自己完成，用户不用管。
 - 用户主动选了「仅本地使用」→ 本地模式，热点常驻、后台一次都不重连，除非用户在配网页提交 WiFi 凭据。
 
-## 两条配网路径
+## 配网路径
 
-1. **SoftAP 网页**（主）：手机连热点 `multi-zone-thermo`（开放无密码），浏览器开 `10.10.10.10` 填 WiFi 密码。
-2. **BLE 配网**（官方 protocomm）：手机用 Espressif App 走 BLE 协议栈。
+**SoftAP 网页**（唯一）：手机连热点 `multi-zone-thermo-<设备编号>`（开放无密码），
+浏览器开 `10.10.10.10` 填 WiFi 密码。编号由 `device_id` 组件提供，产线烧录进 NVS；
+未烧录时热点名只有前缀 `multi-zone-thermo`。
 
-两条路径最终都收敛到同一份凭据（NVS 命名空间 `mzt_wifi`，键 `cred`）。
+凭据落在 NVS 命名空间 `mzt_wifi`，键 `cred`。
+
+> 蓝牙协议栈已关闭（`CONFIG_BT_ENABLED=n`）。原先的 BLE 配网（官方 protocomm + Espressif App）
+> 连同蓝牙栈一起移除，省下 24 KB IRAM + 19.5 KB DRAM。要恢复：把 `sdkconfig` 的
+> `CONFIG_BT_ENABLED` 改回 `y`，并从 git 历史取回 `ble_prov_start()` / `ble_prov_stop()` 及调用点。
 
 ## 本地模式（用户选「不联网」）
 
@@ -82,7 +87,7 @@ esp_err_t wifi_prov_disconnect(void);
 |------|--------|
 | `wifi_prov_get_credentials()` | 取已保存的 SSID 与密码（**明文**，设备自己存的）。配网页用它显示「连的是哪个、密码是什么」 |
 | `wifi_prov_clear_credentials()` | 擦掉 `mzt_wifi/cred` 与 `mzt_wifi/local`（本地模式标志），并调 `esp_wifi_restore()` 清掉 ESP-WiFi 自己那份 STA 配置 |
-| `wifi_prov_disconnect()` | 延时 1.5 秒后：清凭据 → 断开 STA → 进配网模式（开热点 `multi-zone-thermo`） |
+| `wifi_prov_disconnect()` | 延时 1.5 秒后：清凭据 → 断开 STA → 进配网模式（开热点 `multi-zone-thermo-<设备编号>`） |
 
 两条要记住的：
 
@@ -103,7 +108,7 @@ bool captive_dns_selftest(void);
 
 ## 依赖
 
-`esp_wifi` / `esp_netif` / `esp_event` / `nvs_flash` / 官方 `network_provisioning` 组件。
+`esp_wifi` / `esp_netif` / `esp_event` / `nvs_flash`。
 不依赖任何项目内组件。
 
 ## 关键约束（都是实测踩过的坑）
@@ -127,9 +132,6 @@ bool captive_dns_selftest(void);
   密码打错不会覆盖掉原来能用的凭据；切换场景另有 20 秒看门狗，超时自动回滚到原网络。
 - **`esp_wifi_connect()` 返回 `ESP_ERR_WIFI_CONN` / `ESP_ERR_WIFI_STATE` 是正常的**
   （已在连接中 / 已连接），重连循环里要当正常情况跳过，不要刷警告。
-- **BLE 配网只在首次配网时启用**：断网回退时开的备用热点**不启 BLE** ——
-  那条路从未跑过，而 `network_prov_mgr_*` 是 `ESP_ERROR_CHECK`，失败即 abort 复位。
-  **本地模式同样不启 BLE**：用户压根没打算联网，这条路走不通。
 - **本地模式必须拦住 `sta_start_connect()`**：`esp_wifi` 里可能还留着旧网络的 STA 配置，
   不拦住的话 `STA_START` 事件会把它连上 —— 用户选的「不联网」就形同虚设。
   同理，本地模式下收到 `STA_GOT_IP` 要立刻断开（切模式那一刻刚连上的残留）。
