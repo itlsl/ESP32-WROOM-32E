@@ -15,6 +15,7 @@
 | [`aliyun_mqtt/`](aliyun_mqtt/) | 阿里云 MQTT 接入：签名、连接、凭据 NVS 存取 | [README](aliyun_mqtt/README.md) |
 | [`aliyun_thing/`](aliyun_thing/) | 物模型映射：`zone_ctrl` / `scheduler` ⇄ ALINK JSON | [README](aliyun_thing/README.md) |
 | [`device_id/`](device_id/) | 设备编号（产线烧录进 NVS，固件只读），决定配网热点名后缀 | [README](device_id/README.md) |
+| [`llm/`](llm/) | 模型协议层：HTTPS + SSE 流式对话、工具调用、连通性测试（OpenAI 兼容接口） | [README](llm/README.md) |
 
 ## 依赖关系
 
@@ -45,6 +46,10 @@
                                    │
                                    └──► aliyun_thing ──► scheduler
                                         （云端 schedule 属性 ↔ 本地任务表）
+
+                                   ┌──► llm
+                                   │    （模型协议：HTTPS + SSE，不懂业务）
+                                   │    由 main 初始化，web_server 读写它的配置
 ```
 
 - **依赖方向单一**：外层依赖内层，核心逻辑（`zone_ctrl`）不依赖任何框架组件。
@@ -65,6 +70,10 @@
   跨组件，所以由它集中列出要擦的键（`mzt_ctrl` / `mzt_sched` / `mzt_wifi`）。
   擦完重启，各组件的 `init()` 自己回默认值 —— 所以不需要给每个组件加 reset 接口。
   管理口令（`mzt_auth`）不在它的擦除表里，那个命名空间归 `web_auth` 管。
+  模型配置（`mzt_llm`）同理不在表里：它带 API Key，由 `web_server` 在恢复出厂时
+  显式调 `llm_factory_reset()` 清掉。
+- **`llm` 不依赖任何业务组件**：它只管协议，不知道什么是温室、什么是继电器。
+  问什么、拿到工具调用后干什么，都由上层决定。
 
 ## 约定
 

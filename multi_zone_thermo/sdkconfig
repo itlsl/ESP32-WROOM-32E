@@ -736,6 +736,17 @@ CONFIG_MZT_RELAY_GPIOS="13,14,27,17,18,19"
 # end of multi_zone_thermo
 
 #
+# MiniMax 模型
+#
+# default:
+CONFIG_MZT_LLM_URL="https://api.minimax.cn/v1/chat/completions"
+# default:
+CONFIG_MZT_LLM_MODEL="MiniMax-M3.1-Flash"
+# default:
+CONFIG_MZT_LLM_TIMEOUT_MS=45000
+# end of MiniMax 模型
+
+#
 # Compiler options
 #
 # default:

@@ -32,6 +32,7 @@
 #include "esp_system.h"
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "wifi_prov.h"
@@ -41,6 +42,7 @@
 #include "aliyun_mqtt.h"
 #include "aliyun_thing.h"
 #include "factory_reset.h"
+#include "llm.h"
 #include "scheduler.h"
 #include "sht4x.h"
 #include "zone_ctrl.h"
@@ -477,6 +479,11 @@ static const char *page_state_name(void)
     "l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0" \
     "v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65" \
     " 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'/></svg>"
+
+/* 模型配置：对话气泡里三个点 —— 模型是用来对话的 */
+#define SVG_SPARK \
+    "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M21 12a8 8 0 0 1-8 8H7l-4 3V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8z'/>" \
+    "<path d='M9 11h.01M12 11h.01M15 11h.01'/></svg>"
 
 #define SVG_CHEVRON \
     "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M9 18l6-6-6-6'/></svg>"
@@ -1077,6 +1084,10 @@ static const char *PAGE_SETTINGS_HTML =
     "<span class=\"a-ico\">" SVG_CLOUD "</span>"
     "<span class=\"a-tx\"><b>阿里云接入</b><span>填写设备三元组，连接物联网平台</span></span>"
     "<span class=\"a-chev\">" SVG_CHEVRON "</span></a>"
+    "<a class=\"a-row\" href=\"/llm\">"
+    "<span class=\"a-ico\">" SVG_SPARK "</span>"
+    "<span class=\"a-tx\"><b>模型配置</b><span>选择模型厂商、填写 API Key、测试连通</span></span>"
+    "<span class=\"a-chev\">" SVG_CHEVRON "</span></a>"
     "<a class=\"a-row\" href=\"/ota\">"
     "<span class=\"a-ico\">" SVG_UPLOAD "</span>"
     "<span class=\"a-tx\"><b>固件升级</b><span>上传新的 app 固件，设备自己重启切换</span></span>"
@@ -1162,6 +1173,105 @@ static const char *PAGE_ALIYUN_HTML =
     "st.className='a-strip'+(d.ok?'':' bad');"
     "st.textContent=d.ok?'已保存，正在重连':'保存失败：'+(d.msg||'');"
     "b.disabled=false;});}"
+    "load();"
+    "</script></body></html>";
+/* -------------------------- 模型配置页 -------------------------- */
+
+/* 厂商下拉只是省事：选中一家就自动填好接口地址与模型名，填错了也能改。
+   接口都是 OpenAI 兼容的 /chat/completions，所以换厂商不用改固件。
+
+   模型名只预填公开且稳定的；豆包与千问的模型名各账号不同（豆包还要填推理接入点 ID），
+   留空让用户按厂商文档填 —— 猜一个填进去只会让人以为配好了。 */
+static const char *PAGE_LLM_HTML =
+    "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>模型配置 - multi_zone_thermo</title><style>" CSS_APPLE CSS_APPLE_SUB
+    "</style></head><body>"
+    "<nav class=\"a-nav\"><div class=\"a-inner\">"
+    "<a class=\"a-brand\" href=\"/\">multi_zone_thermo</a>"
+    "</div></nav>"
+    "<div class=\"a-subnav\"><div class=\"a-inner\">"
+    "<a class=\"a-back\" href=\"/settings\" aria-label=\"返回设置\">" SVG_ARROWLEFT "</a>"
+    "<span class=\"a-title\">模型配置</span>"
+    "</div></div>"
+    "<div class=\"a-wrap\"><div class=\"a-stack\">"
+    "<div class=\"a-card\">"
+    "<div class=\"a-strip idle\" id=\"st\">读取中…</div>"
+    "<div style=\"padding:24px 20px\">"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"vd\">模型厂商</label>"
+    "<select class=\"a-field\" id=\"vd\" onchange=\"pick()\">"
+    "<option value=\"minimax\">MiniMax</option>"
+    "<option value=\"deepseek\">DeepSeek</option>"
+    "<option value=\"glm\">智谱 GLM</option>"
+    "<option value=\"kimi\">Kimi</option>"
+    "<option value=\"doubao\">豆包（火山方舟）</option>"
+    "<option value=\"qwen\">千问</option>"
+    "<option value=\"custom\">自定义</option>"
+    "</select></div>"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"md\">模型名</label>"
+    "<input class=\"a-field\" id=\"md\" placeholder=\"按厂商文档填写\"></div>"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"ep\">接口地址</label>"
+    "<input class=\"a-field\" id=\"ep\" placeholder=\"https://…/v1/chat/completions\"></div>"
+    "<div class=\"a-fieldgroup\"><label class=\"a-label\" for=\"ky\">API Key</label>"
+    "<div class=\"a-pw\"><input class=\"a-field\" id=\"ky\" type=\"password\""
+    " placeholder=\"已配置则留空即可；换 Key 时粘贴新的\">"
+    "<button class=\"a-eye\" type=\"button\" onclick=\"togglePwd('ky',this)\">显示</button>"
+    "</div></div>"
+    "<button class=\"a-btn outline\" id=\"tb\" style=\"width:100%;margin-bottom:10px\""
+    " onclick=\"test()\">测试连接</button>"
+    "<button class=\"a-btn\" id=\"sb\" style=\"width:100%\" onclick=\"save()\">保存</button>"
+    "</div></div>"
+    "<p class=\"a-foot\">Key 只存在设备本地（NVS），不会上传到任何服务器。<br>"
+    "留空表示沿用已保存的那一份。<br>"
+    "「测试连接」不保存任何东西，可以先试再存。</p>"
+    "</div></div>"
+    "<script>" JS_HELPERS JS_PWD
+    /* 厂商 → 默认接口地址与模型名。空串表示「这一项不替你填」。 */
+    "var VENDORS={"
+    "minimax:{url:'https://api.minimax.cn/v1/chat/completions',model:'MiniMax-M3.1-Flash'},"
+    "deepseek:{url:'https://api.deepseek.com/v1/chat/completions',model:'deepseek-chat'},"
+    "glm:{url:'https://open.bigmodel.cn/api/paas/v4/chat/completions',model:'glm-4-flash'},"
+    "kimi:{url:'https://api.moonshot.cn/v1/chat/completions',model:'moonshot-v1-8k'},"
+    "doubao:{url:'https://ark.cn-beijing.volces.com/api/v3/chat/completions',model:''},"
+    "qwen:{url:'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',model:''},"
+    "custom:{url:'',model:''}};"
+    "function pick(){var d=VENDORS[document.getElementById('vd').value];"
+    "if(!d)return;"
+    "if(d.url)document.getElementById('ep').value=d.url;"
+    "if(d.model)document.getElementById('md').value=d.model;}"
+    "function load(){api('/api/llm').then(function(d){"
+    "var st=document.getElementById('st');"
+    "st.className='a-strip'+(d.configured?'':' idle');"
+    "st.textContent=d.configured?"
+    "('已配置 · '+d.model+'（Key 末四位 '+d.suffix+'）'):'尚未配置 API Key';"
+    "if(d.vendor)document.getElementById('vd').value=d.vendor;"
+    "document.getElementById('ep').value=d.endpoint||'';"
+    "document.getElementById('md').value=d.model||'';"
+    "document.getElementById('ky').value='';});}"
+    "function collect(){return{"
+    "vendor:document.getElementById('vd').value,"
+    "key:document.getElementById('ky').value.trim(),"
+    "endpoint:document.getElementById('ep').value.trim(),"
+    "model:document.getElementById('md').value.trim()};}"
+    /* 测试是异步的：handler 只负责起任务，结果靠轮询取 —— 在 httpd 里等模型会爆栈 */
+    "function test(){var b=document.getElementById('tb');b.disabled=true;"
+    "var st=document.getElementById('st');st.className='a-strip idle';"
+    "st.textContent='测试中…';"
+    "post('/api/llm/test',collect()).then(function(d){"
+    "if(!d.ok){st.className='a-strip bad';st.textContent=d.msg||'测试没发出去';"
+    "b.disabled=false;return;}wait();});}"
+    "function wait(){api('/api/llm/test').then(function(d){"
+    "if(!d.done){setTimeout(wait,300);return;}"
+    "var st=document.getElementById('st');"
+    "st.className='a-strip'+(d.ok?'':' bad');"
+    "st.textContent=d.ok?('连接正常，模型回复：'+d.reply):('连不上：'+d.error);"
+    "document.getElementById('tb').disabled=false;});}"
+    "function save(){var b=document.getElementById('sb');b.disabled=true;"
+    "post('/api/llm',collect()).then(function(d){"
+    "var st=document.getElementById('st');"
+    "st.className='a-strip'+(d.ok?'':' bad');"
+    "st.textContent=d.ok?'已保存':('保存失败：'+(d.msg||''));"
+    "b.disabled=false;if(d.ok)load();});}"
     "load();"
     "</script></body></html>";
 
@@ -3509,8 +3619,13 @@ static esp_err_t api_factory_reset_post_handler(httpd_req_t *req)
         }
     } else if (strcmp(action, "factory") == 0) {
         /* 口令先恢复（web_auth 管的命名空间），其余由 factory_reset 清，
-           清完等 BOOT 松开再重启。 */
+           清完等 BOOT 松开再重启。
+           模型配置（含 API Key）也在这里清：Key 是用户的账号凭据，
+           设备转手时不能留着。 */
         ok = web_auth_reset_to_default();
+        if (ok) {
+            ok = (llm_factory_reset() == ESP_OK);
+        }
         if (ok) {
             ok = (factory_reset_apply() == ESP_OK);
         }
@@ -3523,6 +3638,289 @@ static esp_err_t api_factory_reset_post_handler(httpd_req_t *req)
     snprintf(json, sizeof(json), "{\"ok\":%s,\"msg\":\"%s\"}",
              ok ? "true" : "false", msg);
     httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* 模型配置                                                            */
+/* ------------------------------------------------------------------ */
+
+/* 连通性测试要发 HTTPS，是阻塞调用（最长 10 秒），而且吃栈：
+   放在 httpd handler 里会把整个 Web 服务卡住、栈也会爆。
+   所以 handler 只负责起一个一次性任务，结果写回静态区，网页轮询取。 */
+#define LLM_TEST_STACK  14336   /* 实测 llm_test 吃约 11KB 栈，见 README 的踩坑记录 */
+#define LLM_TEST_PRIO   5
+
+static SemaphoreHandle_t s_llm_test_lock;
+static bool s_llm_test_running;
+static bool s_llm_test_done;
+static bool s_llm_test_ok;
+static char s_llm_test_reply[256];
+static char s_llm_test_err[192];
+
+/** 一次测试的参数。空串表示「用设备里存的那一份」。 */
+typedef struct {
+    char key[160];
+    char url[128];
+    char model[64];
+} llm_test_args_t;
+
+static void llm_test_task(void *arg)
+{
+    llm_test_args_t *a = (llm_test_args_t *)arg;
+    char reply[256] = { 0 };
+    char err[192] = { 0 };
+
+    esp_err_t e = llm_test(a->key[0] ? a->key : NULL,
+                           a->url[0] ? a->url : NULL,
+                           a->model[0] ? a->model : NULL,
+                           reply, sizeof(reply), err, sizeof(err));
+
+    xSemaphoreTake(s_llm_test_lock, portMAX_DELAY);
+    s_llm_test_done = true;
+    s_llm_test_ok = (e == ESP_OK);
+    snprintf(s_llm_test_reply, sizeof(s_llm_test_reply), "%s", reply);
+    snprintf(s_llm_test_err, sizeof(s_llm_test_err), "%s", err);
+    s_llm_test_running = false;
+    xSemaphoreGive(s_llm_test_lock);
+
+    free(a);
+    vTaskDelete(NULL);
+}
+
+/** GET /llm —— 模型配置页 */
+static esp_err_t llm_page_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    return send_page(req, PAGE_LLM_HTML);
+}
+
+/**
+ * GET /api/llm —— 当前的模型配置。
+ *
+ * Key 只回末四位：它是账号凭据，页面上不完整回显（与阿里云 DeviceSecret 同一规矩）。
+ */
+static esp_err_t llm_api_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    char key[160] = "";
+    bool configured = (llm_get_key(key, sizeof(key)) == ESP_OK);
+    char suffix[8] = "";
+    size_t klen = strlen(key);
+    if (configured && klen >= 4) {
+        snprintf(suffix, sizeof(suffix), "%s", key + klen - 4);
+    }
+    memset(key, 0, sizeof(key));
+
+    char url[128];
+    char model[64];
+    char vendor[16] = "";
+    llm_get_endpoint(url, sizeof(url), model, sizeof(model));
+    llm_get_vendor(vendor, sizeof(vendor));
+
+    /* 端点与模型名是用户填的，进 JSON 前要转义 */
+    char url_esc[300];
+    char model_esc[160];
+    char vendor_esc[48];
+    json_escape(url_esc, sizeof(url_esc), url);
+    json_escape(model_esc, sizeof(model_esc), model);
+    json_escape(vendor_esc, sizeof(vendor_esc), vendor);
+
+    char json[640];
+    snprintf(json, sizeof(json),
+             "{\"configured\":%s,\"suffix\":\"%s\",\"vendor\":\"%s\","
+             "\"endpoint\":\"%s\",\"model\":\"%s\"}",
+             configured ? "true" : "false", suffix, vendor_esc, url_esc, model_esc);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/**
+ * POST /api/llm —— 保存模型配置。
+ *
+ * 四个字段**各自独立解析**：写成 `if (取a || 取b)` 会把后面的短路掉，
+ * 那个字段根本没被解析，存进 NVS 的就是一个空值。
+ */
+static esp_err_t llm_api_post_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"请求体读不到或太大\"}");
+        return ESP_OK;
+    }
+
+    char key[160] = "";
+    char url[128] = "";
+    char model[64] = "";
+    char vendor[16] = "";
+    bool has_key = body_get(body, "key", key, sizeof(key));
+    bool has_url = body_get(body, "endpoint", url, sizeof(url));
+    bool has_model = body_get(body, "model", model, sizeof(model));
+    bool has_vendor = body_get(body, "vendor", vendor, sizeof(vendor));
+    free(body);
+
+    esp_err_t err = ESP_OK;
+    /* Key 留空 = 沿用已保存的那一份（页面上是密码框，保存后不回显） */
+    if (has_key && key[0] != '\0') {
+        err = llm_set_key(key);
+    }
+    if (err == ESP_OK && has_url) {
+        err = llm_set_endpoint(url, NULL);
+    }
+    if (err == ESP_OK && has_model) {
+        err = llm_set_endpoint(NULL, model);
+    }
+    if (err == ESP_OK && has_vendor) {
+        err = llm_set_vendor(vendor);
+    }
+
+    char json[128];
+    if (err == ESP_OK) {
+        snprintf(json, sizeof(json), "{\"ok\":true}");
+    } else {
+        snprintf(json, sizeof(json), "{\"ok\":false,\"msg\":\"%s\"}", esp_err_to_name(err));
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, json);
+    return ESP_OK;
+}
+
+/** POST /api/llm/clear —— 清掉 API Key 与厂商选择（端点与模型名留着）。 */
+static esp_err_t llm_api_clear_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+    llm_clear_key();
+    llm_set_vendor("");
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+    return ESP_OK;
+}
+
+/**
+ * POST /api/llm/test —— 发起一次连通性测试（异步）。
+ *
+ * 传了值就用传的值试，**不落盘** —— 可以在保存之前先试。
+ * 都在跑时回 409，让页面提示「上一次测试还没结束」。
+ */
+static esp_err_t llm_test_post_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    xSemaphoreTake(s_llm_test_lock, portMAX_DELAY);
+    bool busy = s_llm_test_running;
+    xSemaphoreGive(s_llm_test_lock);
+    if (busy) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"上一次测试还没结束\"}");
+        return ESP_OK;
+    }
+
+    char *body = body_read(req);
+    if (body == NULL) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"请求体读不到或太大\"}");
+        return ESP_OK;
+    }
+
+    llm_test_args_t *args = calloc(1, sizeof(*args));
+    if (args == NULL) {
+        free(body);
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"内存不够\"}");
+        return ESP_OK;
+    }
+    body_get(body, "key", args->key, sizeof(args->key));
+    body_get(body, "endpoint", args->url, sizeof(args->url));
+    body_get(body, "model", args->model, sizeof(args->model));
+    free(body);
+
+    xSemaphoreTake(s_llm_test_lock, portMAX_DELAY);
+    s_llm_test_running = true;
+    s_llm_test_done = false;
+    s_llm_test_ok = false;
+    s_llm_test_reply[0] = '\0';
+    s_llm_test_err[0] = '\0';
+    xSemaphoreGive(s_llm_test_lock);
+
+    /* 钉在 APP_CPU：别和 WiFi 抢 PRO_CPU */
+    BaseType_t ok = xTaskCreatePinnedToCore(llm_test_task, "llm_test", LLM_TEST_STACK,
+                                            args, LLM_TEST_PRIO, NULL, 1);
+    if (ok != pdPASS) {
+        free(args);
+        xSemaphoreTake(s_llm_test_lock, portMAX_DELAY);
+        s_llm_test_running = false;
+        xSemaphoreGive(s_llm_test_lock);
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"起不了测试任务（内存不够）\"}");
+        return ESP_OK;
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, "{\"ok\":true,\"started\":true}");
+    return ESP_OK;
+}
+
+/** GET /api/llm/test —— 取上一次测试的结果（没跑完回 done:false）。 */
+static esp_err_t llm_test_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    bool done;
+    bool ok;
+    char reply[256];
+    char err[192];
+
+    xSemaphoreTake(s_llm_test_lock, portMAX_DELAY);
+    done = s_llm_test_done;
+    ok = s_llm_test_ok;
+    snprintf(reply, sizeof(reply), "%s", s_llm_test_reply);
+    snprintf(err, sizeof(err), "%s", s_llm_test_err);
+    xSemaphoreGive(s_llm_test_lock);
+
+    httpd_resp_set_type(req, "application/json");
+    if (!done) {
+        httpd_resp_sendstr(req, "{\"done\":false}");
+        return ESP_OK;
+    }
+
+    char reply_esc[640];
+    char err_esc[480];
+    json_escape(reply_esc, sizeof(reply_esc), reply);
+    json_escape(err_esc, sizeof(err_esc), err);
+
+    char json[1200];
+    snprintf(json, sizeof(json), "{\"done\":true,\"ok\":%s,\"reply\":\"%s\",\"error\":\"%s\"}",
+             ok ? "true" : "false", reply_esc, err_esc);
     httpd_resp_sendstr(req, json);
     return ESP_OK;
 }
@@ -3549,10 +3947,19 @@ esp_err_t web_server_start(void)
        失败不阻断启动 —— 只是没有「忘了密码」的兜底通道而已。 */
     factory_reset_init();
 
+    /* 模型连通性测试的跨任务互斥：测试任务写结果，httpd 任务读结果 */
+    if (s_llm_test_lock == NULL) {
+        s_llm_test_lock = xSemaphoreCreateMutex();
+        if (s_llm_test_lock == NULL) {
+            ESP_LOGE(TAG, "创建模型测试互斥锁失败（内存不够）");
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     /* 通配匹配：captive portal 靠它接住所有没注册的路径 */
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 44;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
+    cfg.max_uri_handlers = 60;   /* 路由条数（含通配）必须留够，超了 httpd 注册会失败 */
     cfg.stack_size = 6144;   /* handler 里要拼 1KB 以上的 JSON 缓冲，比默认栈大 */
     /* 并发连接数：浏览器开着好几个标签页时（每个标签页一条 keep-alive 连接），
        4 个连接会被占满 —— 新连接直接连不上，表现为「网页打不开」。
@@ -3613,6 +4020,12 @@ esp_err_t web_server_start(void)
         { .uri = "/ota",        .method = HTTP_GET,  .handler = ota_page_handler },
         { .uri = "/api/ota",    .method = HTTP_GET,  .handler = ota_api_get_handler },
         { .uri = "/api/ota",    .method = HTTP_POST, .handler = ota_api_post_handler },
+        { .uri = "/llm",         .method = HTTP_GET,  .handler = llm_page_handler },
+        { .uri = "/api/llm",     .method = HTTP_GET,  .handler = llm_api_get_handler },
+        { .uri = "/api/llm",     .method = HTTP_POST, .handler = llm_api_post_handler },
+        { .uri = "/api/llm/clear", .method = HTTP_POST, .handler = llm_api_clear_handler },
+        { .uri = "/api/llm/test",  .method = HTTP_POST, .handler = llm_test_post_handler },
+        { .uri = "/api/llm/test",  .method = HTTP_GET,  .handler = llm_test_get_handler },
         { .uri = "/*",           .method = HTTP_GET,  .handler = captive_portal_handler },
         { .uri = "/*",           .method = HTTP_HEAD, .handler = captive_portal_handler },
     };

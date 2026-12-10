@@ -194,6 +194,16 @@
 | POST | `/api/timer/toggle` | 提交 `index`、`en`：启用 / 停用第 index 条定时 |
 | GET | `/api/aliyun` | JSON：`pk`、`dn`、`configured`、`ds_set`。**不含设备密钥** |
 | POST | `/api/aliyun` | 提交 `pk`、`dn`、`ds` 保存三元组，`ds` 留空表示沿用已保存的那份 |
+| GET | `/aliyun` | 阿里云接入页 |
+| GET | `/ota` | 固件升级页 |
+| GET | `/api/ota` | JSON：当前版本、运行分区、目标分区及其大小 |
+| POST | `/api/ota` | 上传新的 app 固件（**二进制本体，不是表单**） |
+| GET | `/llm` | 模型配置页（设置页入口）：厂商下拉 + 模型名 + 接口地址 + API Key |
+| GET | `/api/llm` | JSON：`configured`、`suffix`（**Key 末四位**）、`vendor`、`endpoint`、`model` |
+| POST | `/api/llm` | 提交 `vendor`、`key`、`endpoint`、`model` 保存。**四个字段各自独立解析**（写成 `if(a\|\|b)` 会把后面的短路掉，存进 NVS 一个空值）；`key` 留空 = 沿用已保存的那份 |
+| POST | `/api/llm/clear` | 清掉 API Key 与厂商选择（端点与模型名留着） |
+| POST | `/api/llm/test` | 发起连通性测试（**异步**：起一个 14KB 栈的任务发 HTTPS，不在 handler 里阻塞）。上一次还在跑时回 `409` |
+| GET | `/api/llm/test` | JSON：`done` / `ok` / `reply` / `error`。没跑完只回 `{"done":false}` |
 | GET/HEAD | `/*` | captive portal 兜底：未注册路径 302 到 `10.10.10.10` |
 
 未登录访问页面 → `302` 跳 `/login`；未登录访问 `/api/*` → `401 {"ok":false,"error":"unauthorized"}`，
@@ -225,7 +235,10 @@ float     web_server_get_target(void);
 
 - **路由条数受 `max_uri_handlers` 限制**：超了注册返回 `ESP_ERR_HTTPD_HANDLERS_FULL`，
   而启动流程用的是 `ESP_ERROR_CHECK` → `abort()` → 复位 → 再注册失败 → **重启循环**。
-  现在是 40，**加路由时必须同步调大**。
+  现在注册 47 条、上限 60，**加路由时必须同步调大**。
+- **不能在 handler 里发 HTTPS**：模型连通性测试是阻塞调用（最长 10 秒）且吃约 11KB 栈，
+  放在 handler 里会把整个 Web 服务卡住、栈也会爆。做法是 handler 只起一个一次性任务
+  （`llm_test_task`，栈 14336，钉 APP_CPU），结果写回静态区，网页轮询取。
 - **加新页面必须挂上 `require_login()`**：这是唯一的门禁入口，漏一个就等于开后门。
   新写的写接口一律用 POST。
 - **注入到页面的样式必须带自己的类名前缀**：`send_page()` 往每个页面注入的确认框，

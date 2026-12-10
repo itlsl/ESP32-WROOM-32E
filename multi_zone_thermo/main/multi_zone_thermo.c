@@ -29,10 +29,12 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/i2c_master.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_task_wdt.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "u8g2.h"
 #include "sdkconfig.h"
@@ -47,6 +49,7 @@
 #include "sht4x.h"
 #include "zone_ctrl.h"
 #include "scheduler.h"
+#include "llm.h"
 
 #define TAG "mzt"
 
@@ -483,6 +486,21 @@ static void on_wifi_state(bool connected, void *ctx)
 
 /* ---------------- 入口 ---------------- */
 
+/* ---------------- 内存观测 ----------------
+ *
+ * 这台设备没有 PSRAM，堆是硬约束：模型功能要再开一条 TLS 连接，
+ * 握手要的是一整块**连续**内存，堆再大但碎成一地也握不上手。
+ * 所以每加一个吃内存的功能，都在启动完成时打一行基线。
+ */
+static void mem_report(const char *tag)
+{
+    ESP_LOGI(TAG, "[内存 %s] 堆 %u / 最大连续块 %u / 历史最小堆 %u",
+             tag,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+             (unsigned)esp_get_minimum_free_heap_size());
+}
+
 /**
  * 程序入口：初始化各硬件与服务，然后在主循环里跑周期任务。
  *
@@ -548,6 +566,10 @@ void app_main(void)
     ESP_ERROR_CHECK(web_server_start());
     s_web_started = true;
     ESP_LOGI(TAG, "HTTP 服务已启动（配网模式下访问 http://%s/）", WIFI_PROV_AP_IP);
+
+    /* --- 模型客户端：只做本地准备（读 NVS、装信任锚），不联网 --- */
+    ESP_ERROR_CHECK(llm_init());
+    mem_report("启动完成");
 
     /* --- 主循环：刷新屏幕 + 周期采样 + 温区轮播 + 周期上报 --- */
     uint32_t last_sample = 0;

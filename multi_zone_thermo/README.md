@@ -111,8 +111,10 @@ multi_zone_thermo/
 │   ├── web_server/           HTTP 服务：仪表盘 / 温控卡片 / 配网页 / captive portal
 │   ├── factory_reset/        长按 BOOT 键恢复出厂（忘了密码的物理兜底）
 │   ├── aliyun_mqtt/          阿里云 MQTT 接入：签名、连接、凭据 NVS 存取
-│   └── aliyun_thing/         物模型映射：zone_ctrl / scheduler ⇄ ALINK JSON
-├── partitions.csv            分区表（app 3MB + spiffs 13.25MB，16MB flash）
+│   ├── aliyun_thing/         物模型映射：zone_ctrl / scheduler ⇄ ALINK JSON
+│   ├── device_id/            设备编号（产线烧进 NVS，只读）
+│   └── llm/                  模型协议层：HTTPS + SSE 流式对话、连通性测试
+├── partitions.csv            分区表（nvs 88KB + ota_0/ota_1 各 4MB + spiffs 7.8MB，16MB flash）
 ├── sdkconfig                 实际生效的配置（团队共享，入库）
 ├── sdkconfig.defaults        可复现的基线配置
 └── dependencies.lock         第三方组件版本锁定
@@ -133,6 +135,8 @@ multi_zone_thermo/
 | [`components/factory_reset/README.md`](components/factory_reset/README.md) | BOOT 键监测、恢复出厂清了什么、GPIO0 的三个坑 |
 | [`components/aliyun_mqtt/README.md`](components/aliyun_mqtt/README.md) | 阿里云签名规则、连接生命周期、凭据存储 |
 | [`components/aliyun_thing/README.md`](components/aliyun_thing/README.md) | 物模型属性表、下发处理、上报打包 |
+| [`components/device_id/README.md`](components/device_id/README.md) | 设备编号的写入与读取 |
+| [`components/llm/README.md`](components/llm/README.md) | 模型协议、TLS 信任锚、配置存储、踩过的坑 |
 | [`main/README.md`](main/README.md) | 初始化顺序、周期任务、OLED 版面、协议解析 |
 
 **数据流**：`temp_sensors` 读数 → `zone_ctrl` 判定并驱动 `relay` → `web_server` 与 `aliyun_thing` 只读 `zone_ctrl` 的状态。
@@ -290,6 +294,31 @@ ESPPORT=/dev/ttyUSB0 idf.py -C multi_zone_thermo flash
 **设备时间来自网络对时（SNTP，北京时间）**：联网后自动校时，
 没对上时间之前定时任务不会执行，页面顶部会显示「尚未校时」。
 云端接入也等校时完成才启动 —— 签名里的时间戳取的是系统时间。
+
+### 模型配置
+
+`/llm` 页面（入口在「设置」页）用来配置设备连哪个大模型。
+
+- **厂商下拉**：MiniMax / DeepSeek / 智谱 GLM / Kimi / 豆包 / 千问 / 自定义。
+  选中一家自动填好接口地址与模型名，填错了也能改。接口统一是 OpenAI 兼容的
+  `/chat/completions`，所以换厂商不用改固件。
+- **豆包与千问的模型名不预填**：各账号不同（豆包还要填推理接入点 ID），按厂商文档填。
+- **API Key 只存在设备本地**（NVS `mzt_llm`），页面上只回显末四位。
+  留空保存 = 沿用已保存的那一份。
+- **「测试连接」不保存任何东西**：可以在保存之前先试。测试是异步的 ——
+  设备起一个后台任务发 HTTPS，网页每 300ms 轮询一次结果。
+- **恢复出厂会清掉模型配置**（含 API Key）：Key 是账号凭据，设备转手时不能留着。
+  阿里云三元组与设备编号不清，它们是设备身份。
+
+接口：
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/llm` | 当前配置：`configured` / `suffix`（Key 末四位）/ `vendor` / `endpoint` / `model` |
+| POST | `/api/llm` | 保存：`vendor` / `key` / `endpoint` / `model`，四个字段各自独立解析 |
+| POST | `/api/llm/clear` | 清掉 API Key 与厂商选择 |
+| POST | `/api/llm/test` | 发起连通性测试（异步）；上一次还在跑时回 409 |
+| GET | `/api/llm/test` | 取测试结果：`done` / `ok` / `reply` / `error` |
 
 ---
 
@@ -456,11 +485,17 @@ clientId<productKey>.<deviceName>  deviceName<deviceName>  productKey<productKey
 | `MZT_ALIYUN_USE_TLS` | `1` | `1` = 用 `mqtts://` 并校验服务器证书 |
 | `MZT_RELAY_GPIOS` | `13,14,27,17,18,19` | 继电器引脚，顺序与温度通道一致 |
 | `MZT_RELAY_ACTIVE_LOW` | `n` | 勾上 = 低电平吸合。本项目实测为**高电平触发** |
+| `MZT_LLM_URL` | `https://api.minimax.cn/v1/chat/completions` | 模型接口默认值，网页「模型配置」可覆盖 |
+| `MZT_LLM_MODEL` | `MiniMax-M3.1-Flash` | 模型名默认值，网页可覆盖 |
+| `MZT_LLM_TIMEOUT_MS` | `45000` | 一次请求从建连到读完回复的最长时间。别超过 60000（网关 60 秒掐断） |
 | `LWIP_MAX_SOCKETS` | `32` | lwIP socket 上限，默认 10 太小，httpd 一多连接就拒绝新连接 |
 
 **阿里云三元组不进 `sdkconfig`**（那是入库的共享配置）。两条路：
 编译期写进 `main/aliyun_key.h`（已 gitignore），或在设备网页「阿里云接入」页录入并存进
 NVS（namespace `mzt_aliyun`，优先于编译期值）。仓库里永远不会出现密钥。
+
+**模型 API Key 同样不进 `sdkconfig`**：在设备网页「设置 → 模型配置」页录入，
+存进 NVS（namespace `mzt_llm`）。接口地址与模型名也存 NVS，优先于 Kconfig 默认值。
 
 ---
 
@@ -495,7 +530,17 @@ NVS（namespace `mzt_aliyun`，优先于编译期值）。仓库里永远不会�
   而那会把 WiFi 配置、阿里云三元组、定时任务、口令全擦掉。
 - **恢复出厂设置会清掉 WiFi**：设备重启后开热点 `multi-zone-thermo`（10.10.10.10），需重新配网。
   阿里云三元组**不清**（那是设备身份，清了连不上云）。
+  模型配置（含 API Key）**会清**：Key 是用户的账号凭据，设备转手时不能留着。
   出厂默认是**关机**，不会一恢复就按 25℃ 开始加热。
+- **没配模型 API Key 不影响任何现有功能**：控温、定时、阿里云、OTA 全都照常，
+  只有「模型配置」页的状态条显示「尚未配置」。
+- **钉死中间 CA 的厂商换证书会连不上**：MiniMax / DeepSeek / GLM / Kimi / 豆包 / 千问
+  各钉一张中间 CA（`components/llm/certs/`），厂商轮换证书后要重跑 `fetch_certs.sh` 更新 PEM 重烧。
+  「自定义」端点走 IDF 证书包，不受影响。
+- **刚联网的 1~3 秒内域名还没生效**：这时点「测试连接」会失败（实测 86~178ms 秒败），
+  等几秒再试即可，不是配置问题。
+- **改过分区表（nvs 从 24KB 扩到 88KB）**：存量设备无法再 OTA（OTA 只换 app 分区），
+  必须串口全量重烧。设备尚未量产，本次改动可接受；**量产之后分区表不能再动**。
 - **备用热点没有密码**：`wifi_prov` 的 SoftAP 是开放网络（断网 10 秒后自动开的那张也是）。
   配网模式下网页不给登录，所以拿到控制权有限；但设备仍可被改连到别人的热点（流量被劫持）。
 - **本地模式把登录门禁打开了**（这是它的用途）：设备只开热点、不连路由器，

@@ -20,13 +20,18 @@
 ## 初始化顺序（不能乱）
 
 ```
-OLED → temp_sensors → sht4x → zone_ctrl(含 relay) → scheduler → aliyun_thing → device_id → WiFi → HTTP 服务
+OLED → temp_sensors → sht4x → zone_ctrl(含 relay) → scheduler → aliyun_thing → device_id → WiFi → HTTP 服务 → llm
 ```
 
 **`device_id_init()` 必须在 WiFi 之前**：配网热点名带设备编号后缀，编号要先读出来。
 
 **HTTP 必须最后起，而且不能等 WiFi**：配网模式下手机正是靠 `10.10.10.10`
 打开配网页面的，那时还连不上路由器。
+
+**`llm_init()` 在 HTTP 之后**：它只做本地准备（读 NVS、装 TLS 信任锚并自检），不联网，
+放最后是为了让「信任锚解析」发生在堆最空的时候 —— mbedTLS 的 PSA 密钥库是
+第一次导入证书时一次性申请一整块连续内存，之后不释放。
+启动完成时会打一行 `[内存 启动完成] 堆 / 最大连续块 / 历史最小堆` 作为基线。
 
 **阿里云接入不在初始化阶段启动**：签名里的时间戳取系统时间，没校过时是 1970 年，
 broker 会直接拒。主循环检测到 `scheduler_time_valid()` 后才调 `aliyun_mqtt_start()`。
@@ -141,6 +146,7 @@ WiFi 拿到 IP
 | 定时任务 | `scheduler` 的 `s_tasks[8]` + **NVS**（`mzt_sched`/`tasks`） | 恢复上次设定 |
 | 阿里云三元组 | **NVS**（`mzt_aliyun`/`pk`,`dn`,`ds`） | 保留 |
 | WiFi 凭据 | **NVS**（`mzt_wifi`/`cred`，在 `wifi_prov` 里） | 保留 |
+| 模型配置（API Key / 端点 / 模型名 / 厂商） | **NVS**（`mzt_llm`，在 `llm` 里） | 保留；恢复出厂时清 |
 | 各路实测温度/加热状态 | `zone_ctrl` 的 `s_zone[6]` | 重新采样 |
 
 温控设定项在 setter 里立刻落盘，设备重启后从 NVS 恢复；没有历史记录时用默认值
@@ -153,7 +159,7 @@ WiFi 拿到 IP
 ## 依赖
 
 `esp_driver_i2c` / `u8g2` / `esp_http_client` / `wifi_prov` / `web_server` /
-`aliyun_mqtt` / `aliyun_thing` / `temp_sensors` / `zone_ctrl` / `scheduler`。
+`aliyun_mqtt` / `aliyun_thing` / `temp_sensors` / `zone_ctrl` / `scheduler` / `llm`。
 
 ## 关键约束
 

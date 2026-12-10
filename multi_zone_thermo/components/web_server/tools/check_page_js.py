@@ -28,7 +28,7 @@ DEVICE = os.environ.get("MZT_DEVICE", "http://192.0.2.13")
 
 # 页面里要验的路径（--live 时用）
 LIVE_PAGES = ["/", "/login", "/password", "/settings", "/debug",
-              "/zones", "/hyst", "/timer", "/aliyun"]
+              "/zones", "/hyst", "/timer", "/aliyun", "/ota", "/llm"]
 
 
 def unquote(lit):
