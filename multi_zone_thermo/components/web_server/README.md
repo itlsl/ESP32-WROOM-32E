@@ -207,6 +207,9 @@
 | POST | `/api/chat` | 提交提问，**JSON body** `{"text":"…"}`（不是表单：表单编码把一个汉字变成 9 字节，512 字节上限装不下）。上一条没答完回 `409`。会话界面是主面板的第三个页签，没有独立页面 |
 | GET | `/api/chat/poll` | JSON：`text` / `done` / `error` / `active`。**分块发送**（恒定 512 字节一块，切在 UTF-8 字符边界） |
 | POST | `/api/chat/clear` | 清空会话历史与当前回复 |
+| GET | `/api/tasks` | 任务栏快照（**分块发送**：一张卡片一块）。界面是主面板的第四个页签，没有独立页面 |
+| POST | `/api/task/delete` | 提交 `seq`（任务栏序号）删掉一整条需求 |
+| POST | `/api/task/pause` | 提交 `seq`、`paused` 暂停 / 恢复一整条需求。正在执行的流程回 409 |
 | GET/HEAD | `/*` | captive portal 兜底：未注册路径 302 到 `10.10.10.10` |
 
 未登录访问页面 → `302` 跳 `/login`；未登录访问 `/api/*` → `401 {"ok":false,"error":"unauthorized"}`，
@@ -238,7 +241,7 @@ float     web_server_get_target(void);
 
 - **路由条数受 `max_uri_handlers` 限制**：超了注册返回 `ESP_ERR_HTTPD_HANDLERS_FULL`，
   而启动流程用的是 `ESP_ERROR_CHECK` → `abort()` → 复位 → 再注册失败 → **重启循环**。
-  现在注册 51 条、上限 60，**加路由时必须同步调大**。
+  现在注册 54 条、上限 60，**加路由时必须同步调大**。
 - **不能在 handler 里发 HTTPS**：模型连通性测试是阻塞调用（最长 10 秒）且吃约 11KB 栈，
   放在 handler 里会把整个 Web 服务卡住、栈也会爆。做法是 handler 只起一个一次性任务
   （`llm_test_task`，栈 14336，钉 APP_CPU），结果写回静态区，网页轮询取。

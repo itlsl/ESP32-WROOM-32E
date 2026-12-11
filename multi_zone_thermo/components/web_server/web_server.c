@@ -44,6 +44,7 @@
 #include "factory_reset.h"
 #include "llm.h"
 #include "agent.h"
+#include "taskmgr.h"
 #include "cJSON.h"
 #include "scheduler.h"
 #include "sht4x.h"
@@ -489,7 +490,24 @@ static const char *page_state_name(void)
     ".a-composer{display:flex;gap:10px;padding:12px 20px 16px;align-items:flex-end;" \
     "border-top:1px solid var(--divider)}" \
     ".a-composer .a-field{flex:1;resize:none;min-height:44px}" \
-    ".a-composer .a-btn{flex:none;min-width:72px}"
+    ".a-composer .a-btn{flex:none;min-width:72px}" \
+    /* 任务列表：一张卡片 = 一条需求；打架的卡片描红边 */ \
+    ".a-taskcard{border-top:1px solid var(--divider);padding:16px 20px}" \
+    ".a-taskcard:first-child{border-top:0}" \
+    ".a-taskcard.clash{background:var(--bad-tint)}" \
+    ".a-thead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}" \
+    ".a-tseq{display:inline-flex;align-items:center;justify-content:center;min-width:22px;" \
+    "height:22px;border-radius:11px;background:var(--fill);color:var(--muted);" \
+    "font-size:13px;font-weight:600}" \
+    ".a-tname{font-size:16px;font-weight:600;letter-spacing:-.224px;color:var(--ink)}" \
+    ".a-tsrc{font-size:13px;color:var(--muted);margin:6px 0 8px;line-height:1.5}" \
+    ".a-trule{font-size:14px;line-height:1.6;color:var(--ink-80);letter-spacing:-.224px}" \
+    ".a-trule i{font-style:normal;color:var(--muted)}" \
+    ".a-tbtn{display:flex;gap:8px;margin-top:12px}" \
+    ".a-tbtn button{border:1px solid var(--hairline);background:var(--surface);" \
+    "border-radius:var(--r-pill);padding:0 14px;min-height:34px;font-family:inherit;" \
+    "font-size:13px;font-weight:600;color:var(--ink-80);cursor:pointer}" \
+    ".a-tbtn button.del{color:var(--bad);border-color:var(--bad-tint)}"
 
 /* 内联线性图标（stroke=currentColor，跟随所在容器的文字颜色）            */
 /* ------------------------------------------------------------------ */
@@ -933,6 +951,7 @@ static const char *PAGE_DASHBOARD_HTML =
     "<button class=\"a-tab on\" id=\"t1\" onclick=\"tab('d')\">实时数据</button>"
     "<button class=\"a-tab\" id=\"t2\" onclick=\"tab('c')\">温室配置</button>"
     "<button class=\"a-tab\" id=\"t3\" onclick=\"tab('k')\">模型会话</button>"
+    "<button class=\"a-tab\" id=\"t4\" onclick=\"tab('z')\">任务列表</button>"
     "</div></div></div></div>"
     "<div class=\"a-wrap\"><div class=\"a-stack\">"
     "<div class=\"a-warn\" id=\"pw\" style=\"display:none\">"
@@ -993,6 +1012,11 @@ static const char *PAGE_DASHBOARD_HTML =
     " placeholder=\"Enter 发送，Shift+Enter 换行\"></textarea>"
     "<button class=\"a-btn\" id=\"sb\" onclick=\"send()\">发送</button>"
     "</div></div>"
+    /* 任务列表：第四个页签。一张卡片 = 一条需求 */
+    "<div class=\"a-card a-hide\" id=\"vz\">"
+    "<div class=\"a-strip idle\" id=\"tst\">读取中…</div>"
+    "<div id=\"tlist\"></div>"
+    "</div>"
     /* 连接状态 */
     "<div class=\"a-card\"><div class=\"a-meta\">"
     "<span><span class=\"a-dot g\" id=\"dw\"></span>WiFi <span id=\"mw\">--</span></span>"
@@ -1009,10 +1033,14 @@ static const char *PAGE_DASHBOARD_HTML =
     "document.getElementById('vc').className=k==='c'?'a-card':'a-card a-hide';"
     "document.getElementById('vt').className=k==='c'?'a-card':'a-card a-hide';"
     "document.getElementById('vk').className=k==='k'?'a-card':'a-card a-hide';"
+    "document.getElementById('vz').className=k==='z'?'a-card':'a-card a-hide';"
     "document.getElementById('t1').className=k==='d'?'a-tab on':'a-tab';"
     "document.getElementById('t2').className=k==='c'?'a-tab on':'a-tab';"
     "document.getElementById('t3').className=k==='k'?'a-tab on':'a-tab';"
-    "document.getElementById('tg').style.display=(k==='c'?'none':'');}"
+    "document.getElementById('t4').className=k==='z'?'a-tab on':'a-tab';"
+    "document.getElementById('tg').style.display=(k==='c'?'none':'');"
+    /* 任务页签不做轮询：进页刷一次，操作后刷一次（切页签时拉一次） */
+    "if(k==='z'){loadTasks();}}"
     "function setmode(m){post('/api/mode',{mode:m}).then(load);}"
     /* 主面板的整机开关直接生效，不弹二次确认（调试页那边有单独的确认挡板） */
     "function tpower(){"
@@ -1127,6 +1155,38 @@ static const char *PAGE_DASHBOARD_HTML =
     /* 带 ?tab=c 进来时直接切到「温室配置」页签（定时设置页的返回链接用得上） */
     "if(/[?&]tab=c/.test(location.search)){tab('c');}"
     "if(/[?&]tab=k/.test(location.search)){tab('k');}"
+    "if(/[?&]tab=z/.test(location.search)){tab('z');}"
+    /* ---------------- 任务列表（第四个页签） ---------------- */
+    "function loadTasks(){api('/api/tasks').then(function(d){"
+    "var st=document.getElementById('tst');"
+    "if(!d.count){st.className='a-strip idle';"
+    "st.textContent='还没有任务 —— 去「模型会话」跟模型说一句，比如「温度低于 20 度就开 3 号」';"
+    "document.getElementById('tlist').innerHTML='';return;}"
+    "st.className='a-strip'+(d.conflicts.length?' bad':'');"
+    "st.textContent=d.count+' 条任务'"
+    "+(d.conflicts.length?(' · 有 '+d.conflicts.length+' 对在打架：'+pairs(d.conflicts)):'');"
+    "document.getElementById('tlist').innerHTML=renderTasks(d);});}"
+    "function pairs(c){return c.map(function(p){return p.a+'×'+p.b;}).join('、');}"
+    "function renderTasks(d){var h='';"
+    "d.tasks.forEach(function(t){"
+    "var clash=d.conflicts.some(function(p){return p.a===t.seq||p.b===t.seq;});"
+    "h+='<div class=\"a-taskcard'+(clash?' clash':'')+'\">';"
+    "h+='<div class=\"a-thead\"><span class=\"a-tseq\">'+t.seq+'</span>'"
+    "+'<span class=\"a-tname\">'+esc(t.title)+'</span>'"
+    "+'<span class=\"a-tag'+(t.paused?' bad':'')+'\">'+(t.paused?'已暂停':esc(t.type))+'</span></div>';"
+    "if(t.source){h+='<div class=\"a-tsrc\">'+esc(t.source)+'</div>';}"
+    "t.rules.forEach(function(r){"
+    "h+='<div class=\"a-trule\"><i>'+esc(r.when)+'</i> → '+esc(r.act)+'</div>';});"
+    "h+='<div class=\"a-tbtn\">'"
+    "+'<button onclick=\"tpause('+t.seq+','+(t.paused?0:1)+')\">'"
+    "+(t.paused?'恢复':'暂停')+'</button>'"
+    "+'<button class=\"del\" onclick=\"tdel('+t.seq+')\">删除</button></div>';"
+    "h+='</div>';});"
+    "return h;}"
+    "function tpause(seq,p){post('/api/task/pause',{seq:seq,paused:p}).then(loadTasks);}"
+    "function tdel(seq){"
+    "if(!confirm('删掉第 '+seq+' 条任务？'))return;"
+    "post('/api/task/delete',{seq:seq}).then(loadTasks);}"
     "</script></body></html>";
 
 /* -------------------------- 设置页 -------------------------- */
@@ -3734,6 +3794,9 @@ static esp_err_t api_factory_reset_post_handler(httpd_req_t *req)
             ok = (llm_factory_reset() == ESP_OK);
         }
         if (ok) {
+            ok = (task_factory_reset() == ESP_OK);
+        }
+        if (ok) {
             ok = (factory_reset_apply() == ESP_OK);
         }
         msg = ok ? "" : "恢复出厂设置失败";
@@ -4187,6 +4250,174 @@ static esp_err_t chat_clear_post_handler(httpd_req_t *req)
 }
 
 /* ------------------------------------------------------------------ */
+/* 任务列表                                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * GET /api/tasks —— 任务栏的完整快照。
+ *
+ * **分块发送**：任务多的时候 JSON 会长，一次性 malloc 一个大缓冲既吃堆
+ * 又容易把堆切碎。这里一张卡片一块，恒定几百字节。
+ */
+static esp_err_t tasks_get_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    if (httpd_resp_sendstr_chunk(req, "{\"tasks\":[") != ESP_OK) {
+        return ESP_FAIL;
+    }
+
+    int n = task_queue_count();
+    bool first = true;
+    for (int i = 0; i < n; i++) {
+        task_card_t card;
+        if (task_queue_at(i, &card) != ESP_OK) {
+            continue;
+        }
+
+        /* 卡片底下挂的规则：一次只搬一条（task_t 有 380 字节，httpd 栈只有 6KB） */
+        bool paused = false;
+        const char *type_name = "任务";
+        char rules[640] = "";
+        size_t used = 0;
+
+        for (int k = 0; k < card.task_count && k < TASK_RULES_PER_GROUP_MAX; k++) {
+            task_t t;
+            if (task_get(card.task_ids[k], &t) != ESP_OK) {
+                continue;
+            }
+            if (t.state == TASK_ST_PAUSED) {
+                paused = true;
+            }
+            if (k == 0) {
+                type_name = task_type_name(t.type);
+            }
+            char when[96];
+            char act[256];
+            task_describe_when(&t, when, sizeof(when));
+            task_describe_action(&t, act, sizeof(act));
+
+            char one[400];
+            snprintf(one, sizeof(one), "%s{\"when\":\"%.80s\",\"act\":\"%.200s\"}",
+                     (k == 0) ? "" : ",", when, act);
+            if (used + strlen(one) >= sizeof(rules)) {
+                break;
+            }
+            used += (size_t)snprintf(rules + used, sizeof(rules) - used, "%s", one);
+        }
+
+        char title_esc[160];
+        char source_esc[200];
+        json_escape(title_esc, sizeof(title_esc), card.title);
+        json_escape(source_esc, sizeof(source_esc), card.source);
+
+        char buf[1100];
+        snprintf(buf, sizeof(buf),
+                 "%s{\"seq\":%d,\"title\":\"%s\",\"source\":\"%s\","
+                 "\"type\":\"%s\",\"paused\":%s,\"rules\":[%s]}",
+                 first ? "" : ",", i + 1, title_esc, source_esc,
+                 type_name, paused ? "true" : "false", rules);
+        if (httpd_resp_sendstr_chunk(req, buf) != ESP_OK) {
+            return ESP_FAIL;
+        }
+        first = false;
+    }
+
+    /* 冲突对：输出任务栏序号，网页画成「1×2」 */
+    int pa[TASK_GROUP_MAX * TASK_GROUP_MAX];
+    int pb[TASK_GROUP_MAX * TASK_GROUP_MAX];
+    int pairs = task_conflict_pairs(pa, pb, TASK_GROUP_MAX * TASK_GROUP_MAX);
+
+    char tail[512];
+    size_t off = (size_t)snprintf(tail, sizeof(tail), "],\"count\":%d,\"conflicts\":[", n);
+    for (int i = 0; i < pairs && off + 32 < sizeof(tail); i++) {
+        off += (size_t)snprintf(tail + off, sizeof(tail) - off, "%s{\"a\":%d,\"b\":%d}",
+                                (i == 0) ? "" : ",", pa[i], pb[i]);
+    }
+    snprintf(tail + off, sizeof(tail) - off, "]}");
+    if (httpd_resp_sendstr_chunk(req, tail) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    return httpd_resp_sendstr_chunk(req, NULL);   /* NULL 结束分块 */
+}
+
+/** 按序号取组号（越界返回 false）。 */
+static bool seq_to_group(int seq, uint32_t *out_gid)
+{
+    if (seq < 1 || seq > task_queue_count()) {
+        return false;
+    }
+    return task_group_id_at(seq, out_gid) == ESP_OK;
+}
+
+/** POST /api/task/delete —— 删掉一整条需求。 */
+static esp_err_t task_delete_post_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    char *body = body_read(req);
+    int seq = body ? body_int(body, "seq", 0) : 0;
+    free(body);
+
+    uint32_t gid = 0;
+    if (!seq_to_group(seq, &gid)) {
+        httpd_resp_set_status(req, "404 Not Found");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"没有这条任务\"}");
+        return ESP_OK;
+    }
+
+    esp_err_t err = task_delete_group(gid);
+    httpd_resp_set_type(req, "application/json");
+    if (err == ESP_OK) {
+        httpd_resp_sendstr(req, "{\"ok\":true}");
+    } else {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"删除失败\"}");
+    }
+    return ESP_OK;
+}
+
+/** POST /api/task/pause —— 暂停 / 恢复一整条需求。 */
+static esp_err_t task_pause_post_handler(httpd_req_t *req)
+{
+    log_req(req);
+    if (!require_login(req)) {
+        return ESP_OK;
+    }
+
+    char *body = body_read(req);
+    int seq = body ? body_int(body, "seq", 0) : 0;
+    int paused = body ? body_int(body, "paused", 0) : 0;
+    free(body);
+
+    uint32_t gid = 0;
+    if (!seq_to_group(seq, &gid)) {
+        httpd_resp_set_status(req, "404 Not Found");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"没有这条任务\"}");
+        return ESP_OK;
+    }
+
+    esp_err_t err = task_set_group_paused(gid, paused != 0);
+    httpd_resp_set_type(req, "application/json");
+    if (err == ESP_OK) {
+        httpd_resp_sendstr(req, "{\"ok\":true}");
+    } else {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"msg\":\"这条任务正在执行，等它跑完\"}");
+    }
+    return ESP_OK;
+}
+
+/* ------------------------------------------------------------------ */
 
 /**
  * 启动 HTTP 服务并注册全部路由。
@@ -4299,6 +4530,9 @@ esp_err_t web_server_start(void)
         { .uri = "/api/chat",      .method = HTTP_POST, .handler = chat_post_handler },
         { .uri = "/api/chat/poll", .method = HTTP_GET,  .handler = chat_poll_get_handler },
         { .uri = "/api/chat/clear", .method = HTTP_POST, .handler = chat_clear_post_handler },
+        { .uri = "/api/tasks",       .method = HTTP_GET,  .handler = tasks_get_handler },
+        { .uri = "/api/task/delete", .method = HTTP_POST, .handler = task_delete_post_handler },
+        { .uri = "/api/task/pause",  .method = HTTP_POST, .handler = task_pause_post_handler },
         { .uri = "/*",           .method = HTTP_GET,  .handler = captive_portal_handler },
         { .uri = "/*",           .method = HTTP_HEAD, .handler = captive_portal_handler },
     };

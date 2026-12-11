@@ -36,6 +36,13 @@ extern const size_t g_agent_tool_count;
 esp_err_t agent_tool_run(const llm_tool_t *call, char *result, size_t result_len);
 
 /**
+ * @brief 一轮对话开始时调：把「本轮的需求组号」清零。
+ *
+ * 一轮对话 = 一个需求组：这一轮里模型建的几条任务在任务栏里显示成一条。
+ */
+void agent_tools_begin_turn(void);
+
+/**
  * @brief 把设备当前状态写成一段文本。
  *
  * system 提示与 `read_status` 工具共用同一份快照：状态已经放在提示里，

@@ -747,6 +747,23 @@ CONFIG_MZT_LLM_TIMEOUT_MS=45000
 # end of MiniMax 模型
 
 #
+# 模型任务
+#
+# default:
+CONFIG_MZT_TASK_MAX=12
+# default:
+CONFIG_MZT_TASK_GROUP_MAX=4
+# default:
+CONFIG_MZT_TASK_RULES_PER_GROUP_MAX=3
+# default:
+CONFIG_MZT_ARB_FLIP_WINDOW_SEC=60
+# default:
+CONFIG_MZT_ARB_FLIP_MAX=6
+# default:
+CONFIG_MZT_ARB_FREEZE_SEC=300
+# end of 模型任务
+
+#
 # Compiler options
 #
 # default:

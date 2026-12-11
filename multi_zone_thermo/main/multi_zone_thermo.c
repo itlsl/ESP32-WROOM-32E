@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -51,6 +52,7 @@
 #include "scheduler.h"
 #include "llm.h"
 #include "agent.h"
+#include "taskmgr.h"
 
 #define TAG "mzt"
 
@@ -502,6 +504,29 @@ static void mem_report(const char *tag)
              (unsigned)esp_get_minimum_free_heap_size());
 }
 
+/* ---------------- 任务系统 ---------------- */
+
+/**
+ * @brief 任务系统用的墙钟时间源。
+ *
+ * 返回 -1 表示「还不知道现在几点」—— 还没联网校过时。
+ * 定时任务建不了（算不出到期时刻就别硬建），条件任务不受影响。
+ */
+static int64_t mzt_task_now(void)
+{
+    if (!scheduler_time_valid()) {
+        return -1;
+    }
+    return (int64_t)time(NULL);
+}
+
+/** 任务执行完的通知 → 冒到会话里。 */
+static void mzt_task_notify(const char *text, void *ctx)
+{
+    (void)ctx;
+    agent_notify(text);
+}
+
 /**
  * 程序入口：初始化各硬件与服务，然后在主循环里跑周期任务。
  *
@@ -571,6 +596,12 @@ void app_main(void)
     /* --- 模型客户端与会话：只做本地准备（读 NVS、装信任锚、建任务），不联网 --- */
     ESP_ERROR_CHECK(llm_init());
     ESP_ERROR_CHECK(agent_init());
+
+    /* --- 任务系统：读 NVS 恢复任务表，起每秒一次的调度任务 --- */
+    task_set_now_cb(mzt_task_now);
+    task_set_notify_cb(mzt_task_notify, NULL);
+    ESP_ERROR_CHECK(task_init());
+
     mem_report("启动完成");
 
     /* --- 主循环：刷新屏幕 + 周期采样 + 温区轮播 + 周期上报 --- */

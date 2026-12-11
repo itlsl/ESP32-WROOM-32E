@@ -29,6 +29,7 @@
 #include "freertos/task.h"
 
 #include "llm.h"
+#include "taskmgr.h"
 
 static const char *TAG = "agent";
 
@@ -63,6 +64,9 @@ static bool s_active;
 static bool s_done;
 static bool s_error;
 
+/* 任务通知：独立于对话，不进模型的历史。 */
+static char s_notify[256];
+
 /* 历史：角色 + 内容。滚动覆盖最老的一条。 */
 static char s_hist_role[AGENT_HISTORY_MAX][12];
 static char s_hist_text[AGENT_HISTORY_MAX][AGENT_HISTORY_ITEM_MAX];
@@ -94,15 +98,31 @@ static const char *SYSTEM_FIXED =
     "【回差】低于「目标温度 - 回差」才开始加热，加热到目标温度才停。\n"
     "\n"
     "【你能做什么】\n"
-    "只有 read_status 一个工具：读设备当前状态。\n"
-    "你**不能**修改任何设置 —— 目标温度、模式、电源、继电器、定时、"
-    "启用哪些温室，都只能在设备网页上改。\n"
-    "用户要你改设置时，直接告诉他去网页操作，不要假装改好了。\n"
+    "读：read_status（设备状态已经在下面给了，不用先查）。\n"
+    "建任务（以后做）：create_task（定时/条件）、create_flow（多步流程）。\n"
+    "改/删/暂停任务：modify_task、delete_task、set_task_paused、clear_tasks。\n"
+    "「现在做」也要建任务：用户说「把 3 号关了」，建一条 delay_min=0 的定时任务。\n"
+    "\n"
+    "【你不能做什么】\n"
+    "启用哪些温室、目标温度上限、WiFi 与云端凭据、管理密码 —— "
+    "只能在设备网页上改。\n"
+    "用户要你改这些时，直接告诉他去网页操作，不要假装改好了。\n"
+    "\n"
+    "【任务怎么填】\n"
+    "动作 act：zone（温室继电器）/ power（整机开关）/ target（目标温度）/ "
+    "mode（模式）/ remind（只提醒）。\n"
+    "  zone 的 value：0 交回温控自动 / 1 强制开 / 2 强制关；zone=0 表示全部温室。\n"
+    "  power 的 value：0 关 / 1 开。target 的 value：℃（整数）。\n"
+    "  mode 的 value：0 自动 / 3 制热 / 5 节能。\n"
+    "时间：delay_min（多少分钟后）/ repeat_min（每隔多久）/ "
+    "daily_hour+daily_min（每天几点）；once=1 表示只做这一次。\n"
+    "条件：src（1~6=温室1~6的温度，7=环境温度，8=环境湿度）、thr（阈值）、"
+    "above（1=高于才做）、hold_min（连续满足几分钟）。\n"
+    "编号一律按参数填，不许猜、不许越界 —— 越界会被设备拒绝。\n"
     "\n"
     "【回答要求】\n"
-    "用中文，简短。设备状态已经在下面给出了，"
-    "只有需要确认最新读数时才调 read_status。\n"
-    "读数异常或传感器不可用时如实说，不要编数字。\n"
+    "用中文，简短。读数异常或传感器不可用时如实说，不要编数字。\n"
+    "任务建好后用一句话告诉用户建了什么，不要复述参数。\n"
     "\n"
     "【当前设备状态】\n";
 
@@ -120,6 +140,25 @@ static void build_system_prompt(char *out, size_t out_len)
     /* 状态快照追加在固定部分后面 —— 状态是变的，放最后不影响前面的规则 */
     if (used < out_len) {
         agent_status_snapshot(out + used, out_len - used);
+    }
+
+    /* 任务栏清单也拼进提示：模型一眼看到「第 2 条是啥」，
+       不用先花一次工具调用去查（所以没有 list_tasks 这个工具）。 */
+    used = strlen(out);
+    if (used + 64 < out_len) {
+        int k = snprintf(out + used, out_len - used, "\n【任务栏】\n");
+        if (k > 0) {
+            used += (size_t)k;
+            if (used >= out_len) {
+                used = out_len - 1;
+            }
+        }
+    }
+    if (used < out_len) {
+        int cnt = task_describe(out + used, out_len - used);
+        if (cnt == 0) {
+            snprintf(out + used, out_len - used, "空（还没有任务）\n");
+        }
     }
 
     /* 提示被截断会丢规则，模型行为跟着变，所以余量小了就告警 */
@@ -198,6 +237,7 @@ static void run_turn(void)
     char err[192] = { 0 };
 
     /* 1. system 提示（每轮重新生成，设备状态是变的） */
+    agent_tools_begin_turn();   /* 本轮的需求组号清零 */
     build_system_prompt(system, sizeof(system));
 
     /* 2. messages = system + 历史（从最老到最新）+ 本次提问 */
@@ -355,9 +395,29 @@ void agent_poll(agent_reply_t *out)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     snprintf(out->text, sizeof(out->text), "%s", s_reply);
+    snprintf(out->notify, sizeof(out->notify), "%s", s_notify);
+    s_notify[0] = '\0';   /* 通知取走即清空 */
     out->done = s_done;
     out->error = s_error;
     out->active = s_active;
+    xSemaphoreGive(s_lock);
+}
+
+void agent_notify(const char *text)
+{
+    if (text == NULL || text[0] == '\0') {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    size_t cur = strlen(s_notify);
+    size_t add = strlen(text);
+    if (cur + add + 2 >= sizeof(s_notify)) {
+        /* 攒不下了：丢掉最旧的，从头再来 */
+        s_notify[0] = '\0';
+        cur = 0;
+    }
+    snprintf(s_notify + cur, sizeof(s_notify) - cur, "%s%s",
+             cur > 0 ? "\n" : "", text);
     xSemaphoreGive(s_lock);
 }
 
@@ -373,6 +433,7 @@ void agent_clear(void)
     s_hist_next = 0;
     s_reply[0] = '\0';
     s_reply_len = 0;
+    s_notify[0] = '\0';
     s_done = false;
     s_error = false;
     xSemaphoreGive(s_lock);

@@ -38,6 +38,7 @@ extern "C" {
  */
 typedef struct {
     char text[AGENT_REPLY_MAX];  /**< 至今收到的回复正文（流式累加） */
+    char notify[256];            /**< 任务通知（任务执行完、冲突…），取走即清空 */
     bool done;                   /**< 这一次回答完了 */
     bool error;                  /**< 出错了（text 里是人话原因） */
     bool active;                 /**< 正在回答中 */
@@ -65,6 +66,16 @@ void agent_poll(agent_reply_t *out);
 
 /** 清空历史与当前回复（网页上的「清空会话」）。正在回答时什么都不做。 */
 void agent_clear(void);
+
+/**
+ * @brief 往会话里冒一条通知（任务执行完、冲突、熔断…）。
+ *
+ * 通知是**独立于对话**的：它出现在会话页上，但不进模型的历史 ——
+ * 模型下一轮看到的是「设备状态」，不是「用户跟它说过什么」。
+ *
+ * 最多留 256 字节，攒多了丢掉最旧的。
+ */
+void agent_notify(const char *text);
 
 #ifdef __cplusplus
 }
