@@ -37,84 +37,17 @@
       "~/.gnupg/**"
     ]
   },
-  "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash /home/USER/RK3562/.claude/hooks/block-rm-rf.sh",
-            "if": "Bash(rm *)"
-          }
-        ]
-      },
-      {
-        "matcher": "Write|Edit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash /home/USER/RK3562/.claude/hooks/block-env.sh"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash /home/USER/RK3562/.claude/hooks/block-main.sh",
-            "if": "Bash(git push*)"
-          }
-        ]
-      }
-    ],
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash /home/USER/RK3562/.claude/hooks/session-context.sh"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash /home/USER/RK3562/.claude/hooks/stop-validator.sh"
-          }
-        ]
-      }
-    ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash /home/USER/RK3562/.claude/hooks/memory-precompact.sh"
-          }
-        ]
-      }
-    ]
-  },
   "enabledPlugins": {
     "github@claude-plugins-official": true,
     "commit-commands@claude-plugins-official": true,
     "code-review@claude-plugins-official": true,
-    "build@rk3562": false,
-    "bsp@rk3562": false,
-    "board-verify@rk3562": false,
-    "rk3562-env@rk3562": false,
     "esp32@esp32": true
   },
   "extraKnownMarketplaces": {
     "esp32": {
       "source": {
         "source": "directory",
-        "path": "/home/USER/ESP32-WROOM-32E/.claude/plugins"
+        "path": ".claude/plugins"
       }
     }
   },

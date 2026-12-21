@@ -4,7 +4,6 @@
 
 - 芯片：ESP32-WROOM-32E（经典款，单射频，AP 与 STA 共用）
 - 框架：ESP-IDF v6.1 / C / FreeRTOS
-- 分支：`itlsl`
 
 ---
 

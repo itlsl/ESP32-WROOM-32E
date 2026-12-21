@@ -9,7 +9,7 @@
 
 | 编号 | ProductKey | DeviceName | DeviceSecret |
 |---|---|---|---|
-| 01 | k26mfdknpS0 | SmartHub6 | REDACTED_DEVICE_SECRET_01 |
+| 01 | k26mfdknpS0 | SmartHub6 | xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx |
 | 02 | k26mfdknpS0 | SmartHub7 | xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx |
 
 **第 2 步：烧固件。** 一份固件所有设备共用，用 `/esp32:build` + `/esp32:flash`。

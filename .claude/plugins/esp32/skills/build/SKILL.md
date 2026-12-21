@@ -51,7 +51,7 @@ LOCAL_MD=$(for d in "$PWD" "$(dirname "$PWD")" "$(dirname "$(dirname "$PWD")")" 
                      "$(dirname "$(dirname "$(dirname "$PWD")")")"; do
     [ -f "$d/CLAUDE.local.md" ] && { echo "$d/CLAUDE.local.md"; break; }
 done)
-[ -z "$LOCAL_MD" ] && LOCAL_MD="/home/USER/ESP32-WROOM-32E/CLAUDE.local.md"
+[ -z "$LOCAL_MD" ] && echo "提示：向上 4 层没找到 CLAUDE.local.md，请在项目根建一份（串口端口、活动项目都写在里面）"
 
 ROOT=$(awk -F'`' '/^\| 项目根 \|/ {print $2; exit}' "$LOCAL_MD")
 ESPPORT=$(awk -F'`' '/^\| 串口设备 \|/ {print $2; exit}' "$LOCAL_MD")

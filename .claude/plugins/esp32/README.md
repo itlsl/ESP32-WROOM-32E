@@ -57,7 +57,7 @@ heap_init: At ... len ... : DRAM / IRAM   ← 内存段
 
 ## 环境约定
 
-- **ESP-IDF**：v6.1，`IDF_PATH=/home/USER/esp/esp-idf`，Python 环境 `idf6.1_py3.10_env`
+- **ESP-IDF**：v6.1，`IDF_PATH=~/esp/esp-idf`（本机实际路径，以 `idf.py --version` 为准），Python 环境 `idf6.1_py3.10_env`
 - **板子**：ESP32-WROOM-32E，目标芯片 `esp32`
 - **串口**：ESP32 插在 Windows 上，靠 `usbipd-win` 透传进 WSL，产出 `/dev/ttyUSB0`
 - **项目根 / 端口 / 芯片型号**：记录在项目根的 `CLAUDE.local.md`，技能一律从那里读
