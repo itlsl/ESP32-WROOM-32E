@@ -31,6 +31,16 @@
 每路继电器管自己那间的加热丝。整机共用一个目标温度，低于目标就加热、到目标就断，
 每路各按自己的实测值独立判定 —— 一台机器顶六台，省下五个控制器的钱和五个电源。
 
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1hSWB6dEr6/" target="_blank">
+    <img src="docs/assets/videos/多温室温控协同V2.0-封面.jpg" alt="multi_zone_thermo 温控系统介绍视频封面" width="560">
+  </a>
+</p>
+
+<p align="center">
+  <sub>▶️ 点击封面，在哔哩哔哩观看完整演示</sub>
+</p>
+
 **它能做什么**
 
 - **六路独立测温与加热** —— ADC1 采六路 NTC，中位数 + 一阶低通两层去抖，
@@ -38,9 +48,10 @@
 - **带回差的温控判据** —— 「目标 − 回差」才启动加热，到目标才停。
   回差按模式分别可调（自动 / 制热 / 节能），0~10℃、精度 0.1℃。
 - **本地网页控制台** —— 手机或电脑连上设备 IP，浏览器直接开：看六路实时温度、
-  改目标温度、开关整机、设定时、逐路调试继电器。
-- **阿里云物联网平台接入** —— 小程序在手机上就能看温度、改目标、切模式、开关机，
-  不用每次都开热点连局域网。
+  在「温室配置」页签里改目标温度 / 切模式 / 开关整机、设定时、
+  勾选启用哪些温室、逐路调试继电器。
+- **阿里云物联网平台接入** —— 网页「阿里云接入」页填三元组，小程序在手机上就能看温度、
+  改目标、切模式、开关机，不用每次都开热点连局域网。
 - **本地网页 OTA 升级** —— 浏览器上传 `.bin` 即可升级，双 app 分区，写坏不会变砖。
 - **忘了密码有物理兜底** —— 开机后长按板子上的 BOOT 键 8 秒，网页任何页面弹确认框，
   可以只恢复初始口令，也可以恢复出厂重配。
@@ -61,20 +72,25 @@
 
 浏览器打开设备的局域网 IP 即用，无需安装 App。IP 同时显示在 OLED 右上角。
 
-| 仪表盘 | 温区配置 | 模式回差 |
+| 实时数据 | 温室配置 | 启用的温室 |
 |---|---|---|
-| <img src="docs/assets/screenshots/仪表盘.png" width="230"> | <img src="docs/assets/screenshots/温区配置.png" width="230"> | <img src="docs/assets/screenshots/模式回差.png" width="230"> |
-| **仪表盘** —— 六路实时温度与加热状态、整机目标温度、电源总开关、环境温湿度 | **温区配置** —— 每路一行的状态药丸，可启用 / 停用某路温区 | **模式回差** —— 自动 / 制热 / 节能分别设回差，0~10℃、步进 0.1℃ |
+| <img src="docs/assets/screenshots/web实时数据.png" width="230"> | <img src="docs/assets/screenshots/web温室配置.png" width="230"> | <img src="docs/assets/screenshots/web启用温室.png" width="230"> |
+| **实时数据** —— 六路实时温度与加热状态、环境温湿度、WiFi / MQTT 状态 | **温室配置** —— 整机目标温度大字、模式（自动 / 制热 / 节能）、电源总开关、±1℃ 调温、当前状态 | **启用的温室** —— 勾选哪些温室真正装了加热器；没启用的路不参与加热判定 |
 
-| 定时设置 | 继电器调试 | 固件 OTA |
+| 模式回差 | 定时设置 | 继电器调试 |
 |---|---|---|
-| <img src="docs/assets/screenshots/定时设置.png" width="230"> | <img src="docs/assets/screenshots/继电器调试.png" width="230"> | <img src="docs/assets/screenshots/OTA升级.png" width="230"> |
-| **定时设置** —— 到点自动开关整机温控，每天或指定星期，最多 8 条 | **继电器调试** —— 逐路手动接管加热继电器，用来验证接线 | **固件 OTA** —— 上传 `.bin` 完成本地升级，双分区保护 |
+| <img src="docs/assets/screenshots/web模式回差设置界面.png" width="230"> | <img src="docs/assets/screenshots/web定时设置.png" width="230"> | <img src="docs/assets/screenshots/web继电器调试.png" width="230"> |
+| **模式回差** —— 自动 / 制热 / 节能分别设回差，0~10℃、步进 0.1℃ | **定时设置** —— 到点自动开关整机温控，每天或指定星期，最多 8 条 | **继电器调试** —— 逐路手动接管加热继电器，用来验证接线 |
 
-| 配网页 | 登录 | 设置 |
+| 固件 OTA | 阿里云接入 | 设置 |
 |---|---|---|
-| <img src="docs/assets/screenshots/配网页.png" width="230"> | <img src="docs/assets/screenshots/登录.png" width="230"> | <img src="docs/assets/screenshots/设置.png" width="230"> |
-| **配网页** —— 先选「连路由器」还是「仅本地使用」，再扫网填密码 | **登录** —— 用户名 `admin`，初始口令 `123456`（建议立刻改） | **设置** —— 温度上限、各功能入口、退出登录 |
+| <img src="docs/assets/screenshots/web固件升级.png" width="230"> | <img src="docs/assets/screenshots/web阿里云接入.png" width="230"> | <img src="docs/assets/screenshots/web设置界面.png" width="230"> |
+| **固件 OTA** —— 上传 `.bin` 完成本地升级，双分区保护 | **阿里云接入** —— 填 ProductKey / DeviceName / DeviceSecret 存进设备 NVS（密钥不回显，留空=沿用旧值） | **设置** —— 温度上限、各功能入口（含管理密码、「启用的温室」）、退出登录 |
+
+| 配网页 | 登录 |
+|---|---|
+| <img src="docs/assets/screenshots/web网络配置.png" width="230"> | <img src="docs/assets/screenshots/Web登陆界面.png" width="230"> |
+| **配网页** —— 先选「连路由器」还是「仅本地使用」，再扫网填密码 | **登录** —— 用户名 `admin`，初始口令 `123456`（建议立刻改）；改口令在「设置 → 管理密码」 |
 
 **两种使用方式**（只在配网页上二选一）：
 
@@ -91,10 +107,20 @@
 配套小程序走阿里云 OpenAPI，**不经过设备网页**，因此小程序要单独输一次设备的管理口令
 （设备比对的是同一个 SHA-256 哈希，两边密码天然一致）。不登录连温度都看不到。
 
-| 小程序首页 | 温区管理 | 定时设置 |
+| 小程序首页 | 温室配置 | 启用的温室 |
 |---|---|---|
-| <img src="docs/assets/screenshots/小程序-首页.png" width="230"> | <img src="docs/assets/screenshots/小程序-温区.png" width="230"> | <img src="docs/assets/screenshots/小程序-定时.png" width="230"> |
-| **首页** —— 六路实时温度、徽标三态（已达标 / 加热中 / 传感器异常）、目标温度 ±1℃ | **温区管理** —— 六路开关，单独启停某一路 | **定时设置** —— 增删启停定时任务，与网页、云端三处同步 |
+| <img src="docs/assets/screenshots/微信小程序首页.jpg" width="230"> | <img src="docs/assets/screenshots/微信小程序温度管理.jpg" width="230"> | <img src="docs/assets/screenshots/微信小程序启用温室.jpg" width="230"> |
+| **首页（实时数据）** —— 六路实时温度、徽标三态（已达标 / 加热中 / 传感器异常） | **温室配置** —— 整机目标温度大字、模式、电源总开关、±1℃ 调温、当前状态 | **启用的温室** —— 勾选哪些温室真正装了加热器；没启用的路不参与加热判定 |
+
+| 定时设置 | 模式回差 | 继电器调试 |
+|---|---|---|
+| <img src="docs/assets/screenshots/微信小程序定时管理.jpg" width="230"> | <img src="docs/assets/screenshots/微信小程序模式回差.jpg" width="230"> | <img src="docs/assets/screenshots/微信小程序继电器调试.jpg" width="230"> |
+| **定时设置** —— 增删启停定时任务，与网页、云端三处同步 | **模式回差** —— 与网页同一套回差设置 | **继电器调试** —— 逐路手动接管加热继电器 |
+
+| 云端接入 | 设置 | 登录 |
+|---|---|---|
+| <img src="docs/assets/screenshots/微信小程序云端接入.jpg" width="230"> | <img src="docs/assets/screenshots/微信小程序设置.jpg" width="230"> | <img src="docs/assets/screenshots/微信小程序登陆.jpg" width="230"> |
+| **云端接入** —— 填 AccessKeyId / AccessKeySecret，存进**本机沙箱**（不进小程序包、不进 git） | **设置** —— 温度上限、各功能入口（含「启用的温室」）、退出登录 | **登录** —— 提交设备管理密码（设备比对同一个 SHA-256 哈希），不登录连温度都看不到 |
 
 小程序源码在 [`app/multi_zone_thermo/`](../app/multi_zone_thermo/)，
 详见[它的 README](../app/multi_zone_thermo/README.md)。
@@ -104,7 +130,7 @@
 128×64 单色 OLED，每秒重画一次。左边是整机设定，右边是当前轮播到的温区实测值。
 
 <p align="center">
-  <img src="docs/assets/screenshots/OLED实拍.jpg" alt="OLED 实拍" width="380">
+  <img src="docs/assets/screenshots/OLED屏幕.jpg" alt="OLED 实拍" width="380">
 </p>
 
 ```
@@ -131,9 +157,13 @@
 
 ## 硬件设计
 
+![硬件图](docs/assets/hardware/硬件图.jpg)
+
 ### 原理图设计
 
-![原理图](docs/assets/hardware/原理图.png)
+![原理图](docs/assets/hardware/原理图图片.png)
+
+> 原理图源文件：[`hardware/SCH_Schematic1_2026-12-21.pdf`](hardware/SCH_Schematic1_2026-12-21.pdf)
 
 **接线表**：
 
@@ -161,10 +191,15 @@ NTC 型号 B395010K（R25 = 10kΩ，B = 3950K）。上拉电阻 Rp **暂按 10k�
 
 ### PCB 设计
 
-![PCB](docs/assets/hardware/PCB.png)
+自研 PCB「温控继电器 V2.0」：ESP32-WROOM-32E + 6 路 SONGLE SRD-05VDC-SL-A 继电器
+（10A 250VAC），「温室 1~6」接线端子、BOOT / RESET 键、烧录与 UART 排针。
+
+![硬件PCB-T](docs/assets/hardware/硬件PCB-T.png)
+![硬件PCB-B](docs/assets/hardware/硬件PCB-B.png)
+![硬件PCB预览](docs/assets/hardware/硬件PCB预览.png)
 
 <p align="center">
-  <img src="docs/assets/hardware/电路板.jpg" alt="multi_zone_thermo 电路板" width="520">
+  <img src="docs/assets/hardware/硬件图.jpg" alt="multi_zone_thermo 温控继电器 PCB" width="520">
 </p>
 
 ---
@@ -174,8 +209,10 @@ NTC 型号 B395010K（R25 = 10kΩ，B = 3950K）。上拉电阻 Rp **暂按 10k�
 ### 系统架构
 
 <p align="center">
-  <img src="docs/assets/diagrams/系统架构图.png" alt="系统架构图" width="680">
+  <img src="docs/assets/diagrams/系统流程图.png" alt="系统架构图" width="680">
 </p>
+
+> 系统流程图文件：[`docs/assets/diagrams/系统流程图.pdf`](docs/assets/diagrams/系统流程图.pdf)
 
 分两层，依赖只向内流动：
 
@@ -415,15 +452,17 @@ idf.py -C multi_zone_thermo build
 
 ## 3D 外壳设计
 
-![3D外壳](docs/assets/hardware/3D外壳.png)
+白色 3D 打印外壳：顶部露出 OLED 与 SHT4x 模块，底部是「加热器 1~6」接线端子。
 
-<p align="center">
-  <img src="docs/assets/hardware/3D外壳预览.png" alt="3D 外壳预览" width="520">
-</p>
+
+![3D外壳-T](docs/assets/hardware/3D外壳-T.png)
+![3D外壳-B](docs/assets/hardware/3D外壳-B.png)
+![3D外壳预览](docs/assets/hardware/3D外壳预览.png)
 
 ---
 
 ## 致谢
 
 - 感谢嘉立创的 PCB 免费打样
+- 感谢嘉立创的 3D 外壳免费打样
 - 感谢 Espressif 的 ESP-IDF 与组件库
